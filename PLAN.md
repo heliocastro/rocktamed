@@ -143,7 +143,8 @@ It is split three ways, and the split is load-bearing:
   - [x] partial layout of the channel state block
   - [x] read the note-trigger routine at `0x11E2` and the Paula output stage
   - [x] read the note-on at `0x0244`
-  - [ ] diff all of it against `Player_8`, `Player_mix` and `Player_midi`
+  - [x] diff all of it against `Player_8`, `Player_mix` and `Player_midi`
+  - [ ] write the normative replay specification
   - [ ] diff the handlers against the other three players
 - [ ] Phase 3 — replay core
 - [ ] Phase 4 — audio output

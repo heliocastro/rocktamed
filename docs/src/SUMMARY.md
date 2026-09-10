@@ -22,6 +22,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [06 — The per-tick command handlers](re/06-tick-commands.md)
 - [07 — Note triggering and Paula](re/07-note-trigger.md)
 - [08 — The note-on](re/08-note-on.md)
+- [09 — Diffing the four players](re/09-player-diff.md)
 
 # Project
 

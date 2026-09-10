@@ -119,7 +119,8 @@ that hunk 0 is code, and that relocating against zero bases is a no-op.
 ## Not yet done
 
 - No instruction has been decoded. `capstone` `CS_ARCH_M68K` comes next.
-- The claim that `Player_std` and `Player_midi` share a core is inferred from hunk sizes only.
+- ~~The claim that `Player_std` and `Player_midi` share a core is inferred from hunk sizes only.~~
+  Proven in [09](09-player-diff.md): all 34 shared command handlers are identical.
 - ~~The 8-byte chip `HUNK_DATA` is *assumed* to be the Paula silence buffer.~~ Confirmed in
   [08](08-note-on.md): hunk 0 relocates it into the loop pointer of every non-looping instrument.
 - The meaning of every pointer table above is unproven.
