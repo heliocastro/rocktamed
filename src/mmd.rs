@@ -457,16 +457,16 @@ impl Module {
                 Block::default(),
             ),
             _ => {
-                let info = c.ptr(W, at + 8)?;
+                let info = c.ptr(W, at + 4)?;
                 let mut b = Block::default();
                 if let Some(info) = info {
-                    // MMD1BlockInfo: the block name is a pointer at +16, its length at +20.
-                    if let Some(np) = c.ptr("block info", info + 16)? {
-                        let nl = c.u32("block info", info + 20)? as usize;
+                    // MMD1BlockInfo: the block name is a pointer at +4, its length at +8.
+                    if let Some(np) = c.ptr("block info", info + 4)? {
+                        let nl = c.u32("block info", info + 8)? as usize;
                         b.name = c.latin1("block name", np, nl)?;
                     }
                 }
-                (c.u16(W, at)?, c.u16(W, at + 2)? + 1, at + 12, b)
+                (c.u16(W, at)?, c.u16(W, at + 2)? + 1, at + 8, b)
             }
         };
 
@@ -642,7 +642,7 @@ mod tests {
     fn synthetic_mmd1() -> Vec<u8> {
         let song_at = 52usize;
         let block_at = song_at + SONG_STRUCT_LEN;
-        let info_at = block_at + 12 + 2 * 2 * 4;
+        let info_at = block_at + 8 + 2 * 2 * 4;
         let name_at = info_at + 24;
         let blocktab_at = name_at + 8;
 
@@ -659,12 +659,12 @@ mod tests {
 
         f[block_at..block_at + 2].copy_from_slice(&2u16.to_be_bytes()); // tracks
         f[block_at + 2..block_at + 4].copy_from_slice(&1u16.to_be_bytes()); // lines - 1
-        f[block_at + 8..block_at + 12].copy_from_slice(&(info_at as u32).to_be_bytes());
+        f[block_at + 4..block_at + 8].copy_from_slice(&(info_at as u32).to_be_bytes());
         // line 1, track 0: full-range note and instrument, which MMD0 could not encode.
-        f[block_at + 20..block_at + 24].copy_from_slice(&[0x7F, 0x3F, 0x1E, 0xAB]);
+        f[block_at + 16..block_at + 20].copy_from_slice(&[0x7F, 0x3F, 0x1E, 0xAB]);
 
-        f[info_at + 16..info_at + 20].copy_from_slice(&(name_at as u32).to_be_bytes());
-        f[info_at + 20..info_at + 24].copy_from_slice(&8u32.to_be_bytes());
+        f[info_at + 4..info_at + 8].copy_from_slice(&(name_at as u32).to_be_bytes());
+        f[info_at + 8..info_at + 12].copy_from_slice(&8u32.to_be_bytes());
         f[name_at..name_at + 6].copy_from_slice(b"intro\0");
         f[blocktab_at..blocktab_at + 4].copy_from_slice(&(block_at as u32).to_be_bytes());
         f
