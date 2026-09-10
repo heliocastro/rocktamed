@@ -165,6 +165,18 @@ above:
 4333 samples is not proof, but a hexadecimal encoding would have shown an `A`–`F` nibble long
 before that count.
 
-The same modules use `0x19` 158 times. Under the reading above those uses do nothing, which is
-worth flagging: either the command is genuinely inert in this player and the editor consumes the
-value, or there is a reader in the 6.6% of the code hunk that recursive descent does not reach.
+**`0x19` is the loudest unexplained thing in this project.** Seventeen real modules use it **3703
+times** — one of them, 2878 times on its own — and they use `0x1C`, the command the note-on
+demonstrably reads, **zero** times. Yet in `Player_std` the address `0x8E2` occurs exactly once in
+the whole code hunk, at the `lea` that writes it, and the only other `a6` reference anywhere near
+it is the per-instrument loop-flag array at `0x8A3` that precedes it. Within the 93.4% recursive
+descent reaches, nothing reads `0x19`'s value back.
+
+Three possibilities, none of them settled:
+
+1. the editor's own player, inside the packed main executable, is what consumes it;
+2. a reader lives in the 6.6% of the code hunk that has not been decoded;
+3. the identification is wrong in a way that two independent readings have not caught.
+
+Composers do not write a command 3703 times for nothing, so this is recorded as an open
+contradiction rather than resolved in either direction.

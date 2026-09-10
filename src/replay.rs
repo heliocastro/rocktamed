@@ -56,6 +56,37 @@ const OCTAVE_NOTE_ADD: [u8; 36] = [
     0, 12, 12, 24, 24, 24, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
 ];
 
+/// A sample's payload, whatever its width. Positions are in frames, not bytes, so the mixer does
+/// not care which one it has.
+enum Wave<'a> {
+    Eight(&'a [i8]),
+    Sixteen(&'a [i16]),
+}
+
+impl Wave<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Wave::Eight(d) => d.len(),
+            Wave::Sixteen(d) => d.len(),
+        }
+    }
+
+    fn at(&self, index: usize) -> f32 {
+        match self {
+            Wave::Eight(d) => d[index] as f32 / 128.0,
+            Wave::Sixteen(d) => d[index] as f32 / 32768.0,
+        }
+    }
+
+    /// Frames per on-disk loop word. Loop points are counted in two-byte words either way.
+    fn frames_per_word(&self) -> usize {
+        match self {
+            Wave::Eight(_) => 2,
+            Wave::Sixteen(_) => 1,
+        }
+    }
+}
+
 /// Where one octave of a multi-octave instrument lives, and which period-table entry it uses.
 ///
 /// The multiplier the original reads from a fourth table at `0x03E0` is `(1 << shift) - 1` at
@@ -258,12 +289,13 @@ impl Player {
         self.module.samples.get(slot)?.as_ref()
     }
 
-    fn pcm(&self, slot: usize) -> Option<&[i8]> {
+    fn wave(&self, slot: usize) -> Option<Wave<'_>> {
         match self.sample(slot)?.data {
-            SampleData::Pcm8(ref d) => Some(d),
-            SampleData::MultiOctave { ref data, .. } => Some(data),
-            // ponytail: 16-bit, synthetic and hybrid instruments stay silent until the synth
-            // interpreter is read (spec §8.1).
+            SampleData::Pcm8(ref d) => Some(Wave::Eight(d)),
+            SampleData::MultiOctave { ref data, .. } => Some(Wave::Eight(data)),
+            SampleData::Pcm16(ref d) => Some(Wave::Sixteen(d)),
+            // ponytail: synthetic and hybrid instruments stay silent -- the interpreter is read
+            // (docs/src/re/10-synth.md) but its waveform pointers cannot be resolved yet.
             _ => None,
         }
     }
@@ -580,7 +612,9 @@ impl Player {
         // A multi-octave instrument is one buffer sliced by powers of two, and the octave also
         // picks a different entry in the period table.
         let note = transposed.clamp(1, 63) as u8;
-        let total = self.pcm(slot).map(<[i8]>::len).unwrap_or(0);
+        let wave = self.wave(slot);
+        let total = wave.as_ref().map(Wave::len).unwrap_or(0);
+        let frames_per_word = wave.as_ref().map(Wave::frames_per_word).unwrap_or(2);
         let (start, len, period) = match self.sample(slot).map(|s| (&s.data, s.raw_type)) {
             Some((SampleData::MultiOctave { .. }, kind)) => {
                 let (start, len, index) = octave_slice(note, (kind & 0x0F) as u8, total);
@@ -595,10 +629,11 @@ impl Player {
         channel.volume = instrument.volume.min(MAX_VOLUME);
         channel.start = start;
         channel.end = (start + len).min(total);
-        // Loop bounds are relative to the slice, and a length of one word means "no loop".
-        channel.loop_start = start + instrument.loop_start as usize * 2;
+        // Loop bounds are relative to the slice, counted in on-disk words, and a length of one
+        // word means "no loop".
+        channel.loop_start = start + instrument.loop_start as usize * frames_per_word;
         channel.loop_len = if instrument.loop_len > 1 {
-            instrument.loop_len as usize * 2
+            instrument.loop_len as usize * frames_per_word
         } else {
             0
         };
@@ -680,7 +715,9 @@ impl Player {
                 continue;
             }
             let slot = channel.instrument;
-            let Some(data) = self.pcm(slot) else { continue };
+            let Some(data) = self.wave(slot) else {
+                continue;
+            };
             let end = channel.end.min(data.len());
             if end <= channel.start {
                 continue;
@@ -705,7 +742,7 @@ impl Player {
                     }
                     pos = loop_start as f64;
                 }
-                let sample = data[pos as usize] as f32 / 128.0 * volume;
+                let sample = data.at(pos as usize) * volume;
                 pair[0] += sample * left;
                 pair[1] += sample * right;
                 pos += step;
@@ -877,6 +914,24 @@ mod tests {
                 );
                 previous = len;
             }
+        }
+    }
+
+    /// Loop points are counted in two-byte words on disk, so the same word count is twice as
+    /// many frames in an 8-bit sample as in a 16-bit one.
+    #[test]
+    fn sample_width_changes_frames_but_not_level() {
+        let eight = [i8::MAX, 0, i8::MIN, 0];
+        let sixteen = [i16::MAX, 0, i16::MIN, 0];
+        assert_eq!(Wave::Eight(&eight).frames_per_word(), 2);
+        assert_eq!(Wave::Sixteen(&sixteen).frames_per_word(), 1);
+        // Full scale reads the same either way, so switching width does not change loudness.
+        for index in 0..4 {
+            let (a, b) = (
+                Wave::Eight(&eight).at(index),
+                Wave::Sixteen(&sixteen).at(index),
+            );
+            assert!((a - b).abs() < 0.01, "frame {index}: {a} vs {b}");
         }
     }
 

@@ -83,14 +83,16 @@ output is identical to one large call.
 
 Where the specification leaves something open the choice is marked `ponytail:` in the source rather
 than hidden. Open at present: the note-to-pitch mapping (spec §8.1), the two tempo constants — which live in
-the packed main executable and are **not** in the overlays (spec §6), and 16-bit, synthetic and hybrid instruments, which stay silent.
+the packed main executable and are **not** in the overlays (spec §6), and synthetic and hybrid instruments, which stay silent — the interpreter is read
+([RE log 10](docs/src/re/10-synth.md)) but its waveform pointers cannot be resolved from the
+overlays, and no module to hand contains one.
 
 The core applies a fixed quarter-scale mix headroom — Paula sums four channels, so four channels
 cannot clip — and does not otherwise manage loudness. That belongs to whatever drives it.
 
 - [x] sequencing, the per-line and per-tick command set, 8-bit sample playback
 - [x] offline rendering to WAV, with no audio dependency
-- [x] parses and renders real `MMD3` modules, including multi-octave instruments
+- [x] parses and renders **17** real `MMD3` modules, 8-bit, 16-bit and multi-octave
 - [ ] verify against the same modules rendered by the original under emulation
 
 ### Phase 4 — audio output
