@@ -138,7 +138,10 @@ It is split three ways, and the split is load-bearing:
   - [x] hunk and relocation parsing
   - [x] m68k disassembly of the four overlays (90–95% of each code hunk)
   - [x] locate the effect-command dispatch tables
-  - [ ] read the handlers behind them
+  - [x] read the per-line handlers of `Player_std` (14 arms)
+  - [ ] read the per-tick handlers (21 arms)
+  - [ ] lay out the channel state block and the player globals
+  - [ ] diff the handlers against the other three players
 - [ ] Phase 3 — replay core
 - [ ] Phase 4 — audio output
 - [ ] Phase 5 — editor UI

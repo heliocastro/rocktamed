@@ -18,6 +18,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [02 — Establishing the MMD layout](re/02-mmd-format.md)
 - [03 — Hunk and relocation layout](re/03-hunk-layout.md)
 - [04 — Disassembling the replay overlays](re/04-disassembly.md)
+- [05 — The per-line command handlers](re/05-row-commands.md)
 
 # Project
 
