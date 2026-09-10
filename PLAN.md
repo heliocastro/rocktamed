@@ -1,0 +1,90 @@
+<!--
+SPDX-FileCopyrightText: 2026 Helio Castro <dev@heliocastro.info>
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
+# Rocktamed — plan
+
+Reimplementation of **OctaMED SoundStudio** (Amiga, RBF Software / Teijo Kinnunen,
+1996–1997) in Rust. Living document: it is updated in the same commit as the work it describes.
+
+## Why not a straight decompilation
+
+The shipped distribution contains two very different kinds of binary. This distinction drives the
+whole strategy, so it is stated first.
+
+| Artifact | On-disk | Decrunched | Nature | Decision |
+|---|---|---|---|---|
+| `OctaMED` | 256 KB | ~1.7 MB | GUI/editor, self-decrunching, needs `powerpacker.library` | **Do not decompile.** Rewrite. |
+| `Player_std.code` | 14 KB | 6.5 KB code | 4-channel Paula replay | **Disassemble.** |
+| `Player_8.code` | 12 KB | 6.4 KB code | 5–8 channel replay | **Disassemble.** |
+| `Player_mix.code` | 27 KB | 16.6 KB code | software mixer | **Disassemble.** |
+| `Player_midi.code` | 17 KB | 9.4 KB code | MIDI output | **Disassemble.** |
+
+Evidence for the sizes and the packing is in [`docs/01-recon.md`](docs/01-recon.md).
+
+The 1.7 MB main executable is overwhelmingly AmigaOS glue — Intuition gadgets, `asl` and `reqtools`
+requesters, AmigaGuide help, ARexx ports. None of that has a Rust counterpart; it would be
+translated only to be deleted. The editor is therefore respecified from observable behaviour
+(the manual, the help files, the running program under emulation), not recovered from machine code.
+
+The four replay overlays are the opposite case: small, **not packed**, and they are the only place
+where the exact semantics of OctaMED's effects, timing and mixing are recorded. Those semantics are
+what a reimplementation gets wrong, so that is where disassembly effort goes.
+
+## Phases
+
+### Phase 1 — module format (in progress)
+
+Parse MMD0/MMD1/MMD2/MMD3 into plain Rust data. This is pure data handling with no behavioural
+guesswork, so it comes first and gives every later phase something to load.
+
+Source of truth: the published MMD structure documentation shipped with OctaMED and the MED
+developer material. **Marked as unverified against the binaries** — Phase 2 revalidates every field
+that the replay code actually reads.
+
+Deliverable: the `rocktamed::mmd` module, no dependencies, tests built on synthetic modules.
+
+### Phase 2 — replay semantics from disassembly
+
+Disassemble the four overlays with `capstone` (`CS_ARCH_M68K`). Targets, in order of value:
+
+1. the effect-command dispatch table — which of the 0x00–0x1F commands exist and what each does,
+2. the per-tick update (tempo, groove, delays, note retrigger),
+3. `Player_mix`'s inner mixing loop — interpolation, volume scaling, clipping, echo/stereo split,
+4. `Player_midi`'s message construction.
+
+Output: annotated disassembly in `docs/`, and a written specification per command. Rust follows
+the specification, not the register allocation.
+
+### Phase 3 — replay core in Rust
+
+Sample-accurate player, no I/O, driven by a caller-supplied buffer. Cross-checked against the
+Phase 2 specification and against real modules rendered by the original under emulation.
+
+### Phase 4 — audio output
+
+`cpal` is the expected choice. Deferred: the decision costs nothing to make later and constrains
+Phase 3 not at all.
+
+### Phase 5 — editor UI
+
+`egui` + `eframe` on the `wgpu` backend. A tracker screen is a large grid of monospace cells
+redrawn every frame, which is exactly immediate mode's shape; menus, tables and file dialogs come
+for free and it is portable without per-platform work.
+
+Rejected: `blade` (Zed's graphics layer) — it is a GPU abstraction, not a widget toolkit, so it
+leaves the entire UI to be written by hand for no benefit at this scale. Rejected: `gpui` — not a
+general-purpose library. Bare `wgpu` stays open as an option only if a pixel-exact reproduction of
+the original 640×256 planar screen is wanted, in which case the UI is software-rendered into one
+texture.
+
+## Status
+
+- [x] Phase 0 — recon, see `docs/01-recon.md`
+- [ ] Phase 1 — MMD parser
+- [ ] Phase 2 — disassembly
+- [ ] Phase 3 — replay core
+- [ ] Phase 4 — audio output
+- [ ] Phase 5 — editor UI
