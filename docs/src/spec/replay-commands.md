@@ -240,8 +240,10 @@ leaving the volume unchanged, rather than being clamped.
 
 ## 8. Unspecified
 
-8.1. Note-on: instrument selection, sample pointers, loop setup, the note-to-pitch mapping and the
-effect of finetune on it.
+8.1. Note-on: instrument selection, sample pointers and loop setup. The note-to-pitch mapping is a
+table of Amiga periods indexed directly by note number, recovered in
+[RE log 11](../re/11-period-tables.md); **which** of the sixteen tables a given finetune selects is
+not established, so finetune remains unspecified.
 
 8.2. The per-line `0x03` — how the portamento target and rate are derived.
 

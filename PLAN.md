@@ -82,8 +82,9 @@ carried, and a test renders the same module in 1-, 7-, 64- and 333-frame chunks 
 output is identical to one large call.
 
 Where the specification leaves something open the choice is marked `ponytail:` in the source rather
-than hidden. Open at present: the note-to-pitch mapping (spec §8.1), the two tempo constants — which live in
-the packed main executable and are **not** in the overlays (spec §6), and the parts of the synthetic instrument interpreter whose consumers are not traced: the
+than hidden. Open at present: the two tempo constants — which the editor writes at run time and are **not** in
+the overlays (spec §6), the finetune index into the period tables
+([RE log 11](docs/src/re/11-period-tables.md)), and the parts of the synthetic instrument interpreter whose consumers are not traced: the
 waveform-as-envelope commands and the pitch modulation ([RE log 10](docs/src/re/10-synth.md)).
 
 The core applies a fixed quarter-scale mix headroom — Paula sums four channels, so four channels

@@ -100,7 +100,8 @@ locates the dispatch tables before a single instruction is decoded:
 
 The 0xC0-stride table of 16 is the strongest lead — 16 fixed-size structures of 192 bytes, present
 in all three hardware players and absent from the mixer. The rotation is a fact of the file, not an
-artefact of sorting; what it means is not established.
+artefact of sorting; what it means is not established. **It is the period tables, one per finetune;
+see [11](11-period-tables.md).**
 
 **None of this is specification material yet.** Sizes and offsets are facts; every reading of what a
 table *is* stays in this log until the disassembly confirms it.

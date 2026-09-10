@@ -158,18 +158,28 @@ fn octave_slice(note: u8, kind: u8, total_len: usize) -> (usize, usize, u8) {
     (start, len, semitone + OCTAVE_NOTE_ADD[index])
 }
 
-/// Period for each note number.
+/// Amiga periods by note number, lifted out of `Player_std`'s data hunk.
 ///
-/// The note-to-pitch mapping is unspecified — see spec §8.1 — because it lives in the note-on
-/// routine, which has only been read for `Player_std`.
-// ponytail: geometric table anchored at note 1 = period 1712; replace once note-on is specified
-// for all four players, and add the per-finetune tables it selects between.
+/// The player keeps sixteen of these, one per finetune value, and selects between them with a
+/// pointer array; this is the one at finetune 0. Its top three octaves repeat, which is the
+/// original's own way of clamping notes above its range, and is reproduced rather than corrected.
+/// See `docs/src/re/11-period-tables.md`.
+// ponytail: finetune 0 only. The other fifteen tables are in the same file and can be added when
+// something needs them -- no module to hand uses command 0x15.
+#[rustfmt::skip]
+const PERIODS: [u16; 64] = [
+    907, 856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480,
+    453, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240,
+    226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120,
+    226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120,
+    226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120,
+    226, 214, 202, 190,
+];
+
+/// The period at a note-table index. Index 0 is the entry the pointer lands on, so a note number
+/// indexes it directly.
 fn period_for(note: u8) -> u16 {
-    if note == 0 || note > 63 {
-        return 0;
-    }
-    let p = 1712.0 / 2f64.powf((note - 1) as f64 / 12.0);
-    (p.round() as u16).max(MIN_PERIOD)
+    PERIODS.get(note as usize).copied().unwrap_or(0)
 }
 
 /// One track's playing state.
@@ -684,7 +694,7 @@ impl Player {
         let (start, len, period) = match self.sample(slot).map(|s| (&s.data, s.raw_type)) {
             Some((SampleData::MultiOctave { .. }, kind)) => {
                 let (start, len, index) = octave_slice(note, (kind & 0x0F) as u8, total);
-                (start, len, period_for(index + 1))
+                (start, len, period_for(index))
             }
             _ => (0, total, period),
         };
@@ -1199,6 +1209,20 @@ mod tests {
 
         assert_eq!(synth.waveform(0), Some((0x11A - 6 + 2, 8)));
         assert_eq!(synth.waveform(1), None, "there is only one waveform");
+    }
+
+    /// The table is the classic Amiga one -- index 1 is C-1 at period 856 -- and its top octave
+    /// repeats instead of continuing, which is how the original clamps notes above its range.
+    #[test]
+    fn period_table_matches_the_original() {
+        assert_eq!(period_for(1), 856);
+        assert_eq!(period_for(13), 428, "an octave up halves the period");
+        assert_eq!(PERIODS[24..36], PERIODS[36..48], "the top octave repeats");
+        assert_eq!(
+            period_for(64),
+            0,
+            "out of range is silence, not a wrapped index"
+        );
     }
 
     #[test]
