@@ -71,18 +71,41 @@ Output: an annotated disassembly in the reverse-engineering log, and a normative
 specification next to the format one. Rust follows the specification, not the register allocation.
 Phase 2 also revalidates every field Phase 1 took from documentation rather than from code.
 
-### Phase 3 — replay core in Rust
+### Phase 3 — replay core in Rust (in progress)
 
 Sample-accurate player, no I/O, driven by a caller-supplied buffer. Cross-checked against the
 Phase 2 specification and against real modules rendered by the original under emulation.
+
+`rocktamed::replay::Player` implements the specified command set. Its one invariant worth stating
+is that **the audio callback owns the buffer size**: a tick that straddles a buffer boundary is
+carried, and a test renders the same module in 1-, 7-, 64- and 333-frame chunks and asserts the
+output is identical to one large call.
+
+Where the specification leaves something open the choice is marked `ponytail:` in the source rather
+than hidden. Open at present: the note-to-pitch mapping (spec §8.1), the tempo scale for values
+1–10 (spec §6), and 16-bit, multi-octave, synthetic and hybrid instruments, which stay silent.
+
+- [x] sequencing, the per-line and per-tick command set, 8-bit sample playback
+- [x] offline rendering to WAV, with no audio dependency
+- [ ] verify against real modules rendered by the original under emulation
 
 ### Phase 4 — audio output
 
 `cpal` (Apache-2.0) is the choice: it is the portable, callback-based option, it is the one the Rust
 audio ecosystem actually standardised on, and it pulls in no runtime.
 
-Nothing here needs writing before Phase 3 — but three of its constraints do constrain Phase 3, so
-they are settled now rather than discovered inside a realtime callback:
+It is wired in behind the **optional `audio` feature**, so the library, its tests and the offline
+renderer build and run with no dependencies at all:
+
+```
+cargo test                                              # no dependencies
+cargo run --bin rocktamed-render -- song.med out.wav    # no dependencies
+cargo run --features audio --bin rocktamed-play -- song.med
+```
+
+The adapter is `Player::render` called from cpal's callback and nothing else — the core already
+renders into a caller-supplied buffer at the device's own rate, so there is no conversion and no
+lock. The three constraints that shaped the core:
 
 - **The replay core owns no I/O and no audio thread.** Its whole interface is
   `render(&mut self, out: &mut [f32])`, filling an interleaved stereo buffer. Phase 4 is then a thin

@@ -1,0 +1,778 @@
+// SPDX-FileCopyrightText: 2026 Helio Castro <dev@heliocastro.info>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Replay core: turns a [`Module`] into samples.
+//!
+//! No I/O, no threads, no allocation once built — [`Player::render`] fills a caller-supplied
+//! buffer and is safe to call from a realtime audio callback. See `PLAN.md` Phase 4 for why that
+//! shape is fixed.
+//!
+//! Behaviour follows `docs/src/spec/replay-commands.md`. Where that specification deliberately
+//! leaves something open, the choice made here is marked `ponytail:` with what it would take to
+//! settle it.
+
+use crate::mmd::{Instrument, Module, Note, SampleData};
+
+/// Paula's PAL clock. Periods are divided into it to get a sampling rate.
+pub const PAL_CLOCK: f64 = 3_546_895.0;
+
+/// Tick rate used for tempos 1-10.
+const VBLANK_HZ: f64 = 50.0;
+
+/// Shortest period the hardware players allow, from spec §5.2.
+const MIN_PERIOD: u16 = 0x71;
+
+const MAX_VOLUME: u8 = 0x40;
+
+/// 32-entry signed sine, read out of `Player_std` at `0x0814`.
+#[rustfmt::skip]
+const SINE: [i8; 32] = [
+    0, 25, 49, 71, 90, 106, 117, 125, 127, 125, 117, 106, 90, 71, 49, 25,
+    0, -25, -49, -71, -90, -106, -117, -125, -127, -125, -117, -106, -90, -71, -49, -25,
+];
+
+/// Period for each note number.
+///
+/// The note-to-pitch mapping is unspecified — see spec §8.1 — because it lives in the note-on
+/// routine, which has only been read for `Player_std`.
+// ponytail: geometric table anchored at note 1 = period 1712; replace once note-on is specified
+// for all four players, and add the per-finetune tables it selects between.
+fn period_for(note: u8) -> u16 {
+    if note == 0 || note > 63 {
+        return 0;
+    }
+    let p = 1712.0 / 2f64.powf((note - 1) as f64 / 12.0);
+    (p.round() as u16).max(MIN_PERIOD)
+}
+
+/// One track's playing state.
+///
+/// Field names follow the specification's vocabulary, not `Player_std`'s offsets: spec §1.2 keeps
+/// the layout implementation-defined precisely because the four players disagree about it.
+#[derive(Debug, Clone, Default)]
+struct Channel {
+    note: u8,
+    instrument: usize,
+    /// Pitch as an Amiga period. Spec §1.4 requires a declared representation; this is ours.
+    period: u16,
+    volume: u8,
+    /// Sample position in frames, and the step per output frame.
+    pos: f64,
+    step: f64,
+    playing: bool,
+
+    // Per-line state that outlives the line.
+    finetune: i8,
+    porta_target: u16,
+    porta_speed: u8,
+    sample_offset: usize,
+
+    // Oscillators.
+    vib_pos: u8,
+    vib_speed: u8,
+    vib_depth: u8,
+    vib_shift: u8,
+    trem_pos: u8,
+    trem_speed: u8,
+    trem_depth: u8,
+
+    // One-tick offsets, cleared after every commit. Spec §5.11.
+    pitch_offset: i16,
+    trem_volume: Option<u8>,
+
+    /// Set by a per-line handler that defers the note. Spec §2.2.
+    deferred: bool,
+}
+
+impl Channel {
+    fn slide_period(&mut self, delta: i16, clamp: bool) {
+        let p = self.period as i32 + delta as i32;
+        let p = if clamp { p.max(MIN_PERIOD as i32) } else { p };
+        self.period = p.clamp(0, u16::MAX as i32) as u16;
+    }
+
+    fn slide_volume(&mut self, delta: i16) {
+        self.volume = (self.volume as i16 + delta).clamp(0, MAX_VOLUME as i16) as u8;
+    }
+}
+
+/// What a per-line command asked the sequencer to do next.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Advance {
+    #[default]
+    Continue,
+    /// Spec §4.6: next position, resume at this line.
+    Break(u16),
+    /// Not portable (spec §7.1), but nothing plays without it.
+    Jump(u16),
+    Stop,
+}
+
+pub struct Player {
+    module: Module,
+    sample_rate: f64,
+    channels: Vec<Channel>,
+    /// Block numbers in playing order.
+    order: Vec<u16>,
+
+    position: usize,
+    line: usize,
+    tick: u8,
+    ticks_per_line: u8,
+    tempo: u16,
+
+    /// Frames remaining in the current tick, carried across `render` calls so a buffer boundary
+    /// never has to fall on a tick boundary.
+    frames_left: f64,
+    frames_per_tick: f64,
+
+    advance: Advance,
+    line_delay: u8,
+    loop_line: usize,
+    loop_count: u8,
+    stopped: bool,
+}
+
+impl Player {
+    pub fn new(module: Module, sample_rate: u32) -> Self {
+        let order = module
+            .song
+            .sequences
+            .first()
+            .map(|s| s.blocks.clone())
+            .unwrap_or_default();
+        let tracks = module.song.num_tracks.max(4) as usize;
+        let tempo = module.song.default_tempo;
+        let ticks = module.song.tempo2.max(1);
+
+        let mut player = Player {
+            module,
+            sample_rate: sample_rate as f64,
+            channels: vec![Channel::default(); tracks],
+            order,
+            position: 0,
+            line: 0,
+            tick: 0,
+            ticks_per_line: ticks,
+            tempo,
+            frames_left: 0.0,
+            frames_per_tick: 0.0,
+            advance: Advance::Continue,
+            line_delay: 0,
+            loop_line: 0,
+            loop_count: 0,
+            stopped: false,
+        };
+        player.set_tempo(tempo);
+        player
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Spec §6: the mapping from tempo to real time is implementation-defined, and must be
+    /// monotonic.
+    // ponytail: tempo <= 10 is treated as a ProTracker-style speed at the 50 Hz vblank rate, and
+    // anything above as ticks per second. The shipped players instead program a CIA timer from a
+    // ten-entry table whose clock constant at $4(a6) has not been read, so the low branch is
+    // unverified -- see docs/src/re/05-row-commands.md.
+    fn set_tempo(&mut self, tempo: u16) {
+        self.tempo = tempo;
+        let ticks_per_second = if tempo == 0 {
+            VBLANK_HZ
+        } else if tempo <= 10 {
+            self.ticks_per_line = tempo as u8;
+            VBLANK_HZ
+        } else {
+            tempo as f64
+        };
+        self.frames_per_tick = self.sample_rate / ticks_per_second;
+    }
+
+    fn block(&self) -> Option<&crate::mmd::Block> {
+        let index = *self.order.get(self.position)? as usize;
+        self.module.blocks.get(index)
+    }
+
+    fn instrument(&self, slot: usize) -> Option<Instrument> {
+        self.module.song.instruments.get(slot).copied()
+    }
+
+    fn pcm(&self, slot: usize) -> Option<&[i8]> {
+        match self.module.samples.get(slot)?.as_ref()?.data {
+            SampleData::Pcm8(ref d) => Some(d),
+            // ponytail: 16-bit, multi-octave, synth and hybrid instruments stay silent until the
+            // note-on routine is specified (spec §8.1).
+            _ => None,
+        }
+    }
+
+    // -- sequencing ------------------------------------------------------------------------
+
+    fn start_line(&mut self) {
+        self.advance = Advance::Continue;
+        let Some(block) = self.block() else {
+            self.stopped = true;
+            return;
+        };
+        let (lines, tracks) = (block.lines as usize, block.tracks as usize);
+        if self.line >= lines {
+            self.next_position();
+            return;
+        }
+
+        for track in 0..tracks.min(self.channels.len()) {
+            let Some(note) = self.block().and_then(|b| b.note(self.line, track)) else {
+                continue;
+            };
+            self.channels[track].deferred = false;
+            self.line_command(track, note);
+            if !self.channels[track].deferred {
+                self.trigger(track, note);
+            }
+        }
+    }
+
+    fn next_position(&mut self) {
+        self.position += 1;
+        self.line = 0;
+        if self.position >= self.order.len() {
+            self.stopped = true;
+        }
+    }
+
+    fn end_of_line(&mut self) {
+        if self.line_delay > 0 {
+            self.line_delay -= 1;
+            return; // repeat the same line
+        }
+        match self.advance {
+            Advance::Stop => {
+                self.stopped = true;
+                return;
+            }
+            Advance::Break(line) => {
+                self.position += 1;
+                self.line = line as usize;
+                if self.position >= self.order.len() {
+                    self.stopped = true;
+                }
+                return;
+            }
+            Advance::Jump(position) => {
+                self.position = position as usize;
+                self.line = 0;
+                if self.position >= self.order.len() {
+                    self.stopped = true;
+                }
+                return;
+            }
+            Advance::Continue => {}
+        }
+        if self.loop_count > 0 {
+            self.loop_count -= 1;
+            self.line = self.loop_line;
+            return;
+        }
+        self.line += 1;
+        let lines = self.block().map(|b| b.lines as usize).unwrap_or(0);
+        if self.line >= lines {
+            self.next_position();
+        }
+    }
+
+    // -- commands --------------------------------------------------------------------------
+
+    /// Spec §4.
+    fn line_command(&mut self, track: usize, note: Note) {
+        let arg = note.data;
+        match note.command {
+            // §4.1 set ticks per line: 0 means 32.
+            0x09 => {
+                let ticks = arg & 0x1F;
+                self.ticks_per_line = if ticks == 0 { 32 } else { ticks };
+            }
+            // §4.2 tempo and note-timing family.
+            0x0F => match arg {
+                0x00 => self.advance = Advance::Stop,
+                0x01..=0xF0 => self.set_tempo(arg as u16),
+                0xF2 | 0xF4 | 0xF5 => self.channels[track].deferred = true,
+                0xFE => {
+                    self.advance = Advance::Stop;
+                    self.stopped = true;
+                }
+                0xFF => self.channels[track].playing = false,
+                _ => {}
+            },
+            // §4.3 finetune, only inside the two valid ranges.
+            0x15 if arg <= 0x07 || arg >= 0xF8 => self.channels[track].finetune = arg as i8,
+            // §4.4 block loop.
+            0x16 => {
+                if arg == 0 {
+                    self.loop_line = self.line;
+                } else if self.loop_count > 0 {
+                    // counting down; end_of_line does the jump
+                } else {
+                    self.loop_count = arg;
+                }
+            }
+            // §4.5 sample offset, stored per instrument. Applied at the next note-on.
+            0x19 if arg <= 0x80 => {
+                let slot = self.channels[track].instrument;
+                for channel in self.channels.iter_mut().filter(|c| c.instrument == slot) {
+                    channel.sample_offset = arg as usize * 256;
+                }
+            }
+            0x1D => self.advance = Advance::Break(arg as u16),
+            // §4.7 line delay, only if none pending.
+            0x1E if self.line_delay == 0 => self.line_delay = arg,
+            // §4.8 note delay: the tick side (§5.8) decides when it fires.
+            0x1F => self.channels[track].deferred = true,
+            // Not portable (spec §7.1) but nothing plays without it.
+            0x0B => self.advance = Advance::Jump(arg as u16),
+            // Spec §7.2: described but not normative, because Player_8 diverges.
+            0x0C => {
+                if arg & 0x80 != 0 {
+                    // Bit 7 sets the instrument's default volume, not the channel's.
+                    let value = arg & 0x7F;
+                    let slot = self.channels[track].instrument;
+                    if value <= MAX_VOLUME {
+                        if let Some(i) = self.module.song.instruments.get_mut(slot) {
+                            i.volume = value;
+                        }
+                    }
+                } else {
+                    let hex = self.module.song.flags & 0x10 != 0;
+                    let value = if hex {
+                        arg
+                    } else {
+                        (arg >> 4) * 10 + (arg & 0x0F)
+                    };
+                    // Out of range is discarded, not clamped.
+                    if value <= MAX_VOLUME {
+                        self.channels[track].volume = value;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Spec §5. Runs on every tick, including tick 0.
+    fn tick_command(&mut self, track: usize, note: Note) {
+        let arg = note.data;
+        let (high, low) = (arg >> 4, arg & 0x0F);
+        // §5.1: bit 5 of the song flags suppresses sliding on tick 0.
+        let sliding = self.tick != 0 || self.module.song.flags & 0x20 == 0;
+        let tick0 = self.tick == 0;
+
+        match note.command {
+            0x00 if arg != 0 => {
+                let semitones = match self.tick % 3 {
+                    0 => high,
+                    1 => low,
+                    _ => 0,
+                };
+                let base = period_for(self.channels[track].note);
+                let up = period_for(self.channels[track].note + semitones);
+                self.channels[track].pitch_offset = base as i16 - up as i16;
+            }
+            0x01 if sliding => self.channels[track].slide_period(-(arg as i16), true),
+            0x02 if sliding => self.channels[track].slide_period(arg as i16, false),
+            0x03 if sliding => self.portamento(track),
+            0x05 if sliding => {
+                self.volume_slide(track, arg);
+                self.portamento(track);
+            }
+            0x06 if sliding => {
+                self.volume_slide(track, arg);
+                self.vibrato(track, arg, 6, tick0);
+            }
+            0x07 => self.tremolo(track, arg, tick0),
+            0x0A | 0x0D if sliding => self.volume_slide(track, arg),
+            // §5.7: only these arguments do anything on a tick.
+            0x0F => {
+                let fire = match arg {
+                    0xF1 | 0xF2 => self.tick == 3,
+                    0xF3 => self.tick != 0 && self.tick.is_multiple_of(2),
+                    0xF4 => self.tick == self.ticks_per_line / 3,
+                    0xF5 => self.tick == 2 * (self.ticks_per_line / 3),
+                    _ => false,
+                };
+                if fire {
+                    self.trigger(track, note);
+                }
+            }
+            // §5.2: the fine slides have no limit, deliberately.
+            0x11 if tick0 => self.channels[track].slide_period(-(arg as i16), false),
+            0x12 if tick0 => self.channels[track].slide_period(arg as i16, false),
+            0x13 if self.tick < 3 => self.channels[track].pitch_offset = -(arg as i16),
+            0x14 => self.vibrato(track, arg, 6, tick0),
+            0x18 if self.tick == arg => self.channels[track].volume = 0,
+            0x1A if tick0 => self.channels[track].slide_volume(arg as i16),
+            0x1B if tick0 => self.channels[track].slide_volume(-(arg as i16)),
+            // §5.8 note delay and retrigger.
+            0x1F => {
+                let fire = if high != 0 {
+                    self.tick == high
+                } else {
+                    low != 0 && self.tick.is_multiple_of(low)
+                };
+                if fire {
+                    self.trigger(track, note);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Spec §5.3.
+    fn portamento(&mut self, track: usize) {
+        let channel = &mut self.channels[track];
+        let (target, speed) = (channel.porta_target, channel.porta_speed as i16);
+        if target == 0 {
+            return;
+        }
+        let reached = if channel.period > target {
+            channel.slide_period(-speed, false);
+            channel.period <= target
+        } else {
+            channel.slide_period(speed, false);
+            channel.period >= target
+        };
+        if reached {
+            channel.period = target;
+            channel.porta_target = 0;
+        }
+    }
+
+    /// Spec §5.6.
+    fn volume_slide(&mut self, track: usize, arg: u8) {
+        let high = arg >> 4;
+        let delta = if high == 0 {
+            -(arg as i16)
+        } else {
+            high as i16
+        };
+        self.channels[track].slide_volume(delta);
+    }
+
+    /// Spec §5.5. `shift` scales the depth; it is what separates `0x04` from `0x14`.
+    fn vibrato(&mut self, track: usize, arg: u8, shift: u8, tick0: bool) {
+        let channel = &mut self.channels[track];
+        if tick0 {
+            if arg & 0x0F != 0 {
+                channel.vib_depth = arg & 0x0F;
+            }
+            if arg & 0xF0 != 0 {
+                channel.vib_speed = (arg >> 3) & 0x3E;
+            }
+            channel.vib_shift = shift;
+        }
+        let index = (channel.vib_pos >> 2) & 0x1F;
+        let value = SINE[index as usize] as i32 * channel.vib_depth as i32;
+        channel.pitch_offset = -((value >> channel.vib_shift.max(1)) as i16);
+        channel.vib_pos = channel.vib_pos.wrapping_add(channel.vib_speed);
+    }
+
+    /// Spec §5.5. Produces a finished volume, not an offset.
+    fn tremolo(&mut self, track: usize, arg: u8, tick0: bool) {
+        let channel = &mut self.channels[track];
+        if tick0 {
+            if arg & 0x0F != 0 {
+                channel.trem_depth = arg & 0x0F;
+            }
+            if arg & 0xF0 != 0 {
+                channel.trem_speed = (arg >> 2) & 0x3E;
+            }
+        }
+        let index = (channel.trem_pos >> 3) & 0x1F;
+        let value = (SINE[index as usize] as i32 * channel.trem_depth as i32) >> 7;
+        channel.trem_volume = Some((channel.volume as i32 + value).clamp(0, 64) as u8);
+        channel.trem_pos = channel.trem_pos.wrapping_add(channel.trem_speed);
+    }
+
+    // -- note on ---------------------------------------------------------------------------
+
+    fn trigger(&mut self, track: usize, note: Note) {
+        if note.instrument != 0 {
+            self.channels[track].instrument = note.instrument as usize - 1;
+        }
+        if note.note == 0 {
+            return;
+        }
+        let slot = self.channels[track].instrument;
+        let instrument = self.instrument(slot).unwrap_or_default();
+        let transposed =
+            note.note as i16 + instrument.transpose as i16 + self.module.song.play_transpose as i16;
+        let period = period_for(transposed.clamp(1, 63) as u8);
+
+        // The per-line 0x03 sets a portamento target instead of retriggering. Its handler is not
+        // portable (spec §7.1) and its rate is unspecified (§8.2).
+        // ponytail: target from the note, rate from the argument; revisit once §8.2 is settled.
+        if note.command == 0x03 {
+            self.channels[track].porta_target = period;
+            if note.data != 0 {
+                self.channels[track].porta_speed = note.data;
+            }
+            return;
+        }
+
+        let channel = &mut self.channels[track];
+        channel.note = transposed.clamp(1, 63) as u8;
+        channel.period = period;
+        channel.volume = instrument.volume.min(MAX_VOLUME);
+        channel.pos = channel.sample_offset as f64;
+        channel.playing = period != 0 && self.module.samples.get(slot).is_some();
+        channel.porta_target = 0;
+    }
+
+    // -- rendering -------------------------------------------------------------------------
+
+    /// Advance one tick of the sequencer.
+    fn do_tick(&mut self) {
+        if self.stopped {
+            return;
+        }
+        if self.tick == 0 {
+            self.start_line();
+        }
+        let tracks = self
+            .block()
+            .map(|b| b.tracks as usize)
+            .unwrap_or(0)
+            .min(self.channels.len());
+        for track in 0..tracks {
+            // A deferred note is not triggered here: only 0x0F and 0x1F fire it, on their tick.
+            if let Some(note) = self.block().and_then(|b| b.note(self.line, track)) {
+                self.tick_command(track, note);
+            }
+        }
+        self.commit();
+
+        self.tick += 1;
+        if self.tick >= self.ticks_per_line {
+            self.tick = 0;
+            self.end_of_line();
+        }
+    }
+
+    /// Apply the one-tick offsets and recompute each channel's step. Spec §5.11.
+    fn commit(&mut self) {
+        let rate = self.sample_rate;
+        for channel in &mut self.channels {
+            let period = (channel.period as i32 + channel.pitch_offset as i32).max(1);
+            channel.step = PAL_CLOCK / period as f64 / rate;
+            channel.pitch_offset = 0;
+            channel.trem_volume = None;
+        }
+    }
+
+    /// Fill `out` with interleaved stereo frames. Allocates nothing and never blocks.
+    pub fn render(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
+        let mut frame = 0;
+        let frames = out.len() / 2;
+        while frame < frames {
+            if self.frames_left <= 0.0 {
+                self.do_tick();
+                self.frames_left += self.frames_per_tick;
+                if self.stopped {
+                    return;
+                }
+            }
+            let run = (self.frames_left.ceil() as usize)
+                .min(frames - frame)
+                .max(1);
+            self.mix(&mut out[frame * 2..(frame + run) * 2]);
+            self.frames_left -= run as f64;
+            frame += run;
+        }
+    }
+
+    fn mix(&mut self, out: &mut [f32]) {
+        for track in 0..self.channels.len() {
+            let channel = &self.channels[track];
+            if !channel.playing || channel.step == 0.0 {
+                continue;
+            }
+            let slot = channel.instrument;
+            let Some(data) = self.pcm(slot) else { continue };
+            if data.is_empty() {
+                continue;
+            }
+            let instrument = self.instrument(slot).unwrap_or_default();
+            let (loop_start, loop_len) = (
+                instrument.loop_start as usize * 2,
+                instrument.loop_len as usize * 2,
+            );
+            let volume = channel.trem_volume.unwrap_or(channel.volume) as f32 / MAX_VOLUME as f32;
+            // Amiga panning: channels 0 and 3 left, 1 and 2 right, with a little crossfeed.
+            let (left, right) = match track % 4 {
+                0 | 3 => (0.75, 0.25),
+                _ => (0.25, 0.75),
+            };
+            let (mut pos, step) = (channel.pos, channel.step);
+            let mut playing = true;
+
+            for pair in out.as_chunks_mut::<2>().0 {
+                let index = pos as usize;
+                if index >= data.len() {
+                    if loop_len > 2 && loop_start + loop_len <= data.len() {
+                        pos = loop_start as f64 + (pos - data.len() as f64);
+                    } else {
+                        playing = false;
+                        break;
+                    }
+                }
+                let sample = data[(pos as usize).min(data.len() - 1)] as f32 / 128.0 * volume;
+                pair[0] += sample * left;
+                pair[1] += sample * right;
+                pos += step;
+                if loop_len > 2 && pos >= (loop_start + loop_len) as f64 {
+                    pos -= loop_len as f64;
+                }
+            }
+            let channel = &mut self.channels[track];
+            channel.pos = pos;
+            channel.playing = playing;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mmd::tests::synthetic_mmd0;
+
+    fn player(rate: u32) -> Player {
+        Player::new(Module::parse(&synthetic_mmd0()).expect("parse"), rate)
+    }
+
+    /// The parsed fixture's notes point at instrument slots that carry no sample. Point line 0 at
+    /// slot 1 and give it something long enough to hear.
+    fn audible(rate: u32) -> Player {
+        let mut module = Module::parse(&synthetic_mmd0()).expect("parse");
+        module.blocks[0].notes[0] = Note {
+            note: 25,
+            instrument: 1,
+            command: 0,
+            data: 0,
+        };
+        if let Some(Some(sample)) = module.samples.get_mut(0) {
+            if let crate::mmd::SampleData::Pcm8(ref mut data) = sample.data {
+                *data = (0..256).map(|i| (i as i8).wrapping_mul(3)).collect();
+            }
+        }
+        Player::new(module, rate)
+    }
+
+    #[test]
+    fn renders_audio() {
+        let mut p = audible(44_100);
+        let mut out = vec![0.0f32; 4096];
+        p.render(&mut out);
+        assert!(out.iter().any(|s| *s != 0.0), "rendered pure silence");
+    }
+
+    /// The buffer size belongs to the audio callback, not to us: a tick that straddles a buffer
+    /// boundary must be carried, so the same audio comes out whatever the chunking.
+    #[test]
+    fn buffer_size_does_not_change_the_output() {
+        let frames = 8192;
+        let mut whole = vec![0.0f32; frames * 2];
+        audible(44_100).render(&mut whole);
+
+        for chunk in [1, 7, 64, 333] {
+            let mut piecewise = vec![0.0f32; frames * 2];
+            let mut p = audible(44_100);
+            for part in piecewise.chunks_mut(chunk * 2) {
+                p.render(part);
+            }
+            assert_eq!(
+                whole, piecewise,
+                "output changed with a buffer of {chunk} frames"
+            );
+        }
+    }
+
+    #[test]
+    fn ticks_per_line_of_zero_means_thirty_two() {
+        let mut p = player(44_100);
+        p.line_command(
+            0,
+            Note {
+                command: 0x09,
+                data: 0x00,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.ticks_per_line, 32);
+        p.line_command(
+            0,
+            Note {
+                command: 0x09,
+                data: 0x25,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.ticks_per_line, 5, "the argument is masked to five bits");
+    }
+
+    /// Spec §7.2: a volume above 0x40 is discarded, not clamped.
+    #[test]
+    fn out_of_range_volume_is_discarded() {
+        let mut p = player(44_100);
+        p.channels[0].volume = 20;
+        p.line_command(
+            0,
+            Note {
+                command: 0x0C,
+                data: 0x77,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.channels[0].volume, 20, "0x77 is 77 decimal, out of range");
+        p.line_command(
+            0,
+            Note {
+                command: 0x0C,
+                data: 0x40,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.channels[0].volume, 40, "0x40 is 40 decimal, in range");
+    }
+
+    /// Spec §5.9: the note cut compares for equality.
+    #[test]
+    fn note_cut_fires_only_on_its_own_tick() {
+        let mut p = player(44_100);
+        p.channels[0].volume = 64;
+        let cut = Note {
+            command: 0x18,
+            data: 3,
+            ..Note::default()
+        };
+        for tick in [0, 1, 2] {
+            p.tick = tick;
+            p.tick_command(0, cut);
+            assert_eq!(p.channels[0].volume, 64);
+        }
+        p.tick = 3;
+        p.tick_command(0, cut);
+        assert_eq!(p.channels[0].volume, 0);
+    }
+
+    #[test]
+    fn wav_header_is_well_formed() {
+        let mut out = vec![0.0f32; 512];
+        audible(22_050).render(&mut out);
+        let wav = crate::wav::stereo_16(&out, 22_050);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(wav.len(), 44 + out.len() * 2);
+    }
+}

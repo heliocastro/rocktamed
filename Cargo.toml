@@ -10,3 +10,18 @@ license = "GPL-3.0-or-later"
 description = "Reimplementation of OctaMED SoundStudio"
 
 [dependencies]
+cpal = { version = "0.18.2", optional = true }
+
+[features]
+# Audio output is optional: the replay core, its tests and the offline renderer need no device
+# and no dependency. See PLAN.md, Phase 4.
+audio = ["dep:cpal"]
+
+[[bin]]
+name = "rocktamed-render"
+path = "src/bin/render.rs"
+
+[[bin]]
+name = "rocktamed-play"
+path = "src/bin/play.rs"
+required-features = ["audio"]

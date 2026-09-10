@@ -534,11 +534,11 @@ fn decode_note(raw: &[u8]) -> Note {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Smallest believable MMD0: one 2-line, 2-track block, one 8-bit sample, one sequence entry.
-    fn synthetic_mmd0() -> Vec<u8> {
+    pub(crate) fn synthetic_mmd0() -> Vec<u8> {
         let song_at = 52usize;
         let block_at = song_at + SONG_STRUCT_LEN;
         let blocktab_at = block_at + 2 + 2 * 2 * 3;

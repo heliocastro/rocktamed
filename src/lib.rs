@@ -7,3 +7,5 @@
 //! See `PLAN.md` for the strategy and `docs/` for the reverse-engineering record.
 
 pub mod mmd;
+pub mod replay;
+pub mod wav;
