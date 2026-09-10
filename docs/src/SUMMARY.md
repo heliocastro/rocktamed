@@ -11,6 +11,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # Specifications
 
 - [MMD module format](spec/mmd-format.md)
+- [Replay command set](spec/replay-commands.md)
 
 # Reverse engineering log
 

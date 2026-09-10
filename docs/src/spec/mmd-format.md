@@ -9,8 +9,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 **Status:** provisional. Every offset in this document comes from published MED/OctaMED structure
 documentation, not from disassembly of the shipped replay code. It parses real modules, but it has
 not yet been checked against what the original binaries actually read. Fields the replay
-interprets — flags, tempo, effect commands — are marked *behavioural* and are specified in the
-replay document, not here. Provenance and open questions:
+interprets — flags, tempo, effect commands — are marked *behavioural* and are specified in
+[the replay command set](replay-commands.md), not here. Provenance and open questions:
 [RE log 02](../re/02-mmd-format.md).
 
 **Reference implementation:** `src/mmd.rs`.
