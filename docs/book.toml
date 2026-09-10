@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Helio Castro <dev@heliocastro.info>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[book]
+title = "Rocktamed"
+description = "Reimplementation of OctaMED SoundStudio in Rust"
+authors = ["Helio Castro"]
+language = "en"
+src = "src"
+
+[output.html]
+default-theme = "rust"
+git-repository-url = "https://github.com/heliocastro/rocktamed"

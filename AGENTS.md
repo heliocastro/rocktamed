@@ -30,6 +30,7 @@ Rules any agent (or human) working in this repository must follow.
 | Formatting / lint | `cargo fmt`, `cargo clippy` | MIT/Apache-2.0 |
 | License compliance | `reuse` (via `uv tool run`) | Apache-2.0 |
 | m68k disassembly | `capstone` (via `uv run`) | BSD-3-Clause |
+| Documentation | `mdbook` | MPL-2.0 |
 | VCS | `git` | GPL-2.0 |
 
 No proprietary tool enters the pipeline. If a step needs a tool not listed here, add it to this
@@ -45,8 +46,14 @@ table in the same commit that introduces it.
 ## Documentation as you go
 
 - `PLAN.md` is the living strategy. Update it in the same commit as the work it describes.
-- `docs/NN-topic.md` records each reverse-engineering step: what was inspected, what tool was used,
-  what was concluded, and what remains unproven.
+- Documentation is an `mdbook` in `docs/`, split into three kinds that must not be mixed:
+  - `docs/src/spec/` — normative. What something *is*. No narrative, no history, no guesses:
+    anything unproven is marked and left unspecified.
+  - `docs/src/re/` — the reverse-engineering log. How each fact was established, with the tool and
+    the offset, plus the mistakes made and what is still unproven. Facts graduate from the log into
+    a specification, never the other way.
+  - `docs/src/dev/` — plan and conventions, `{{#include}}`d from the repository root.
+  Add every new page to `docs/src/SUMMARY.md`, and check it with `mdbook build docs`.
 - Every claim derived from the original Amiga binaries states its evidence (file, offset, tool).
   Anything taken from published format documentation instead of disassembly is marked as such,
   because it still has to be validated against the binaries later.

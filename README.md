@@ -11,7 +11,7 @@ A reimplementation of **OctaMED SoundStudio** (Amiga, 1996–1997) in Rust.
 Not a decompilation. The original 1.7 MB editor is rewritten from observable behaviour; the four
 small, unpacked replay overlays are disassembled, because they hold the exact audio semantics a
 reimplementation would otherwise get wrong. The reasoning is in [`PLAN.md`](PLAN.md), and each step
-is recorded in [`docs/`](docs/) as it happens.
+is recorded as it happens in the book under [`docs/`](docs/).
 
 ## Status
 
@@ -20,6 +20,17 @@ Phase 1: reading MMD0/MMD1/MMD2/MMD3 module files. No dependencies.
 ```
 cargo test
 ```
+
+## Documentation
+
+```
+cargo install mdbook   # MPL-2.0
+mdbook build docs
+```
+
+Normative specifications live in `docs/src/spec/` — start with the
+[MMD format](docs/src/spec/mmd-format.md). How each fact was established, and what is still
+unproven, is in `docs/src/re/`.
 
 ## Contributing
 

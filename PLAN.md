@@ -22,7 +22,7 @@ whole strategy, so it is stated first.
 | `Player_mix.code` | 27 KB | 16.6 KB code | software mixer | **Disassemble.** |
 | `Player_midi.code` | 17 KB | 9.4 KB code | MIDI output | **Disassemble.** |
 
-Evidence for the sizes and the packing is in [`docs/01-recon.md`](docs/01-recon.md).
+Evidence for the sizes and the packing is in [the recon log](docs/src/re/01-recon.md).
 
 The 1.7 MB main executable is overwhelmingly AmigaOS glue — Intuition gadgets, `asl` and `reqtools`
 requesters, AmigaGuide help, ARexx ports. None of that has a Rust counterpart; it would be
@@ -44,7 +44,8 @@ Source of truth: the published MMD structure documentation shipped with OctaMED 
 developer material. **Marked as unverified against the binaries** — Phase 2 revalidates every field
 that the replay code actually reads.
 
-Deliverable: the `rocktamed::mmd` module, no dependencies, tests built on synthetic modules.
+Deliverable: the `rocktamed::mmd` module, no dependencies, tests built on synthetic modules, and a
+normative [format specification](docs/src/spec/mmd-format.md).
 
 ### Phase 2 — replay semantics from disassembly
 
@@ -55,8 +56,9 @@ Disassemble the four overlays with `capstone` (`CS_ARCH_M68K`). Targets, in orde
 3. `Player_mix`'s inner mixing loop — interpolation, volume scaling, clipping, echo/stereo split,
 4. `Player_midi`'s message construction.
 
-Output: annotated disassembly in `docs/`, and a written specification per command. Rust follows
-the specification, not the register allocation.
+Output: an annotated disassembly in the reverse-engineering log, and a normative replay
+specification next to the format one. Rust follows the specification, not the register allocation.
+Phase 2 also revalidates every field Phase 1 took from documentation rather than from code.
 
 ### Phase 3 — replay core in Rust
 
@@ -80,10 +82,28 @@ general-purpose library. Bare `wgpu` stays open as an option only if a pixel-exa
 the original 640×256 planar screen is wanted, in which case the UI is software-rendered into one
 texture.
 
+## Documentation
+
+The book lives in `docs/`, built with `mdbook` (MPL-2.0):
+
+```
+mdbook build docs
+```
+
+It is split three ways, and the split is load-bearing:
+
+- **`docs/src/spec/`** — normative specifications. What the format or behaviour *is*, no narrative,
+  no history. Anything not yet pinned down is marked and left unspecified rather than guessed at.
+- **`docs/src/re/`** — the reverse-engineering log. How each fact was established: which binary,
+  which offset, which tool, which mistakes were made, and what remains unproven. Facts graduate
+  from here into a specification, never the reverse.
+- **`docs/src/dev/`** — this plan and the conventions, included from the repository root so they
+  exist in exactly one place.
+
 ## Status
 
-- [x] Phase 0 — recon, see `docs/01-recon.md`
-- [ ] Phase 1 — MMD parser
+- [x] Phase 0 — recon
+- [x] Phase 1 — MMD parser and format specification
 - [ ] Phase 2 — disassembly
 - [ ] Phase 3 — replay core
 - [ ] Phase 4 — audio output
