@@ -93,16 +93,31 @@ The low nibble of the type word then selects the layout:
 - **1–6**: a multi-octave layout at `0x0354`. The note is divided by 12 to get an octave, capped at
   5, and five byte tables indexed by type or by octave supply the corrections:
 
-| Table | Values | Indexed by |
-|---|---|---|
-| `0x033B` | `238, 0, 6, 12, 18, 24, 30` (238 is −18 signed) | type, capped at 6 |
-| `0x0341` | `30, 31, 7, 3, 15, 63, 127` | type, capped at 6 |
-| `0x03BC` | `4, 3, 2, 1, 1, 0, 2, 2` | corrected octave — a left shift applied to start, end and length |
-| `0x03E0` | `15, 7, 3, 1, 1, 0, 3, 3` | corrected octave — a multiplier on the offset |
-| `0x0404` | `12, 12, 12, 12, 24, 24, 0, 12` | corrected octave — added back to the note |
+| Table | Length | Indexed by | Values |
+|---|---|---|---|
+| `0x033B` | 7 | type, capped at 6 | `−18, 0, 6, 12, 18, 24, 30` — a bias into the three below |
+| `0x0341` | 7 | type, capped at 6 | `30, 31, 7, 3, 15, 63, 127` — divides the sample length into units |
+| `0x03BC` | **36** | `min(octave, 5) + bias` | a left shift applied to the slice length and the loop bounds |
+| `0x03E0` | **36** | the same | a multiplier on the slice offset |
+| `0x0404` | **36** | the same | added to the note within its octave to pick a period-table entry |
 
-The sample start, end and the computed offset are all shifted left by the same amount, so an octave
-of a multi-octave instrument is a **power-of-two slice** of one buffer, not a separate sample.
+The last three are 36 entries, not 8: **six octaves for each of six layouts**, which is what the
+bias selects between. Reading them as 8 would have made every type above 1 index out of bounds.
+
+The arithmetic, with `unit = totalLength / divisor[type]`:
+
+```
+offset = unit * multiplier[index]
+length = unit << shift[index]
+```
+
+**`multiplier[index]` is `(1 << shift[index]) - 1` at all 36 entries.** So each octave starts
+exactly where the next one up ends, the octaves tile the buffer, and the shortest slice — the
+highest octave — sits at offset zero. Two tables agreeing everywhere is the check that this reading
+is right, and `octave_slices_tile_the_sample` in `src/replay.rs` asserts it.
+
+An octave of a multi-octave instrument is therefore a **power-of-two slice** of one buffer, not a
+separate sample.
 
 ## Sample pointers and the loop
 
@@ -173,6 +188,5 @@ Finally `0x26(a5)` receives the period, and a non-zero `0x55(a5)` diverts to `0x
   Both are branches out of the ordinary path and neither is read.
 - The instrument type word at `0x04` of the instrument data is decoded as a bitfield here (bit 5,
   low nibble) but its full definition is unknown, and `0xFFFF` is clearly a special value.
-- What the five octave tables *mean* — they are transcribed, not explained.
 - `0x0554` remains unread; `0x2E(a5)` is now known to be cleared at note-on and nowhere else seen.
 - The alternate path at `0x0498`, taken when `0x770(a6)` is non-zero, writes `0xDFF09A` (`INTENA`).

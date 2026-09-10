@@ -12,7 +12,7 @@
 //! leaves something open, the choice made here is marked `ponytail:` with what it would take to
 //! settle it.
 
-use crate::mmd::{Instrument, Module, Note, SampleData};
+use crate::mmd::{Instrument, Module, Note, Sample, SampleData};
 
 /// Paula's PAL clock. Periods are divided into it to get a sampling rate.
 pub const PAL_CLOCK: f64 = 3_546_895.0;
@@ -37,6 +37,41 @@ const SINE: [i8; 32] = [
     0, 25, 49, 71, 90, 106, 117, 125, 127, 125, 117, 106, 90, 71, 49, 25,
     0, -25, -49, -71, -90, -106, -117, -125, -127, -125, -117, -106, -90, -71, -49, -25,
 ];
+
+/// Multi-octave instrument tables, read out of `Player_std` at `0x033B`, `0x0341`, `0x03BC`,
+/// `0x03E0` and `0x0404`. See `docs/src/re/08-note-on.md`.
+///
+/// The first two are indexed by the instrument type's low nibble, capped at 6. They give a bias
+/// into the other three, which are 36 entries: six octaves for each of six layouts.
+const OCTAVE_BIAS: [i16; 7] = [-18, 0, 6, 12, 18, 24, 30];
+const OCTAVE_DIVISOR: [u32; 7] = [30, 31, 7, 3, 15, 63, 127];
+#[rustfmt::skip]
+const OCTAVE_SHIFT: [u32; 36] = [
+    4, 3, 2, 1, 1, 0, 2, 2, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0,
+    3, 3, 2, 2, 1, 0, 5, 4, 3, 2, 1, 0, 6, 5, 4, 3, 2, 1,
+];
+#[rustfmt::skip]
+const OCTAVE_NOTE_ADD: [u8; 36] = [
+    12, 12, 12, 12, 24, 24, 0, 12, 12, 24, 24, 36, 0, 12, 12, 24, 36, 36,
+    0, 12, 12, 24, 24, 24, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+];
+
+/// Where one octave of a multi-octave instrument lives, and which period-table entry it uses.
+///
+/// The multiplier the original reads from a fourth table at `0x03E0` is `(1 << shift) - 1` at
+/// every one of its 36 entries, so it is computed here rather than transcribed. That the two
+/// tables agree everywhere is the check that this reading is right.
+fn octave_slice(note: u8, kind: u8, total_len: usize) -> (usize, usize, u8) {
+    let note = note.saturating_sub(1);
+    let (octave, semitone) = (note / 12, note % 12);
+    let index = (octave.min(5) as i16 + OCTAVE_BIAS[kind.min(6) as usize]).clamp(0, 35) as usize;
+
+    let unit = total_len as u32 / OCTAVE_DIVISOR[kind.min(6) as usize].max(1);
+    let shift = OCTAVE_SHIFT[index];
+    let start = (unit * ((1 << shift) - 1)) as usize;
+    let len = (unit << shift) as usize;
+    (start, len, semitone + OCTAVE_NOTE_ADD[index])
+}
 
 /// Period for each note number.
 ///
@@ -67,6 +102,11 @@ struct Channel {
     pos: f64,
     step: f64,
     playing: bool,
+    /// Bounds of the slice this note plays, and its loop, all in bytes.
+    start: usize,
+    end: usize,
+    loop_start: usize,
+    loop_len: usize,
 
     // Per-line state that outlives the line.
     finetune: i8,
@@ -214,11 +254,16 @@ impl Player {
         self.module.song.instruments.get(slot).copied()
     }
 
+    fn sample(&self, slot: usize) -> Option<&Sample> {
+        self.module.samples.get(slot)?.as_ref()
+    }
+
     fn pcm(&self, slot: usize) -> Option<&[i8]> {
-        match self.module.samples.get(slot)?.as_ref()?.data {
+        match self.sample(slot)?.data {
             SampleData::Pcm8(ref d) => Some(d),
-            // ponytail: 16-bit, multi-octave, synth and hybrid instruments stay silent until the
-            // note-on routine is specified (spec §8.1).
+            SampleData::MultiOctave { ref data, .. } => Some(data),
+            // ponytail: 16-bit, synthetic and hybrid instruments stay silent until the synth
+            // interpreter is read (spec §8.1).
             _ => None,
         }
     }
@@ -534,12 +579,36 @@ impl Player {
             return;
         }
 
+        // A multi-octave instrument is one buffer sliced by powers of two, and the octave also
+        // picks a different entry in the period table.
+        let note = transposed.clamp(1, 63) as u8;
+        let total = self.pcm(slot).map(<[i8]>::len).unwrap_or(0);
+        let (start, len, period) = match self.sample(slot).map(|s| (&s.data, s.raw_type)) {
+            Some((SampleData::MultiOctave { .. }, kind)) => {
+                let (start, len, index) = octave_slice(note, (kind & 0x0F) as u8, total);
+                (start, len, period_for(index + 1))
+            }
+            _ => (0, total, period),
+        };
+
         let channel = &mut self.channels[track];
-        channel.note = transposed.clamp(1, 63) as u8;
+        channel.note = note;
         channel.period = period;
         channel.volume = instrument.volume.min(MAX_VOLUME);
-        channel.pos = channel.sample_offset as f64;
-        channel.playing = period != 0 && self.module.samples.get(slot).is_some();
+        channel.start = start;
+        channel.end = (start + len).min(total);
+        // Loop bounds are relative to the slice, and a length of one word means "no loop".
+        channel.loop_start = start + instrument.loop_start as usize * 2;
+        channel.loop_len = if instrument.loop_len > 1 {
+            instrument.loop_len as usize * 2
+        } else {
+            0
+        };
+        if channel.loop_start + channel.loop_len > channel.end {
+            channel.loop_len = 0;
+        }
+        channel.pos = (start + channel.sample_offset) as f64;
+        channel.playing = period != 0 && len > 0 && channel.pos < channel.end as f64;
         channel.porta_target = 0;
     }
 
@@ -614,14 +683,11 @@ impl Player {
             }
             let slot = channel.instrument;
             let Some(data) = self.pcm(slot) else { continue };
-            if data.is_empty() {
+            let end = channel.end.min(data.len());
+            if end <= channel.start {
                 continue;
             }
-            let instrument = self.instrument(slot).unwrap_or_default();
-            let (loop_start, loop_len) = (
-                instrument.loop_start as usize * 2,
-                instrument.loop_len as usize * 2,
-            );
+            let (loop_start, loop_len) = (channel.loop_start, channel.loop_len);
             let volume = channel.trem_volume.unwrap_or(channel.volume) as f32 / MAX_VOLUME as f32
                 * (self.module.song.master_volume.min(MAX_VOLUME) as f32 / MAX_VOLUME as f32)
                 * MIX_HEADROOM;
@@ -634,20 +700,18 @@ impl Player {
             let mut playing = true;
 
             for pair in out.as_chunks_mut::<2>().0 {
-                let index = pos as usize;
-                if index >= data.len() {
-                    if loop_len > 2 && loop_start + loop_len <= data.len() {
-                        pos = loop_start as f64 + (pos - data.len() as f64);
-                    } else {
+                if pos >= end as f64 {
+                    if loop_len == 0 {
                         playing = false;
                         break;
                     }
+                    pos = loop_start as f64;
                 }
-                let sample = data[(pos as usize).min(data.len() - 1)] as f32 / 128.0 * volume;
+                let sample = data[pos as usize] as f32 / 128.0 * volume;
                 pair[0] += sample * left;
                 pair[1] += sample * right;
                 pos += step;
-                if loop_len > 2 && pos >= (loop_start + loop_len) as f64 {
+                if loop_len != 0 && pos >= (loop_start + loop_len) as f64 {
                     pos -= loop_len as f64;
                 }
             }
@@ -780,6 +844,42 @@ mod tests {
         p.tick = 3;
         p.tick_command(0, cut);
         assert_eq!(p.channels[0].volume, 0);
+    }
+
+    /// The original carries a multiplier table alongside the shift table; every one of its 36
+    /// entries is `(1 << shift) - 1`, which is why this implementation computes it. If that ever
+    /// stops holding, the reading in RE log 08 is wrong.
+    #[test]
+    fn octave_slices_tile_the_sample() {
+        const MULT: [u32; 36] = [
+            15, 7, 3, 1, 1, 0, 3, 3, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 7, 7, 3, 3, 1, 0, 31, 15, 7, 3,
+            1, 0, 63, 31, 15, 7, 3, 1,
+        ];
+        for (index, shift) in OCTAVE_SHIFT.iter().enumerate() {
+            assert_eq!(MULT[index], (1 << shift) - 1, "entry {index}");
+        }
+    }
+
+    /// Each octave must land inside the sample, and the highest octave first: the shortest slice
+    /// sits at offset zero.
+    #[test]
+    fn octave_slices_stay_inside_the_sample() {
+        let total = 62_000;
+        for kind in 1..=6u8 {
+            let mut previous = usize::MAX;
+            for octave in 0..6u8 {
+                let (start, len, _) = octave_slice(octave * 12 + 1, kind, total);
+                assert!(
+                    start + len <= total,
+                    "kind {kind} octave {octave} runs past the end"
+                );
+                assert!(
+                    len <= previous,
+                    "kind {kind}: octave {octave} is longer than the one above"
+                );
+                previous = len;
+            }
+        }
     }
 
     #[test]
