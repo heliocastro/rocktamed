@@ -44,6 +44,9 @@ table in the same commit that introduces it.
 - Branch names: `<type>/<lower_snake_case_name>` — `feat/`, `fix/`, `docs/`, `refactor/`, `test/`,
   `chore/`, `ci/`, `perf/`.
 - Commit subjects: short, imperative, lowercase after the type prefix. One logical change each.
+- **Every commit is signed off.** Use `git commit -s`, or end the message with
+  `Signed-off-by: <name> <email>` matching `user.name` and `user.email`. A commit without a
+  sign-off does not go in.
 
 ## Documentation as you go
 

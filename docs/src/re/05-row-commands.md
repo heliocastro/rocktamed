@@ -72,7 +72,7 @@ now".**
 | `0x09` | `0x0C8C` | `d4 & 0x1F`, and **0 becomes 0x20**; stored at `0x301(a4)`. Ticks per line, range 1–32. |
 | `0x0B` | `0x0D26` | Bounds-checks the argument against the song length — against `0x1FA(a4)` for older songs, or against `0x28` of the current play sequence when `0x03(a2) >= 0x32` — then sets position `0x2E(a2)` and raises the advance flag `0x756(a6)`. Out-of-range values are ignored, not clamped. Position jump. |
 | `0x0C` | `0x0C4C` | Set volume, with three separate behaviours. Argument with bit 7 set: masked to `0x7F`, and written to the **instrument's** default volume at `0x06(a4, instrument * 8)`. Otherwise, unless bit 4 of `0x2FF(a4)` is set, the argument is read as **decimal**: `(d4 >> 4) * 10 + (d4 & 0x0F)`. Either way anything above `0x40` is discarded and the channel volume at `0x02(a5)` is left alone. |
-| `0x0E` | `0x0C38` | Tracks 0–3 only. Sets bit 0 of `0x0C(a5)` and stores the argument at `0x3B(a5)`. Absent from `Player_8`, which is consistent with a four-channel-only feature. What it controls is **not established**. |
+| `0x0E` | `0x0C38` | Tracks 0–3 only. Sets bit 0 of `0x0C(a5)` and stores the argument at `0x3B(a5)`. Absent from `Player_8`. `0x3B(a5)` is the synthetic instrument's waveform-sequence wait counter ([10](10-synth.md)), so this stalls a synth waveform program. |
 | `0x0F` | `0x0B8A` | Argument `0` raises `0x756(a6)`; `0x01`–`0xF0` set the tempo (below); `0xF2`, `0xF4`, `0xF5` take the note-delay path and return `1`; `0xFD` recomputes the current pitch `0x26(a5)` through the same table lookup command `0x03` uses and returns `1`; `0xFE` stops the song outright — it clears `0x28(a2)`, calls `0x022E`, then **discards its own return address with `adda.w #8, a7`** and jumps to `0x0996`; `0xFF` calls `0x01EA` for the track. Everything from `0xF1` to `0xFF` not listed falls through to a plain return. |
 | `0x15` | `0x0CAC` | Stores the argument at `0x09(a5)` **only** when it is `<= 0x07` or `>= 0xF8`: a signed −8…+7 range, everything else ignored. Finetune. |
 | `0x16` | `0x0CC0` | Argument `0` records the current line `0x2C(a2)` as the loop start in `0x760(a6)`. Otherwise, if a counter is already running at `0x762(a6)` it is decremented and the loop ends when it reaches zero; if not, the argument becomes the count at `0x763(a6)`. Looping sets the next line `0x75E(a6)` to loop start + 1. Block loop. |
@@ -146,7 +146,6 @@ set has a tempo of 132 where the two with it clear have 43 and 44.
   spec would have nowhere to put them.
 - The per-tick switch at `0x0EF6` — 21 live arms — has not been read. The pitch fields `0x26(a5)`
   and `0x28(a5)`, and the delay fields `0x05`–`0x07(a5)`, are written here and consumed there.
-- `0x0E` is decoded mechanically but its purpose is unknown.
 - The subroutines `0x022E`, `0x01EA` and `0x0996` are named only by what calls them.
 - The three other players have not been diffed against these handlers; `Player_8` is known to lack
   `0x0E` and `0x1C`, and `Player_mix` to add `0x20`, `0x2E` and `0x2F`.

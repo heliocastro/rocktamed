@@ -172,6 +172,7 @@ It is split three ways, and the split is load-bearing:
   - [x] read the note-on at `0x0244`
   - [x] diff all of it against `Player_8`, `Player_mix` and `Player_midi`
   - [x] write the normative replay command specification
+  - [x] read the synthetic instrument interpreter
   - [ ] specify note-on and the note-to-pitch mapping
   - [ ] diff the handlers against the other three players
 - [ ] Phase 3 — replay core

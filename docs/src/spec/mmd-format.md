@@ -10,7 +10,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 documentation, not from disassembly of the shipped replay code — except the song tail's
 `playtransp`, `flags`, `flags2` and `tempo2`, which the replay reads at song-structure offsets 766
 to 769 and which are therefore confirmed
-([RE log 05](../re/05-row-commands.md#the-song-tail-offsets-cross-checked)). It parses real modules, but it has
+([RE log 05](../re/05-row-commands.md#the-song-tail-offsets-cross-checked)), and the synthetic
+instrument's three table offsets, confirmed in [RE log 10](../re/10-synth.md). It parses real modules, but it has
 not yet been checked against what the original binaries actually read. Fields the replay
 interprets — flags, tempo, effect commands — are marked *behavioural* and are specified in
 [the replay command set](replay-commands.md), not here. Provenance and open questions:
