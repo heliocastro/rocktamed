@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Helio Castro <dev@heliocastro.info>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "rocktamed"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Reimplementation of OctaMED SoundStudio"
+
+[dependencies]

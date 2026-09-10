@@ -1,0 +1,8 @@
+version = 1
+SPDX-PackageName = "rocktamed"
+SPDX-PackageSupplier = "Helio Castro <dev@heliocastro.info>"
+
+[[annotations]]
+path = [".gitignore", "Cargo.lock"]
+SPDX-FileCopyrightText = "2026 Helio Castro <dev@heliocastro.info>"
+SPDX-License-Identifier = "GPL-3.0-or-later"
