@@ -61,6 +61,8 @@ const OCTAVE_NOTE_ADD: [u8; 36] = [
 enum Wave<'a> {
     Eight(&'a [i8]),
     Sixteen(&'a [i16]),
+    /// A synthetic instrument's waveform data, which is stored unsigned in the file.
+    Raw(&'a [u8]),
 }
 
 impl Wave<'_> {
@@ -68,6 +70,7 @@ impl Wave<'_> {
         match self {
             Wave::Eight(d) => d.len(),
             Wave::Sixteen(d) => d.len(),
+            Wave::Raw(d) => d.len(),
         }
     }
 
@@ -75,15 +78,66 @@ impl Wave<'_> {
         match self {
             Wave::Eight(d) => d[index] as f32 / 128.0,
             Wave::Sixteen(d) => d[index] as f32 / 32768.0,
+            Wave::Raw(d) => d[index] as i8 as f32 / 128.0,
         }
     }
 
     /// Frames per on-disk loop word. Loop points are counted in two-byte words either way.
     fn frames_per_word(&self) -> usize {
         match self {
-            Wave::Eight(_) => 2,
+            Wave::Eight(_) | Wave::Raw(_) => 2,
             Wave::Sixteen(_) => 1,
         }
+    }
+}
+
+/// A synthetic instrument, addressed by offsets from the instrument structure rather than from
+/// this slice, which starts six bytes into it. See `docs/src/re/10-synth.md`.
+struct Synth<'a>(&'a [u8]);
+
+impl<'a> Synth<'a> {
+    const VOLUME_TABLE: usize = 0x16;
+    const WAVE_TABLE: usize = 0x96;
+    const WAVE_POINTERS: usize = 0x116;
+    const VOLUME_SPEED: usize = 0x12;
+    const WAVE_SPEED: usize = 0x13;
+    const WAVE_COUNT: usize = 0x14;
+
+    fn byte(&self, offset: usize) -> u8 {
+        offset
+            .checked_sub(6)
+            .and_then(|i| self.0.get(i))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn word(&self, offset: usize) -> u16 {
+        u16::from_be_bytes([self.byte(offset), self.byte(offset + 1)])
+    }
+
+    fn volume_op(&self, index: u8) -> u8 {
+        self.byte(Self::VOLUME_TABLE + index as usize)
+    }
+
+    fn wave_op(&self, index: u8) -> u8 {
+        self.byte(Self::WAVE_TABLE + index as usize)
+    }
+
+    /// Frame range of waveform `n`, which is a length word followed by that many words of data.
+    fn waveform(&self, n: u8) -> Option<(usize, usize)> {
+        if n as usize >= self.word(Self::WAVE_COUNT) as usize {
+            return None;
+        }
+        let at = Self::WAVE_POINTERS + n as usize * 4;
+        let offset = u32::from_be_bytes([
+            self.byte(at),
+            self.byte(at + 1),
+            self.byte(at + 2),
+            self.byte(at + 3),
+        ]) as usize;
+        let start = offset.checked_sub(6)? + 2;
+        let len = self.word(offset) as usize * 2;
+        (start + len <= self.0.len()).then_some((start, len))
     }
 }
 
@@ -160,6 +214,20 @@ struct Channel {
 
     /// Set by a per-line handler that defers the note. Spec §2.2.
     deferred: bool,
+
+    // Synthetic instrument state: two programs, each with a program counter, a speed counter and
+    // a wait counter. See docs/src/re/10-synth.md.
+    synth: bool,
+    synth_volume: u8,
+    volume_slide: i8,
+    volume_pc: u8,
+    volume_wait: u8,
+    volume_count: u8,
+    volume_speed: u8,
+    wave_pc: u8,
+    wave_wait: u8,
+    wave_count: u8,
+    wave_speed: u8,
 }
 
 impl Channel {
@@ -294,9 +362,7 @@ impl Player {
             SampleData::Pcm8(ref d) => Some(Wave::Eight(d)),
             SampleData::MultiOctave { ref data, .. } => Some(Wave::Eight(data)),
             SampleData::Pcm16(ref d) => Some(Wave::Sixteen(d)),
-            // ponytail: synthetic and hybrid instruments stay silent -- the interpreter is read
-            // (docs/src/re/10-synth.md) but its waveform pointers cannot be resolved yet.
-            _ => None,
+            SampleData::Synth(ref d) | SampleData::Hybrid(ref d) => Some(Wave::Raw(d)),
         }
     }
 
@@ -623,6 +689,18 @@ impl Player {
             _ => (0, total, period),
         };
 
+        let (synthetic, volume_speed, wave_speed) = match self.sample(slot).map(|s| &s.data) {
+            Some(SampleData::Synth(d) | SampleData::Hybrid(d)) => {
+                let synth = Synth(d);
+                (
+                    true,
+                    synth.byte(Synth::VOLUME_SPEED).max(1),
+                    synth.byte(Synth::WAVE_SPEED).max(1),
+                )
+            }
+            _ => (false, 1, 1),
+        };
+
         let channel = &mut self.channels[track];
         channel.note = note;
         channel.period = period;
@@ -643,6 +721,149 @@ impl Player {
         channel.pos = (start + channel.sample_offset) as f64;
         channel.playing = period != 0 && len > 0 && channel.pos < channel.end as f64;
         channel.porta_target = 0;
+
+        channel.synth = synthetic;
+        if synthetic {
+            channel.synth_volume = MAX_VOLUME;
+            channel.volume_slide = 0;
+            channel.volume_pc = 0;
+            channel.volume_wait = 0;
+            channel.wave_pc = 0;
+            channel.wave_wait = 0;
+            channel.volume_count = 1;
+            channel.wave_count = 1;
+            channel.volume_speed = volume_speed;
+            channel.wave_speed = wave_speed;
+            // Nothing is audible until the waveform program picks a waveform.
+            channel.playing = false;
+        }
+    }
+
+    /// Run both of a synthetic instrument's programs for one tick.
+    fn run_synth(&mut self, track: usize) {
+        // Split the borrow: the synth data lives in the module, the state in the channel.
+        let Player {
+            module, channels, ..
+        } = self;
+        let slot = channels[track].instrument;
+        let Some(SampleData::Synth(ref data) | SampleData::Hybrid(ref data)) = module
+            .samples
+            .get(slot)
+            .and_then(|s| s.as_ref())
+            .map(|s| &s.data)
+        else {
+            return;
+        };
+        let synth = Synth(data);
+
+        let channel = &mut channels[track];
+        if channel.volume_count > 1 {
+            channel.volume_count -= 1;
+        } else {
+            channel.volume_count = channel.volume_speed.max(1);
+            // The per-tick volume slide runs before the program does.
+            if channel.volume_slide != 0 {
+                let v = channel.synth_volume as i16 + channel.volume_slide as i16;
+                channel.synth_volume = v.clamp(0, MAX_VOLUME as i16) as u8;
+            }
+            Self::step_volume(channel, &synth);
+        }
+
+        if channel.wave_count > 1 {
+            channel.wave_count -= 1;
+        } else {
+            channel.wave_count = channel.wave_speed.max(1);
+            if let Some((start, len)) = Self::step_wave(channel, &synth) {
+                channel.start = start;
+                channel.end = start + len;
+                channel.loop_start = start;
+                channel.loop_len = len;
+                channel.pos = start as f64;
+                channel.playing = true;
+            }
+        }
+
+        // Synth volume scales the channel volume, through the same one-tick slot tremolo uses.
+        let scaled = (channel.volume as u16 * channel.synth_volume as u16) >> 6;
+        channel.trem_volume = Some(scaled.min(MAX_VOLUME as u16) as u8);
+    }
+
+    /// The volume program. Returns when it waits, ends, or sets a volume.
+    fn step_volume(channel: &mut Channel, synth: &Synth) {
+        for _ in 0..64 {
+            if channel.volume_wait > 0 {
+                channel.volume_wait -= 1;
+                return;
+            }
+            channel.volume_pc = channel.volume_pc.wrapping_add(1);
+            let index = channel.volume_pc.wrapping_sub(1);
+            let op = synth.volume_op(index);
+            let arg = synth.volume_op(index.wrapping_add(1));
+            if op < 0x80 {
+                channel.synth_volume = op.min(MAX_VOLUME);
+                return;
+            }
+            match op & 0x0F {
+                0x0 => channel.volume_speed = arg.max(1),
+                0x1 => {
+                    channel.volume_wait = arg;
+                    channel.volume_pc = channel.volume_pc.wrapping_add(1);
+                    return;
+                }
+                0x2 => channel.volume_slide = -(arg as i8),
+                0x3 => channel.volume_slide = arg as i8,
+                0xE => {
+                    channel.volume_pc = arg;
+                    continue;
+                }
+                0xB | 0xF => {
+                    // End: the original steps back onto itself and holds for ever.
+                    channel.volume_pc = channel.volume_pc.wrapping_sub(1);
+                    return;
+                }
+                // ponytail: 0x4/0x5 use a waveform as a volume envelope and 0x6 stops it; 0xA sets
+                // the waveform program's wait. Not implemented -- see docs/src/re/10-synth.md.
+                _ => return,
+            }
+            channel.volume_pc = channel.volume_pc.wrapping_add(1); // skip the argument
+        }
+    }
+
+    /// The waveform program. Returns the frame range of a waveform when it selects one.
+    fn step_wave(channel: &mut Channel, synth: &Synth) -> Option<(usize, usize)> {
+        for _ in 0..64 {
+            if channel.wave_wait > 0 {
+                channel.wave_wait -= 1;
+                return None;
+            }
+            channel.wave_pc = channel.wave_pc.wrapping_add(1);
+            let index = channel.wave_pc.wrapping_sub(1);
+            let op = synth.wave_op(index);
+            let arg = synth.wave_op(index.wrapping_add(1));
+            if op < 0x80 {
+                return synth.waveform(op);
+            }
+            match op & 0x0F {
+                0x0 => channel.wave_speed = arg.max(1),
+                0x1 => {
+                    channel.wave_wait = arg;
+                    channel.wave_pc = channel.wave_pc.wrapping_add(1);
+                    return None;
+                }
+                0xE => {
+                    channel.wave_pc = arg;
+                    continue;
+                }
+                0x8 | 0x9 => {
+                    channel.wave_pc = channel.wave_pc.wrapping_sub(1);
+                    return None;
+                }
+                // ponytail: 0x2-0x7 and 0xA drive a pitch modulation whose consumer is not traced.
+                _ => return None,
+            }
+            channel.wave_pc = channel.wave_pc.wrapping_add(1);
+        }
+        None
     }
 
     // -- rendering -------------------------------------------------------------------------
@@ -664,6 +885,11 @@ impl Player {
             // A deferred note is not triggered here: only 0x0F and 0x1F fire it, on their tick.
             if let Some(note) = self.block().and_then(|b| b.note(self.line, track)) {
                 self.tick_command(track, note);
+            }
+        }
+        for track in 0..self.channels.len() {
+            if self.channels[track].synth {
+                self.run_synth(track);
             }
         }
         self.commit();
@@ -933,6 +1159,46 @@ mod tests {
             );
             assert!((a - b).abs() < 0.01, "frame {index}: {a} vs {b}");
         }
+    }
+
+    /// The volume program of the one real synthetic instrument to hand is `40 F2 02 FF`:
+    /// set volume 64, slide down by 2 a tick, end. Decoded with the command table from RE log 10.
+    #[test]
+    fn synth_volume_program_decays() {
+        let mut body = vec![0u8; 0x110];
+        body[Synth::VOLUME_TABLE - 6..][..4].copy_from_slice(&[0x40, 0xF2, 0x02, 0xFF]);
+        let synth = Synth(&body);
+
+        let mut channel = Channel {
+            volume_speed: 1,
+            volume_count: 1,
+            ..Channel::default()
+        };
+        let mut seen = vec![];
+        for _ in 0..6 {
+            if channel.volume_slide != 0 {
+                let v = channel.synth_volume as i16 + channel.volume_slide as i16;
+                channel.synth_volume = v.clamp(0, MAX_VOLUME as i16) as u8;
+            }
+            Player::step_volume(&mut channel, &synth);
+            seen.push(channel.synth_volume);
+        }
+        // Volume, then the slide is armed, then it decays two a tick and the program holds.
+        assert_eq!(seen, vec![64, 64, 62, 60, 58, 56], "got {seen:?}");
+    }
+
+    /// A waveform is a length word followed by that many words of data, at an offset counted from
+    /// the start of the instrument structure -- six bytes before this slice begins.
+    #[test]
+    fn synth_waveform_resolves_from_a_structure_offset() {
+        let mut body = vec![0u8; 0x200];
+        body[Synth::WAVE_COUNT - 6..][..2].copy_from_slice(&1u16.to_be_bytes());
+        body[Synth::WAVE_POINTERS - 6..][..4].copy_from_slice(&0x11Au32.to_be_bytes());
+        body[0x11A - 6..][..2].copy_from_slice(&4u16.to_be_bytes()); // 4 words = 8 bytes
+        let synth = Synth(&body);
+
+        assert_eq!(synth.waveform(0), Some((0x11A - 6 + 2, 8)));
+        assert_eq!(synth.waveform(1), None, "there is only one waveform");
     }
 
     #[test]

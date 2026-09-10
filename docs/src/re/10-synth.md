@@ -116,10 +116,38 @@ consumed has not been traced.
 
 - **Two waveform commands, `0x6` and `0xA`, are unread**, and `0x42(a5)`, `0x49(a5)`, `0x4A(a5)`
   and `0x3F(a5)` are written here and consumed somewhere not yet found.
-- **The waveform pointer array's base is not established.** The entries at `0x116` are longwords
-  that the original resolves after `loadseg`-style relocation of the module in memory; whether they
-  are file offsets, offsets from the instrument, or offsets from the module base cannot be told
-  from this code alone, because the pointer arrives already fixed up.
+- ~~The waveform pointer array's base is not established.~~ **Settled by a real module.** See the
+  addendum below.
 - Hybrid instruments — `type == -2` — are a sampled attack followed by a synthetic body. Nothing
   here distinguishes them; the branch that would is unread.
-- None of the three test modules contains a synthetic instrument, so **none of this has been run**.
+- Hybrid instruments share this code path here; whatever distinguishes their sampled attack is not
+  in the routines read above.
+
+## Addendum: checked against a real synthetic instrument
+
+`playroutine_test.med` — an `MMD2` — carries one at instrument slot 48, and it settles two things.
+
+**The waveform pointers are offsets from the start of the instrument structure.** Its `wf[0]` is
+`0x11A`, which is four bytes past the pointer array at `0x116` — exactly where the data would begin
+after a single pointer. At that offset sits a length word of 64, then 128 bytes of waveform. No
+other base makes those numbers line up.
+
+**The declared length excludes the waveform data.** The instrument header says 272 bytes, and
+`0x116 − 6 = 272`: the length covers the fixed part and stops precisely where the pointer array
+begins. Everything past it — the pointers and the waveforms — lies outside the declared length.
+The parser was truncating there and losing every waveform, so it now derives the real extent from
+the pointers, as `max(wf[k] + 2 + lengthWord * 2)`.
+
+**The command tables decode it on the first attempt.** Its two programs are four bytes each:
+
+| Program | Bytes | Reading |
+|---|---|---|
+| volume | `40 F2 02 FF` | set volume 64; slide down by 2 a tick; end |
+| waveform | `00 F2 7F FF` | select waveform 0; set `0x40(a5)` to `0x7F`; end |
+
+A decaying tone on a single waveform, which is what a test instrument would be. That the volume
+sequence reads as a sensible musical instruction with no adjustment to the table is the strongest
+evidence that the reading above is right — and `synth_volume_program_decays` in `src/replay.rs`
+pins that exact byte string to the volume series 64, 64, 62, 60, 58, 56.
+
+The song plays instrument 49 — slot 48 — six times, so the path is exercised by rendering it.

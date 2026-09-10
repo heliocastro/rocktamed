@@ -258,6 +258,29 @@ impl Sample {
     const T_16BIT: i16 = 0x10;
     const T_STEREO: i16 = 0x20;
 
+    /// A synthetic instrument's `length` covers only its fixed part — the two 128-byte sequence
+    /// tables, ending exactly where the waveform pointer array begins. The pointers and the
+    /// waveform data follow it, outside the declared length, so the extent has to be worked out
+    /// from the pointers themselves.
+    fn synth_body(c: &Cursor, at: usize, length: usize) -> Result<Vec<u8>> {
+        const W: &str = "synthetic instrument";
+        const WFORMS: usize = 0x14;
+        const WF_ARRAY: usize = 0x116;
+
+        let wforms = c.u16(W, at + WFORMS)? as usize;
+        let mut end = (WF_ARRAY - 6) + wforms * 4;
+        for k in 0..wforms {
+            // Each entry is an offset from the start of the instrument structure.
+            let offset = c.u32(W, at + WF_ARRAY + k * 4)? as usize;
+            let Some(start) = offset.checked_sub(6) else {
+                continue;
+            };
+            let words = c.u16(W, at + offset)? as usize;
+            end = end.max(start + 2 + words * 2);
+        }
+        Ok(c.bytes(W, at + 6, end.max(length))?.to_vec())
+    }
+
     fn parse(c: &Cursor, at: usize) -> Result<Self> {
         const W: &str = "instrument header";
         let length = c.u32(W, at)? as usize;
@@ -265,8 +288,8 @@ impl Sample {
         let body = at + 6;
 
         let data = match raw_type {
-            -1 => SampleData::Synth(c.bytes(W, body, length)?.to_vec()),
-            -2 => SampleData::Hybrid(c.bytes(W, body, length)?.to_vec()),
+            -1 => SampleData::Synth(Self::synth_body(c, at, length)?),
+            -2 => SampleData::Hybrid(Self::synth_body(c, at, length)?),
             t if t & Self::T_16BIT != 0 => {
                 let raw = c.bytes(W, body, length & !1)?;
                 SampleData::Pcm16(
