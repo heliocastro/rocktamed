@@ -54,7 +54,13 @@ The container comes first: `tools/hunk.py` parses the `loadseg()` hunk format an
 resulting segment map is in [the hunk layout log](docs/src/re/03-hunk-layout.md); the overlays
 are stripped, so no symbol names are recoverable.
 
-Then disassemble the four overlays with `capstone` (`CS_ARCH_M68K`). Targets, in order of value:
+Then disassemble the four overlays with `capstone` (`CS_ARCH_M68K`). Recursive descent, not a
+linear sweep: the code hunks have pointer tables embedded in them, and a sweep silently
+desynchronises after the first one. `tools/disasm.py` reaches 90–95% of each code hunk and reports
+the gaps; the method and capstone's several plausible-looking wrong answers are in
+[the disassembly log](docs/src/re/04-disassembly.md).
+
+Targets, in order of value:
 
 1. the effect-command dispatch table — which of the 0x00–0x1F commands exist and what each does,
 2. the per-tick update (tempo, groove, delays, note retrigger),
@@ -72,8 +78,27 @@ Phase 2 specification and against real modules rendered by the original under em
 
 ### Phase 4 — audio output
 
-`cpal` is the expected choice. Deferred: the decision costs nothing to make later and constrains
-Phase 3 not at all.
+`cpal` (Apache-2.0) is the choice: it is the portable, callback-based option, it is the one the Rust
+audio ecosystem actually standardised on, and it pulls in no runtime.
+
+Nothing here needs writing before Phase 3 — but three of its constraints do constrain Phase 3, so
+they are settled now rather than discovered inside a realtime callback:
+
+- **The replay core owns no I/O and no audio thread.** Its whole interface is
+  `render(&mut self, out: &mut [f32])`, filling an interleaved stereo buffer. Phase 4 is then a thin
+  adapter, and the core stays testable, deterministic and offline-renderable with zero audio
+  dependencies. Rendering a module to a WAV file is the Phase 3 test harness and needs no device.
+- **The callback picks the buffer size and the sample rate, not us.** A buffer is not a whole tick
+  and may not be a whole number of ticks, so the core carries an explicit tick remainder across
+  calls and must accept any output rate. Amiga periods are converted against the Paula clock
+  (3546895 Hz PAL, 3579545 Hz NTSC) into a per-channel step at the *output* rate; a fixed internal
+  rate with resampling on top would bake in a resampler nobody asked for.
+- **The callback runs on a realtime thread**, so `render` allocates nothing, locks nothing, and does
+  no I/O. Editor-to-player messages therefore cross a wait-free queue, not a `Mutex`. Which queue is
+  deliberately left open — it is a Phase 4 decision, and the only Phase 3 obligation is that all
+  mutable player state sits behind one owner so a queue can be dropped in front of it.
+
+Sample format is `f32` internally; conversion to whatever the device wants happens in the adapter.
 
 ### Phase 5 — editor UI
 
@@ -111,7 +136,9 @@ It is split three ways, and the split is load-bearing:
 - [x] Phase 1 — MMD parser and format specification
 - [ ] Phase 2 — disassembly
   - [x] hunk and relocation parsing
-  - [ ] m68k disassembly of the four overlays
+  - [x] m68k disassembly of the four overlays (90–95% of each code hunk)
+  - [x] locate the effect-command dispatch tables
+  - [ ] read the handlers behind them
 - [ ] Phase 3 — replay core
 - [ ] Phase 4 — audio output
 - [ ] Phase 5 — editor UI
