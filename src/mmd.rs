@@ -1,0 +1,706 @@
+// SPDX-FileCopyrightText: 2026 Helio Castro <dev@heliocastro.info>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Reader for MED / OctaMED module files (`MMD0`, `MMD1`, `MMD2`, `MMD3`).
+//!
+//! Everything is big-endian, and every "pointer" in the on-disk structures is a byte offset from
+//! the start of the file. A zero offset means "absent".
+//!
+//! Field layouts come from the published MMD documentation, not from disassembly of the shipped
+//! replay code; see `docs/02-mmd-format.md`. Phase 2 revalidates every field the replay actually
+//! reads.
+
+use std::fmt;
+
+/// Number of instrument slots in the song header. Fixed by the format.
+pub const NUM_INSTRUMENTS: usize = 63;
+
+const SONG_STRUCT_LEN: usize = 788;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Packed 3-byte notes, single play sequence of byte-sized block numbers.
+    Mmd0,
+    /// 4-byte notes, otherwise as `Mmd0`.
+    Mmd1,
+    /// Multiple named play sequences, sections, per-track volume and panning.
+    Mmd2,
+    /// As `Mmd2`; tempo is interpreted differently by the replay.
+    Mmd3,
+}
+
+impl Format {
+    fn from_magic(m: &[u8]) -> Option<Self> {
+        match m {
+            b"MMD0" => Some(Format::Mmd0),
+            b"MMD1" => Some(Format::Mmd1),
+            b"MMD2" => Some(Format::Mmd2),
+            b"MMD3" => Some(Format::Mmd3),
+            _ => None,
+        }
+    }
+
+    /// `MMD2`/`MMD3` replaced the fixed 256-byte play sequence with pointer tables.
+    fn has_sections(self) -> bool {
+        matches!(self, Format::Mmd2 | Format::Mmd3)
+    }
+
+    fn note_bytes(self) -> usize {
+        match self {
+            Format::Mmd0 => 3,
+            _ => 4,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Error {
+    /// The first four bytes were not one of the known magics.
+    BadMagic([u8; 4]),
+    /// A structure claimed to live outside the file.
+    Truncated { what: &'static str, offset: usize },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::BadMagic(m) => write!(f, "not an MMD module: magic {m:02x?}"),
+            Error::Truncated { what, offset } => {
+                write!(f, "{what} at offset {offset:#x} runs past end of file")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+type Result<T> = std::result::Result<T, Error>;
+
+/// Bounds-checked big-endian reads over the whole file image.
+struct Cursor<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> Cursor<'a> {
+    fn bytes(&self, what: &'static str, at: usize, len: usize) -> Result<&'a [u8]> {
+        self.data
+            .get(at..at + len)
+            .ok_or(Error::Truncated { what, offset: at })
+    }
+
+    fn u8(&self, what: &'static str, at: usize) -> Result<u8> {
+        Ok(self.bytes(what, at, 1)?[0])
+    }
+
+    fn i8(&self, what: &'static str, at: usize) -> Result<i8> {
+        Ok(self.u8(what, at)? as i8)
+    }
+
+    fn u16(&self, what: &'static str, at: usize) -> Result<u16> {
+        let b = self.bytes(what, at, 2)?;
+        Ok(u16::from_be_bytes([b[0], b[1]]))
+    }
+
+    fn u32(&self, what: &'static str, at: usize) -> Result<u32> {
+        let b = self.bytes(what, at, 4)?;
+        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    /// A file offset stored in the module. Zero means "not present".
+    fn ptr(&self, what: &'static str, at: usize) -> Result<Option<usize>> {
+        Ok(match self.u32(what, at)? {
+            0 => None,
+            v => Some(v as usize),
+        })
+    }
+
+    /// NUL-terminated string of at most `max` bytes, decoded as Latin-1 (the Amiga's charset).
+    fn latin1(&self, what: &'static str, at: usize, max: usize) -> Result<String> {
+        let avail = self.data.len().saturating_sub(at).min(max);
+        let raw = self.bytes(what, at, avail)?;
+        let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+        Ok(raw[..end].iter().map(|&c| c as char).collect())
+    }
+}
+
+/// Per-instrument playback settings, from the 8-byte `MMD0sample` entries in the song header.
+///
+/// These describe how the *instrument slot* behaves. The audio data lives in a separate
+/// [`Sample`] reached through the sample pointer table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Instrument {
+    /// Loop start, in words (multiply by two for bytes) — Paula addressed samples in words.
+    pub loop_start: u16,
+    /// Loop length in words. A length of one word means "no loop".
+    pub loop_len: u16,
+    /// MIDI channel, 1-16, or 0 for a sampled instrument.
+    pub midi_channel: u8,
+    pub midi_preset: u8,
+    /// Default volume, 0-64.
+    pub volume: u8,
+    /// Transpose in semitones applied to every note using this instrument.
+    pub transpose: i8,
+}
+
+impl Instrument {
+    fn parse(c: &Cursor, at: usize) -> Result<Self> {
+        const W: &str = "instrument settings";
+        Ok(Instrument {
+            loop_start: c.u16(W, at)?,
+            loop_len: c.u16(W, at + 2)?,
+            midi_channel: c.u8(W, at + 4)?,
+            midi_preset: c.u8(W, at + 5)?,
+            volume: c.u8(W, at + 6)?,
+            transpose: c.i8(W, at + 7)?,
+        })
+    }
+
+    pub fn is_midi(self) -> bool {
+        self.midi_channel != 0
+    }
+}
+
+/// One play sequence: an ordered list of block numbers.
+///
+/// `MMD0`/`MMD1` have exactly one, unnamed. `MMD2`/`MMD3` have any number of named ones, which the
+/// section table then orders.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaySeq {
+    pub name: String,
+    pub blocks: Vec<u16>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Song {
+    pub instruments: Vec<Instrument>,
+    pub sequences: Vec<PlaySeq>,
+    /// `MMD2`/`MMD3` only: indices into `sequences`, in playing order.
+    pub sections: Vec<u16>,
+    /// Ticks per line for `MMD0`/`MMD1`; see `docs/02-mmd-format.md` for the `MMD3` reading.
+    pub default_tempo: u16,
+    /// Secondary tempo: how many ticks each line lasts.
+    pub tempo2: u8,
+    pub play_transpose: i8,
+    pub flags: u8,
+    pub flags2: u8,
+    pub track_volumes: Vec<u8>,
+    /// `MMD2`/`MMD3` only. Signed, negative is left.
+    pub track_pans: Vec<i8>,
+    pub master_volume: u8,
+    pub num_tracks: u16,
+}
+
+/// One cell of a block: what the editor shows as a single line of a single track.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Note {
+    /// 0 = no note, otherwise a note number.
+    pub note: u8,
+    /// 0 = keep the current instrument, otherwise a 1-based instrument slot.
+    pub instrument: u8,
+    pub command: u8,
+    pub data: u8,
+}
+
+impl Note {
+    pub fn is_empty(self) -> bool {
+        self == Note::default()
+    }
+}
+
+/// A pattern. `notes` is row-major: line 0's tracks first, then line 1's.
+#[derive(Debug, Clone, Default)]
+pub struct Block {
+    pub name: String,
+    pub tracks: u16,
+    pub lines: u16,
+    pub notes: Vec<Note>,
+}
+
+impl Block {
+    pub fn note(&self, line: usize, track: usize) -> Option<Note> {
+        if track >= self.tracks as usize {
+            return None;
+        }
+        self.notes.get(line * self.tracks as usize + track).copied()
+    }
+}
+
+/// Audio payload of an instrument slot.
+///
+/// Synthetic and hybrid instruments are kept as raw bytes for now: they need the synth interpreter,
+/// which is Phase 2 work, and decoding them here would be guessing.
+// ponytail: raw passthrough for synth/hybrid/multi-octave; decode once Phase 2 pins the semantics.
+#[derive(Debug, Clone)]
+pub enum SampleData {
+    /// Signed 8-bit PCM.
+    Pcm8(Vec<i8>),
+    /// Signed 16-bit PCM.
+    Pcm16(Vec<i16>),
+    /// Several octaves of 8-bit PCM concatenated, `octaves` of them.
+    MultiOctave { octaves: u8, data: Vec<i8> },
+    /// `type == -1`: a synthetic instrument (waveform and volume tables).
+    Synth(Vec<u8>),
+    /// `type == -2`: a sampled attack followed by a synthetic body.
+    Hybrid(Vec<u8>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Sample {
+    /// The raw `type` word from the instrument header, kept for Phase 2 cross-checking.
+    pub raw_type: i16,
+    pub stereo: bool,
+    pub data: SampleData,
+}
+
+impl Sample {
+    // Bits of the `type` word, for the non-negative (sampled) case.
+    const T_16BIT: i16 = 0x10;
+    const T_STEREO: i16 = 0x20;
+
+    fn parse(c: &Cursor, at: usize) -> Result<Self> {
+        const W: &str = "instrument header";
+        let length = c.u32(W, at)? as usize;
+        let raw_type = c.u16(W, at + 4)? as i16;
+        let body = at + 6;
+
+        let data = match raw_type {
+            -1 => SampleData::Synth(c.bytes(W, body, length)?.to_vec()),
+            -2 => SampleData::Hybrid(c.bytes(W, body, length)?.to_vec()),
+            t if t & Self::T_16BIT != 0 => {
+                let raw = c.bytes(W, body, length & !1)?;
+                SampleData::Pcm16(
+                    raw.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|p| i16::from_be_bytes(*p))
+                        .collect(),
+                )
+            }
+            t => {
+                let pcm: Vec<i8> = c.bytes(W, body, length)?.iter().map(|&b| b as i8).collect();
+                // A positive type that is not a flag bit is an octave count.
+                let octaves = (t & 0x0F) as u8;
+                if octaves > 0 {
+                    SampleData::MultiOctave { octaves, data: pcm }
+                } else {
+                    SampleData::Pcm8(pcm)
+                }
+            }
+        };
+
+        Ok(Sample {
+            raw_type,
+            stereo: raw_type > 0 && raw_type & Self::T_STEREO != 0,
+            data,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Module {
+    pub format: Format,
+    pub song: Song,
+    pub blocks: Vec<Block>,
+    /// Parallel to `song.instruments`; `None` for an empty slot or a MIDI-only instrument.
+    pub samples: Vec<Option<Sample>>,
+    pub name: Option<String>,
+    pub annotation: Option<String>,
+}
+
+impl Module {
+    /// Parse a whole module image.
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        let c = Cursor { data };
+        let magic = c.bytes("magic", 0, 4)?;
+        let format = Format::from_magic(magic)
+            .ok_or_else(|| Error::BadMagic(magic.try_into().expect("4 bytes")))?;
+
+        // MMDx header. Only the fields we need; the rest is editor state.
+        let song_at = c.u32("song pointer", 8)? as usize;
+        let blockarr_at = c.ptr("block table pointer", 16)?;
+        let smplarr_at = c.ptr("sample table pointer", 24)?;
+        let expdata_at = c.ptr("expdata pointer", 32)?;
+
+        let (song, num_blocks, num_samples) = Self::parse_song(&c, format, song_at)?;
+        let blocks = Self::parse_blocks(&c, format, blockarr_at, num_blocks)?;
+        let samples = Self::parse_samples(&c, smplarr_at, num_samples)?;
+        let (name, annotation) = Self::parse_expdata(&c, expdata_at)?;
+
+        Ok(Module {
+            format,
+            song,
+            blocks,
+            samples,
+            name,
+            annotation,
+        })
+    }
+
+    /// Returns the song plus the two counts stored in it that the caller needs.
+    fn parse_song(c: &Cursor, format: Format, at: usize) -> Result<(Song, u16, u8)> {
+        const W: &str = "song header";
+        // Guard the whole fixed-size struct once so the field reads below cannot straddle the end.
+        c.bytes(W, at, SONG_STRUCT_LEN)?;
+
+        let instruments = (0..NUM_INSTRUMENTS)
+            .map(|i| Instrument::parse(c, at + i * 8))
+            .collect::<Result<Vec<_>>>()?;
+
+        let num_blocks = c.u16(W, at + 504)?;
+
+        // Both layouts differ only in their middle: the last 24 bytes (tempo, transpose, flags,
+        // track volumes, master volume, sample count) sit at the same place in each.
+        let tail = at + 764;
+        let mut song = Song {
+            instruments,
+            default_tempo: c.u16(W, tail)?,
+            play_transpose: c.i8(W, tail + 2)?,
+            flags: c.u8(W, tail + 3)?,
+            flags2: c.u8(W, tail + 4)?,
+            tempo2: c.u8(W, tail + 5)?,
+            master_volume: c.u8(W, tail + 22)?,
+            ..Song::default()
+        };
+        let num_samples = c.u8(W, tail + 23)?;
+
+        if format.has_sections() {
+            // MMD2song: pointer tables instead of the inline sequence.
+            let num_sections = c.u16(W, at + 506)?;
+            let playseqtable = c.ptr(W, at + 508)?;
+            let sectiontable = c.ptr(W, at + 512)?;
+            let trackvols = c.ptr(W, at + 516)?;
+            song.num_tracks = c.u16(W, at + 520)?;
+            let num_pseqs = c.u16(W, at + 522)?;
+            let trackpans = c.ptr(W, at + 524)?;
+
+            if let Some(t) = playseqtable {
+                for i in 0..num_pseqs as usize {
+                    match c.ptr("play sequence pointer", t + i * 4)? {
+                        Some(p) => song.sequences.push(Self::parse_playseq(c, p)?),
+                        None => song.sequences.push(PlaySeq::default()),
+                    }
+                }
+            }
+            if let Some(t) = sectiontable {
+                for i in 0..num_sections as usize {
+                    song.sections.push(c.u16("section table", t + i * 2)?);
+                }
+            }
+            if let Some(t) = trackvols {
+                song.track_volumes = c
+                    .bytes("track volumes", t, song.num_tracks as usize)?
+                    .to_vec();
+            }
+            if let Some(t) = trackpans {
+                song.track_pans = c
+                    .bytes("track panning", t, song.num_tracks as usize)?
+                    .iter()
+                    .map(|&b| b as i8)
+                    .collect();
+            }
+        } else {
+            // MMD0song: songlen entries of a fixed 256-byte array, and 16 track volumes.
+            let song_len = c.u16(W, at + 506)? as usize;
+            song.sequences.push(PlaySeq {
+                name: String::new(),
+                blocks: c
+                    .bytes("play sequence", at + 508, song_len.min(256))?
+                    .iter()
+                    .map(|&b| b as u16)
+                    .collect(),
+            });
+            song.track_volumes = c.bytes("track volumes", tail + 6, 16)?.to_vec();
+            song.num_tracks = 16;
+        }
+
+        Ok((song, num_blocks, num_samples))
+    }
+
+    /// `MMD2`/`MMD3` `PlaySeq`: 32-byte name, 8 reserved bytes, u16 length, then u16 block numbers.
+    fn parse_playseq(c: &Cursor, at: usize) -> Result<PlaySeq> {
+        const W: &str = "play sequence";
+        let name = c.latin1(W, at, 32)?;
+        let len = c.u16(W, at + 40)? as usize;
+        let blocks = (0..len)
+            .map(|i| c.u16(W, at + 42 + i * 2))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(PlaySeq { name, blocks })
+    }
+
+    fn parse_blocks(
+        c: &Cursor,
+        format: Format,
+        table: Option<usize>,
+        count: u16,
+    ) -> Result<Vec<Block>> {
+        let Some(table) = table else {
+            return Ok(Vec::new());
+        };
+        (0..count as usize)
+            .map(|i| match c.ptr("block pointer", table + i * 4)? {
+                Some(p) => Self::parse_block(c, format, p),
+                None => Ok(Block::default()),
+            })
+            .collect()
+    }
+
+    fn parse_block(c: &Cursor, format: Format, at: usize) -> Result<Block> {
+        const W: &str = "block";
+        // MMD0 stores the two counts as bytes, later formats as words, and the stored line count is
+        // one less than the real one in both.
+        let (tracks, lines, body, mut block) = match format {
+            Format::Mmd0 => (
+                c.u8(W, at)? as u16,
+                c.u8(W, at + 1)? as u16 + 1,
+                at + 2,
+                Block::default(),
+            ),
+            _ => {
+                let info = c.ptr(W, at + 8)?;
+                let mut b = Block::default();
+                if let Some(info) = info {
+                    // MMD1BlockInfo: the block name is a pointer at +16, its length at +20.
+                    if let Some(np) = c.ptr("block info", info + 16)? {
+                        let nl = c.u32("block info", info + 20)? as usize;
+                        b.name = c.latin1("block name", np, nl)?;
+                    }
+                }
+                (c.u16(W, at)?, c.u16(W, at + 2)? + 1, at + 12, b)
+            }
+        };
+
+        let stride = format.note_bytes();
+        let cells = tracks as usize * lines as usize;
+        let raw = c.bytes("block notes", body, cells * stride)?;
+
+        block.tracks = tracks;
+        block.lines = lines;
+        block.notes = raw.chunks_exact(stride).map(decode_note).collect();
+        Ok(block)
+    }
+
+    fn parse_samples(c: &Cursor, table: Option<usize>, count: u8) -> Result<Vec<Option<Sample>>> {
+        let Some(table) = table else {
+            return Ok(Vec::new());
+        };
+        (0..count as usize)
+            .map(|i| match c.ptr("sample pointer", table + i * 4)? {
+                Some(p) => Sample::parse(c, p).map(Some),
+                None => Ok(None),
+            })
+            .collect()
+    }
+
+    /// `MMD0exp`: the extension block that carries the song name and the annotation text.
+    fn parse_expdata(c: &Cursor, at: Option<usize>) -> Result<(Option<String>, Option<String>)> {
+        let Some(at) = at else {
+            return Ok((None, None));
+        };
+        const W: &str = "expdata";
+        let annotation = match c.ptr(W, at + 12)? {
+            Some(p) => Some(c.latin1("annotation", p, c.u32(W, at + 16)? as usize)?),
+            None => None,
+        };
+        let name = match c.ptr(W, at + 44)? {
+            Some(p) => Some(c.latin1("song name", p, c.u32(W, at + 48)? as usize)?),
+            None => None,
+        };
+        Ok((name, annotation))
+    }
+}
+
+/// Unpack one cell.
+///
+/// `MMD1` and later store the four fields in four plain bytes. `MMD0` squeezes note, a six-bit
+/// instrument number and a four-bit command into three bytes: the instrument's top two bits are
+/// stolen from the note byte, and its low four bits share a byte with the command.
+fn decode_note(raw: &[u8]) -> Note {
+    if raw.len() == 3 {
+        Note {
+            note: raw[0] & 0x3F,
+            instrument: ((raw[0] & 0x80) >> 3) | ((raw[0] & 0x40) >> 1) | (raw[1] >> 4),
+            command: raw[1] & 0x0F,
+            data: raw[2],
+        }
+    } else {
+        Note {
+            note: raw[0] & 0x7F,
+            instrument: raw[1] & 0x3F,
+            command: raw[2],
+            data: raw[3],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Smallest believable MMD0: one 2-line, 2-track block, one 8-bit sample, one sequence entry.
+    fn synthetic_mmd0() -> Vec<u8> {
+        let song_at = 52usize;
+        let block_at = song_at + SONG_STRUCT_LEN;
+        let blocktab_at = block_at + 2 + 2 * 2 * 3;
+        let sample_at = blocktab_at + 4;
+        let smpltab_at = sample_at + 6 + 4;
+
+        let mut f = vec![0u8; smpltab_at + 4];
+        f[0..4].copy_from_slice(b"MMD0");
+        f[8..12].copy_from_slice(&(song_at as u32).to_be_bytes());
+        f[16..20].copy_from_slice(&(blocktab_at as u32).to_be_bytes());
+        f[24..28].copy_from_slice(&(smpltab_at as u32).to_be_bytes());
+
+        // Instrument slot 1: loop 4..8 words, volume 40, transpose -2.
+        f[song_at..song_at + 8].copy_from_slice(&[0, 4, 0, 4, 0, 0, 40, 0xFE]);
+        f[song_at + 504..song_at + 506].copy_from_slice(&1u16.to_be_bytes()); // numblocks
+        f[song_at + 506..song_at + 508].copy_from_slice(&1u16.to_be_bytes()); // songlen
+        f[song_at + 508] = 0; // playseq[0] = block 0
+        let tail = song_at + 764;
+        f[tail..tail + 2].copy_from_slice(&33u16.to_be_bytes()); // deftempo
+        f[tail + 2] = 0xFF; // playtransp = -1
+        f[tail + 5] = 6; // tempo2
+        f[tail + 6] = 64; // trkvol[0]
+        f[tail + 22] = 64; // mastervol
+        f[tail + 23] = 1; // numsamples
+
+        // Block 0: 2 tracks, 2 lines (stored as lines-1).
+        f[block_at] = 2;
+        f[block_at + 1] = 1;
+        // line 0 track 0: note 0x25, instrument 0x21, command 0x0C, data 0x40.
+        // instrument 0x21 = 0b100001 -> bit5 into note byte 0x40, bits0-3 (0x1) into b1 high nibble.
+        f[block_at + 2..block_at + 5].copy_from_slice(&[0x40 | 0x25, 0x10 | 0x0C, 0x40]);
+        // line 1 track 1: note 1, instrument 63, command 0x0F, data 0x33.
+        f[block_at + 11..block_at + 14].copy_from_slice(&[0x80 | 0x40 | 0x01, 0xF0 | 0x0F, 0x33]);
+
+        f[blocktab_at..blocktab_at + 4].copy_from_slice(&(block_at as u32).to_be_bytes());
+
+        // Sample 0: four bytes of 8-bit PCM.
+        f[sample_at..sample_at + 4].copy_from_slice(&4u32.to_be_bytes());
+        f[sample_at + 6..sample_at + 10].copy_from_slice(&[0x00, 0x7F, 0x80, 0xFF]);
+        f[smpltab_at..smpltab_at + 4].copy_from_slice(&(sample_at as u32).to_be_bytes());
+        f
+    }
+
+    #[test]
+    fn parses_mmd0() {
+        let m = Module::parse(&synthetic_mmd0()).expect("parse");
+        assert_eq!(m.format, Format::Mmd0);
+        assert_eq!(m.song.default_tempo, 33);
+        assert_eq!(m.song.tempo2, 6);
+        assert_eq!(m.song.play_transpose, -1);
+        assert_eq!(m.song.master_volume, 64);
+        assert_eq!(m.song.sequences[0].blocks, vec![0]);
+        assert_eq!(m.song.instruments[0].volume, 40);
+        assert_eq!(m.song.instruments[0].transpose, -2);
+        assert_eq!(m.song.instruments[0].loop_len, 4);
+
+        let b = &m.blocks[0];
+        assert_eq!((b.tracks, b.lines), (2, 2));
+        assert_eq!(
+            b.note(0, 0).unwrap(),
+            Note {
+                note: 0x25,
+                instrument: 0x21,
+                command: 0x0C,
+                data: 0x40
+            }
+        );
+        assert!(b.note(0, 1).unwrap().is_empty());
+        assert_eq!(
+            b.note(1, 1).unwrap(),
+            Note {
+                note: 1,
+                instrument: 63,
+                command: 0x0F,
+                data: 0x33
+            }
+        );
+        assert!(
+            b.note(0, 2).is_none(),
+            "track index past the block must not wrap"
+        );
+
+        match &m.samples[0].as_ref().expect("sample 0").data {
+            SampleData::Pcm8(p) => assert_eq!(p, &[0, 127, -128, -1]),
+            other => panic!("expected 8-bit PCM, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mmd0_note_packing_roundtrips_all_instruments() {
+        // The six-bit instrument number is split across two bytes; check every value survives.
+        for instr in 0u8..64 {
+            let b0 = ((instr & 0x20) << 1) | ((instr & 0x10) << 3) | 0x0C;
+            let raw = [b0, (instr & 0x0F) << 4, 0];
+            assert_eq!(decode_note(&raw).instrument, instr, "instrument {instr}");
+            assert_eq!(decode_note(&raw).note, 0x0C);
+        }
+    }
+
+    /// Same song, MMD1 encoding: word-sized block counts, 4-byte notes, a named block.
+    fn synthetic_mmd1() -> Vec<u8> {
+        let song_at = 52usize;
+        let block_at = song_at + SONG_STRUCT_LEN;
+        let info_at = block_at + 12 + 2 * 2 * 4;
+        let name_at = info_at + 24;
+        let blocktab_at = name_at + 8;
+
+        let mut f = vec![0u8; blocktab_at + 4];
+        f[0..4].copy_from_slice(b"MMD1");
+        f[8..12].copy_from_slice(&(song_at as u32).to_be_bytes());
+        f[16..20].copy_from_slice(&(blocktab_at as u32).to_be_bytes());
+
+        f[song_at + 504..song_at + 506].copy_from_slice(&1u16.to_be_bytes());
+        f[song_at + 506..song_at + 508].copy_from_slice(&1u16.to_be_bytes());
+        let tail = song_at + 764;
+        f[tail..tail + 2].copy_from_slice(&33u16.to_be_bytes());
+        f[tail + 5] = 6;
+
+        f[block_at..block_at + 2].copy_from_slice(&2u16.to_be_bytes()); // tracks
+        f[block_at + 2..block_at + 4].copy_from_slice(&1u16.to_be_bytes()); // lines - 1
+        f[block_at + 8..block_at + 12].copy_from_slice(&(info_at as u32).to_be_bytes());
+        // line 1, track 0: full-range note and instrument, which MMD0 could not encode.
+        f[block_at + 20..block_at + 24].copy_from_slice(&[0x7F, 0x3F, 0x1E, 0xAB]);
+
+        f[info_at + 16..info_at + 20].copy_from_slice(&(name_at as u32).to_be_bytes());
+        f[info_at + 20..info_at + 24].copy_from_slice(&8u32.to_be_bytes());
+        f[name_at..name_at + 6].copy_from_slice(b"intro\0");
+        f[blocktab_at..blocktab_at + 4].copy_from_slice(&(block_at as u32).to_be_bytes());
+        f
+    }
+
+    #[test]
+    fn parses_mmd1() {
+        let m = Module::parse(&synthetic_mmd1()).expect("parse");
+        assert_eq!(m.format, Format::Mmd1);
+        let b = &m.blocks[0];
+        assert_eq!(b.name, "intro");
+        assert_eq!((b.tracks, b.lines), (2, 2));
+        assert_eq!(
+            b.note(1, 0).unwrap(),
+            Note {
+                note: 0x7F,
+                instrument: 0x3F,
+                command: 0x1E,
+                data: 0xAB
+            },
+            "MMD1 commands go past the 4 bits MMD0 had"
+        );
+        assert!(b.note(1, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_foreign_and_truncated_files() {
+        assert!(matches!(
+            Module::parse(b"MOD.not an mmd").unwrap_err(),
+            Error::BadMagic(_)
+        ));
+        let mut f = synthetic_mmd0();
+        f.truncate(200);
+        assert!(matches!(
+            Module::parse(&f).unwrap_err(),
+            Error::Truncated { .. }
+        ));
+    }
+}
