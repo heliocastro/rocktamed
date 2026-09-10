@@ -93,9 +93,13 @@ non-zero argument MUST, if a loop counter is already running, decrement it and e
 reaches zero; otherwise it MUST set the loop counter to the argument. While the loop is running, the
 next line MUST be the recorded loop start.
 
-4.5. **`0x19` — sample start offset.** Values up to `0x80` MUST be stored **per instrument**, not per
-channel, and MUST apply to subsequent notes using that instrument. Values above `0x80` MUST be
-ignored.
+4.5. **`0x19`.** Values up to `0x80` are stored **per instrument**, two bytes per entry. Nothing in
+the replay reads them back — see [RE log 05](../re/05-row-commands.md) — so this command has no
+specified effect. An implementation MUST NOT treat it as a sample offset; that is `0x1C` (§4.9).
+
+4.9. **`0x1C` — sample start offset.** The argument multiplied by 256 is a byte offset into the
+sample, applied at the next note-on on that channel. If the offset would start at or past the end
+of the sample it MUST be discarded, leaving the note to start at the beginning.
 
 4.6. **`0x1D` — line break.** Playback MUST advance to the next song position and resume at the line
 given by the argument.
@@ -220,7 +224,8 @@ them and MUST NOT rely on them being present.
 | line | `0x03`, `0x08` | Differ in `Player_8` and `Player_mix`. |
 | line | `0x0B` | Differs in `Player_mix`. |
 | line | `0x0C` | Differs in `Player_8`, which also lacks its instrument-volume form. |
-| line | `0x0E`, `0x1C` | Absent from `Player_8`, different in `Player_mix`. |
+| line | `0x0E` | Absent from `Player_8`, different in `Player_mix`. |
+| line | `0x1C` | Absent from `Player_8`, different in `Player_mix`; specified in §4.9 for the two that agree. |
 | line | `0x20`, `0x2E`, `0x2F` | `Player_mix` only. |
 | tick | `0x04` | Differs in `Player_8` and `Player_mix`. `0x14` is the portable form. |
 | tick | `0x0C` | Absent from `Player_8`. Dead in every player that has it. |

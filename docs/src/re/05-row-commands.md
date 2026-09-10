@@ -76,8 +76,8 @@ now".**
 | `0x0F` | `0x0B8A` | Argument `0` raises `0x756(a6)`; `0x01`–`0xF0` set the tempo (below); `0xF2`, `0xF4`, `0xF5` take the note-delay path and return `1`; `0xFD` recomputes the current pitch `0x26(a5)` through the same table lookup command `0x03` uses and returns `1`; `0xFE` stops the song outright — it clears `0x28(a2)`, calls `0x022E`, then **discards its own return address with `adda.w #8, a7`** and jumps to `0x0996`; `0xFF` calls `0x01EA` for the track. Everything from `0xF1` to `0xFF` not listed falls through to a plain return. |
 | `0x15` | `0x0CAC` | Stores the argument at `0x09(a5)` **only** when it is `<= 0x07` or `>= 0xF8`: a signed −8…+7 range, everything else ignored. Finetune. |
 | `0x16` | `0x0CC0` | Argument `0` records the current line `0x2C(a2)` as the loop start in `0x760(a6)`. Otherwise, if a counter is already running at `0x762(a6)` it is decremented and the loop ends when it reaches zero; if not, the argument becomes the count at `0x763(a6)`. Looping sets the next line `0x75E(a6)` to loop start + 1. Block loop. |
-| `0x19` | `0x0CEC` | Arguments up to `0x80` are sign-extended to a word and stored at `0x8E2(a6)` indexed by **instrument number** (`0x01(a5)`), two bytes per entry — not per channel. Sample start offset. |
-| `0x1C` | `0x0D1C` | Stores the argument in the high byte of the word at `0x0A(a5)` (`lsl.w #8`). `Player_std` records it and does nothing else with it here. |
+| `0x19` | `0x0CEC` | Arguments up to `0x80` are sign-extended to a word and stored at `0x8E2(a6)` indexed by **instrument number** (`0x01(a5)`), two bytes per entry — not per channel. **Nothing reads it back.** `0x8E2` appears exactly once in the whole code hunk, at the `lea` that writes it, so within the 93.4% recursive descent reaches this command has no effect on replay. The sample start offset the note-on actually applies comes from `0x1C` ([08](08-note-on.md)). |
+| `0x1C` | `0x0D1C` | Stores the argument in the high byte of the word at `0x0A(a5)` (`lsl.w #8`) — the argument times 256. [08](08-note-on.md) shows the note-on adding exactly that field to the sample start, so **this is the sample offset command**, and `0x19` is not. |
 | `0x1D` | `0x0D54` | Sets `0x756(a6)` to `0x1FF` and the next line `0x75E(a6)` to the argument + 1. Line break, with a distinct flag value from `0x0B`'s. |
 | `0x1E` | `0x0C9C` | Sets `0x764(a6)` to the argument + 1, **only if it is currently zero** — so the delay cannot be re-armed by its own repeats. Line delay. |
 | `0x1F` | `0x0BB4` | Copies `0x06(a5)` to `0x05(a5)`, and if that value is zero writes `0xFF` there instead. Returns `1`, suppressing the note. The same three instructions are the target of `0x0F` `0xF2`/`0xF4`/`0xF5`. Note delay. |
@@ -146,8 +146,26 @@ set has a tempo of 132 where the two with it clear have 43 and 44.
   spec would have nowhere to put them.
 - The per-tick switch at `0x0EF6` — 21 live arms — has not been read. The pitch fields `0x26(a5)`
   and `0x28(a5)`, and the delay fields `0x05`–`0x07(a5)`, are written here and consumed there.
-- `0x0E` and `0x1C` are decoded mechanically but their purpose is unknown.
+- `0x0E` is decoded mechanically but its purpose is unknown.
 - The subroutines `0x022E`, `0x01EA` and `0x0996` are named only by what calls them.
 - The three other players have not been diffed against these handlers; `Player_8` is known to lack
   `0x0E` and `0x1C`, and `Player_mix` to add `0x20`, `0x2E` and `0x2F`.
 - The second tempo path at `0x13CA` is unread.
+
+## Addendum: checked against real modules
+
+Three real `MMD3` modules ([09](09-player-diff.md) lists the players; these are songs) exercise
+`0x0C` 4333 times between them. Every argument is consistent with the decimal reading in the table
+above:
+
+- no argument has a low nibble above 9, which a hexadecimal encoding would produce freely;
+- the largest is `0x60`, which is 60 decimal and inside the `0…0x40` range only under the decimal
+  reading;
+- none decodes above `0x40` under that reading, so the discard path is never taken.
+
+4333 samples is not proof, but a hexadecimal encoding would have shown an `A`–`F` nibble long
+before that count.
+
+The same modules use `0x19` 158 times. Under the reading above those uses do nothing, which is
+worth flagging: either the command is genuinely inert in this player and the editor consumes the
+value, or there is a reader in the 6.6% of the code hunk that recursive descent does not reach.

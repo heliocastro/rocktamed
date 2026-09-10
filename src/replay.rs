@@ -377,13 +377,11 @@ impl Player {
                     self.loop_count = arg;
                 }
             }
-            // §4.5 sample offset, stored per instrument. Applied at the next note-on.
-            0x19 if arg <= 0x80 => {
-                let slot = self.channels[track].instrument;
-                for channel in self.channels.iter_mut().filter(|c| c.instrument == slot) {
-                    channel.sample_offset = arg as usize * 256;
-                }
-            }
+            // §4.5: 0x19 stores a per-instrument value that Player_std's replay never reads
+            // back. Kept as a no-op rather than guessed at.
+            0x19 => {}
+            // §4.9: the sample start offset actually used at note-on, in units of 256 bytes.
+            0x1C => self.channels[track].sample_offset = arg as usize * 256,
             0x1D => self.advance = Advance::Break(arg as u16),
             // §4.7 line delay, only if none pending.
             0x1E if self.line_delay == 0 => self.line_delay = arg,
