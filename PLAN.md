@@ -142,7 +142,8 @@ It is split three ways, and the split is load-bearing:
   - [x] read the per-tick handlers of `Player_std` (21 arms)
   - [x] partial layout of the channel state block
   - [x] read the note-trigger routine at `0x11E2` and the Paula output stage
-  - [ ] read the note-on at `0x0244`
+  - [x] read the note-on at `0x0244`
+  - [ ] diff all of it against `Player_8`, `Player_mix` and `Player_midi`
   - [ ] diff the handlers against the other three players
 - [ ] Phase 3 — replay core
 - [ ] Phase 4 — audio output
