@@ -7,7 +7,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # MMD module format
 
 **Status:** provisional. Every offset in this document comes from published MED/OctaMED structure
-documentation, not from disassembly of the shipped replay code. It parses real modules, but it has
+documentation, not from disassembly of the shipped replay code — except the song tail's
+`playtransp`, `flags`, `flags2` and `tempo2`, which the replay reads at song-structure offsets 766
+to 769 and which are therefore confirmed
+([RE log 05](../re/05-row-commands.md#the-song-tail-offsets-cross-checked)). It parses real modules, but it has
 not yet been checked against what the original binaries actually read. Fields the replay
 interprets — flags, tempo, effect commands — are marked *behavioural* and are specified in
 [the replay command set](replay-commands.md), not here. Provenance and open questions:

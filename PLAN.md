@@ -82,8 +82,8 @@ carried, and a test renders the same module in 1-, 7-, 64- and 333-frame chunks 
 output is identical to one large call.
 
 Where the specification leaves something open the choice is marked `ponytail:` in the source rather
-than hidden. Open at present: the note-to-pitch mapping (spec §8.1), the constant behind both tempo scales
-(spec §6), and 16-bit, multi-octave, synthetic and hybrid instruments, which stay silent.
+than hidden. Open at present: the note-to-pitch mapping (spec §8.1), the two tempo constants — which live in
+the packed main executable and are **not** in the overlays (spec §6), and 16-bit, multi-octave, synthetic and hybrid instruments, which stay silent.
 
 The core applies a fixed quarter-scale mix headroom — Paula sums four channels, so four channels
 cannot clip — and does not otherwise manage loudness. That belongs to whatever drives it.

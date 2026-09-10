@@ -108,12 +108,36 @@ Bit 5 of `0x300(a4)` selects a second path at `0x13CA`, which is the **BPM scale
 13DA  82c0        divu.w  d0, d1         ; latch = constant / (tempo * ticks)
 ```
 
-So in this mode the low five bits of the same flags byte, **plus one**, are the number of ticks per
-line, and the tempo is a beats-per-minute figure rather than a tick rate. The constant at
-`0x768(a6)` has not been read, so the absolute rate is still unpinned; the *structure* is not.
+The tempo is a beats-per-minute figure here rather than a tick rate. The low five bits plus one are
+**not** the ticks per line: `0x301(a4)` is never written on this path, and a search of the whole
+code hunk finds it written from exactly one place — command `0x09`'s handler at `0x0C94`. Ticks per
+line therefore comes from the song header in both scales, and the flags byte's low bits are lines
+per beat.
 
-Three real MMD3 modules agree with this reading: all three carry `(flags2 & 0x1F) + 1 = 8`, and the
-one with bit 5 set has a tempo of 132 where the two with it clear have 43 and 44.
+Neither `0x768(a6)` nor the `0x04(a6)` used by the CIA path is ever **written** in this overlay.
+Both are supplied by the main executable, which is packed ([01](01-recon.md)), so **the two tempo
+constants are not recoverable from the replay overlays at all.** A rate of
+`tempo * linesPerBeat / 10` reproduces the beats per minute the tempo claims, and that is a fit,
+not a reading.
+
+### The song tail offsets, cross-checked
+
+The `a4` offsets used across [05](05-row-commands.md) and [06](06-tick-commands.md) land inside the
+788-byte song structure, and they line up exactly with the layout
+[the format specification](../spec/mmd-format.md) took from published documentation:
+
+| `a4` offset | Song-structure offset | Field |
+|---|---|---|
+| `0x2FE` | 766 | `playtransp` — added to every note at note-on ([08](08-note-on.md)) |
+| `0x2FF` | 767 | `flags` — bit 0 filter, bit 4 hex volumes, bit 5 no slide on tick 0 |
+| `0x300` | 768 | `flags2` — bit 5 selects the BPM scale, low bits lines per beat |
+| `0x301` | 769 | `tempo2` — ticks per line |
+
+That is four fields of Phase 1 confirmed against the binaries rather than against documentation, and
+it is the first such confirmation.
+
+Three real `MMD3` modules agree: all three carry `(flags2 & 0x1F) + 1 = 8`, and the one with bit 5
+set has a tempo of 132 where the two with it clear have 43 and 44.
 
 ## Not yet done
 

@@ -20,8 +20,8 @@ pub const PAL_CLOCK: f64 = 3_546_895.0;
 /// Tick rate used for tempos 1-10.
 const VBLANK_HZ: f64 = 50.0;
 
-/// Lines per beat assumed in BPM mode. Trackers have always used four.
-const LINES_PER_BEAT: f64 = 4.0;
+/// Divisor of the BPM tick rate. See `set_tempo`.
+const BPM_DIVISOR: f64 = 10.0;
 
 /// Paula sums four channels; a module with more tracks would clip without headroom.
 const MIX_HEADROOM: f32 = 0.25;
@@ -188,11 +188,12 @@ impl Player {
         self.tempo = tempo;
         let flags2 = self.module.song.flags2;
         let ticks_per_second = if flags2 & 0x20 != 0 {
-            // BPM mode. The shipped players compute the timer latch as
-            // constant / (tempo * ((flags2 & 0x1F) + 1)); the structure is theirs, the constant
-            // is not read yet, so the usual four-lines-to-a-beat convention supplies it.
-            self.ticks_per_line = (flags2 & 0x1F) + 1;
-            tempo as f64 * self.ticks_per_line as f64 * LINES_PER_BEAT / 60.0
+            // BPM mode: latch = constant / (tempo * ((flags2 & 0x1F) + 1)), and the low bits are
+            // lines per beat, not ticks per line -- the players never touch the ticks-per-line
+            // byte here. A divisor of ten makes the rate come out at the beats-per-minute the
+            // tempo claims; the constant itself lives outside these overlays and is unreadable.
+            let lines_per_beat = ((flags2 & 0x1F) + 1) as f64;
+            tempo as f64 * lines_per_beat / BPM_DIVISOR
         } else if tempo == 0 {
             VBLANK_HZ
         } else if tempo <= 10 {
