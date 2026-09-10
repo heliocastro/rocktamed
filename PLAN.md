@@ -47,9 +47,14 @@ that the replay code actually reads.
 Deliverable: the `rocktamed::mmd` module, no dependencies, tests built on synthetic modules, and a
 normative [format specification](docs/src/spec/mmd-format.md).
 
-### Phase 2 — replay semantics from disassembly
+### Phase 2 — replay semantics from disassembly (in progress)
 
-Disassemble the four overlays with `capstone` (`CS_ARCH_M68K`). Targets, in order of value:
+The container comes first: `tools/hunk.py` parses the `loadseg()` hunk format and its
+`HUNK_RELOC32` tables, so absolute addresses resolve instead of printing as raw longwords. The
+resulting segment map is in [the hunk layout log](docs/src/re/03-hunk-layout.md); the overlays
+are stripped, so no symbol names are recoverable.
+
+Then disassemble the four overlays with `capstone` (`CS_ARCH_M68K`). Targets, in order of value:
 
 1. the effect-command dispatch table — which of the 0x00–0x1F commands exist and what each does,
 2. the per-tick update (tempo, groove, delays, note retrigger),
@@ -105,6 +110,8 @@ It is split three ways, and the split is load-bearing:
 - [x] Phase 0 — recon
 - [x] Phase 1 — MMD parser and format specification
 - [ ] Phase 2 — disassembly
+  - [x] hunk and relocation parsing
+  - [ ] m68k disassembly of the four overlays
 - [ ] Phase 3 — replay core
 - [ ] Phase 4 — audio output
 - [ ] Phase 5 — editor UI

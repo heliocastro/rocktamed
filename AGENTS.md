@@ -29,6 +29,8 @@ Rules any agent (or human) working in this repository must follow.
 | Build / test | `cargo`, `rustc` | MIT/Apache-2.0 |
 | Formatting / lint | `cargo fmt`, `cargo clippy` | MIT/Apache-2.0 |
 | License compliance | `reuse` (via `uv tool run`) | Apache-2.0 |
+| Reverse-engineering scripts | CPython standard library (via `uv run --no-project`) | PSF-2.0 |
+| Python formatting / lint | `ruff` (via `uv tool run`) | MIT |
 | m68k disassembly | `capstone` (via `uv run`) | BSD-3-Clause |
 | Documentation | `mdbook` | MPL-2.0 |
 | VCS | `git` | GPL-2.0 |
@@ -63,3 +65,6 @@ table in the same commit that introduces it.
 - Standard library first. A dependency needs a justification in `PLAN.md`.
 - No speculative abstraction. The smallest thing that works, then stop.
 - Non-trivial logic ships with a test in the same commit.
+- Reverse-engineering scripts live in `tools/`, are Python, stay standard-library-only unless a
+  dependency is listed above, and carry a `--selfcheck` mode that asserts against the real
+  binaries. Run `uv tool run ruff format` and `uv tool run ruff check` on them before committing.
