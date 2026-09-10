@@ -97,8 +97,23 @@ to `0x1A(a6)` and high byte to `0x1E(a6)`:
 That table is also the cause of one of the "undecodable" addresses reported in
 [04](04-disassembly.md): `0x13BA` is table data that recursive descent correctly refuses to decode.
 
-Bit 5 of `0x300(a4)` selects a second path at `0x13CA` which reads `0x300(a0) & 0x1F` — a different
-tempo scale, not yet read.
+Bit 5 of `0x300(a4)` selects a second path at `0x13CA`, which is the **BPM scale**:
+
+```
+13CA  12280300    move.b  $300(a0), d1
+13CE  0241001f    andi.w  #$1f, d1
+13D2  5201        addq.b  #$1, d1        ; d1 = (flags2 & 0x1F) + 1
+13D4  c0c1        mulu.w  d1, d0         ; d0 = tempo * that
+13D6  222e0768    move.l  $768(a6), d1
+13DA  82c0        divu.w  d0, d1         ; latch = constant / (tempo * ticks)
+```
+
+So in this mode the low five bits of the same flags byte, **plus one**, are the number of ticks per
+line, and the tempo is a beats-per-minute figure rather than a tick rate. The constant at
+`0x768(a6)` has not been read, so the absolute rate is still unpinned; the *structure* is not.
+
+Three real MMD3 modules agree with this reading: all three carry `(flags2 & 0x1F) + 1 = 8`, and the
+one with bit 5 set has a tempo of 132 where the two with it clear have 43 and 44.
 
 ## Not yet done
 

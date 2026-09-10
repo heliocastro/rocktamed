@@ -20,6 +20,12 @@ pub const PAL_CLOCK: f64 = 3_546_895.0;
 /// Tick rate used for tempos 1-10.
 const VBLANK_HZ: f64 = 50.0;
 
+/// Lines per beat assumed in BPM mode. Trackers have always used four.
+const LINES_PER_BEAT: f64 = 4.0;
+
+/// Paula sums four channels; a module with more tracks would clip without headroom.
+const MIX_HEADROOM: f32 = 0.25;
+
 /// Shortest period the hardware players allow, from spec §5.2.
 const MIN_PERIOD: u16 = 0x71;
 
@@ -180,7 +186,14 @@ impl Player {
     // unverified -- see docs/src/re/05-row-commands.md.
     fn set_tempo(&mut self, tempo: u16) {
         self.tempo = tempo;
-        let ticks_per_second = if tempo == 0 {
+        let flags2 = self.module.song.flags2;
+        let ticks_per_second = if flags2 & 0x20 != 0 {
+            // BPM mode. The shipped players compute the timer latch as
+            // constant / (tempo * ((flags2 & 0x1F) + 1)); the structure is theirs, the constant
+            // is not read yet, so the usual four-lines-to-a-beat convention supplies it.
+            self.ticks_per_line = (flags2 & 0x1F) + 1;
+            tempo as f64 * self.ticks_per_line as f64 * LINES_PER_BEAT / 60.0
+        } else if tempo == 0 {
             VBLANK_HZ
         } else if tempo <= 10 {
             self.ticks_per_line = tempo as u8;
@@ -188,7 +201,7 @@ impl Player {
         } else {
             tempo as f64
         };
-        self.frames_per_tick = self.sample_rate / ticks_per_second;
+        self.frames_per_tick = self.sample_rate / ticks_per_second.max(1.0);
     }
 
     fn block(&self) -> Option<&crate::mmd::Block> {
@@ -608,7 +621,9 @@ impl Player {
                 instrument.loop_start as usize * 2,
                 instrument.loop_len as usize * 2,
             );
-            let volume = channel.trem_volume.unwrap_or(channel.volume) as f32 / MAX_VOLUME as f32;
+            let volume = channel.trem_volume.unwrap_or(channel.volume) as f32 / MAX_VOLUME as f32
+                * (self.module.song.master_volume.min(MAX_VOLUME) as f32 / MAX_VOLUME as f32)
+                * MIX_HEADROOM;
             // Amiga panning: channels 0 and 3 left, 1 and 2 right, with a little crossfeed.
             let (left, right) = match track % 4 {
                 0 | 3 => (0.75, 0.25),

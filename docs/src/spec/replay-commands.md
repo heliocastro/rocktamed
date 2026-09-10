@@ -199,7 +199,12 @@ describe an Amiga timer, and the mapping from tempo to real time on other hardwa
 implementation-defined. An implementation MUST make tempo monotonic — a higher tempo value MUST
 produce a shorter tick — and SHOULD reproduce the tick rate the table implies for values 1–10.
 
-6.3. A second tempo scale, selected by a further song flag, is **unspecified**.
+6.3. When bit 5 of the song's second flags byte is set, the **BPM scale** applies instead: the low
+five bits of that byte plus one give the number of ticks per line, and the tempo is a
+beats-per-minute figure. An implementation MUST honour the tick count from that byte in this mode,
+and MUST make the tick rate proportional to `tempo * ticksPerLine`. The constant of proportionality
+is implementation-defined; the shipped players divide an unread constant by that product to obtain
+a timer latch ([RE log 05](../re/05-row-commands.md#setting-the-tempo)).
 
 ## 7. Commands that are not portable
 
