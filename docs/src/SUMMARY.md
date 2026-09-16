@@ -27,6 +27,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [10 — The synthetic instrument interpreter](re/10-synth.md)
 - [11 — The period tables](re/11-period-tables.md)
 - [12 — Player_mix's own commands](re/12-player-mix.md)
+- [13 — The track pointer table](re/13-track-table.md)
 
 # Project
 

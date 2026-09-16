@@ -92,7 +92,7 @@ locates the dispatch tables before a single instruction is decoded:
 | File | Location | Entries | Points into | Note |
 |---|---|---|---|---|
 | `Player_mix.code` | hunk 0 + `0x37BE` | **70** | hunk 0 (code) | Table of code addresses inside the code hunk. Entries repeat pairwise (`36A2 36A2`, `1D26 1D26`) and pattern in groups of six. Prime suspect for the mixing-routine selector. |
-| `Player_std.code` | hunk 1 + `0x0710` | 64 | hunk 1 (data) | First four entries stride 0x72, the remaining sixty stride 0x10. |
+| `Player_std.code` | hunk 1 + `0x0710` | 64 | hunk 1 (data) | First four entries stride 0x72, the remaining sixty stride 0x10. **The track pointer table; see [13](13-track-table.md).** |
 | `Player_midi.code` | hunk 1 + `0x0A44` | 64 | hunk 1 | Identical shape to `Player_std`, at a different offset. |
 | `Player_mix.code` | hunk 1 + `0x1DCE` | 64 | hunk 1 | Uniform stride 0x72. |
 | `Player_8.code` | hunk 1 + `0x05FA` | 8 | hunk 1 | Uniform stride 0x72; **eight** entries where the others have sixty-four. |
