@@ -228,11 +228,13 @@ them and MUST NOT rely on them being present.
 | line | `0x0C` | Differs in `Player_8`, which also lacks its instrument-volume form. |
 | line | `0x0E` | Absent from `Player_8`, different in `Player_mix`. |
 | line | `0x1C` | Absent from `Player_8`, different in `Player_mix`; specified in §4.9 for the two that agree. Only `Player_midi` acts on it. |
-| line | `0x20`, `0x2E`, `0x2F` | `Player_mix` only. |
+| line | `0x2E` | `Player_mix` only: stereo position, signed −16…+16 per **track**, out of range ignored ([RE log 12](../re/12-player-mix.md)). |
+| line | `0x20`, `0x2F` | `Player_mix` only. |
 | tick | `0x04` | Differs in `Player_8` and `Player_mix`. `0x14` is the portable form. |
 | tick | `0x0C` | Absent from `Player_8`. Dead in every player that has it. |
 | tick | `0x10` | `Player_midi` only. Dead in `Player_std` and `Player_mix`. |
-| tick | `0x20`, `0x21`, `0x22` | `Player_mix` only. |
+| tick | `0x21`, `0x22` | `Player_mix` only: pitch slide by a fraction of the current value, up and down ([RE log 12](../re/12-player-mix.md)). |
+| tick | `0x20` | `Player_mix` only. |
 
 7.2. **`0x0C`, set volume**, is described here for reference and is not normative because
 `Player_8` diverges. In the other three players: an argument with bit 7 set is masked to `0x7F` and

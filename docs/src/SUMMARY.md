@@ -26,6 +26,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [09 — Diffing the four players](re/09-player-diff.md)
 - [10 — The synthetic instrument interpreter](re/10-synth.md)
 - [11 — The period tables](re/11-period-tables.md)
+- [12 — Player_mix's own commands](re/12-player-mix.md)
 
 # Project
 

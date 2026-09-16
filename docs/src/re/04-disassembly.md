@@ -133,7 +133,8 @@ them is not established.
 - `Player_midi`'s table at `0x1552` recovers 64 entries, but its top half (`0x31`–`0x3F`) is
   non-default in a way the others are not; the bound rule may be over-reading past its real end.
 - The uncovered 5–10% of each code hunk has not been split into data versus unreached code.
-- The 70-entry code-pointer table at `Player_mix` `0x37BE` is now seeded and decoded, but its
-  selector — what picks an entry — has not been found.
+- ~~The 70-entry code-pointer table at `Player_mix` `0x37BE` ... its selector has not been found.~~
+  Found: it is the mixing-routine table, selected by stereo position at `0x3606`
+  ([12](12-player-mix.md)).
 - `Player_mix` has 8 undecodable addresses, `Player_std` and `Player_midi` 2 each. Not investigated;
   they are most likely the middle of embedded data.

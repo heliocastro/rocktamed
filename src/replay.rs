@@ -224,6 +224,8 @@ struct Channel {
 
     /// Set by a per-line handler that defers the note. Spec §2.2.
     deferred: bool,
+    /// Stereo position, -16 hard left to +16 hard right. See docs/src/re/12-player-mix.md.
+    pan: i8,
 
     // Synthetic instrument state: two programs, each with a program counter, a speed counter and
     // a wait counter. See docs/src/re/10-synth.md.
@@ -298,13 +300,20 @@ impl Player {
             .map(|s| s.blocks.clone())
             .unwrap_or_default();
         let tracks = module.song.num_tracks.max(4) as usize;
+        // MMD2 and MMD3 carry a stereo position per track; older formats centre everything.
+        let pans = module.song.track_pans.clone();
         let tempo = module.song.default_tempo;
         let ticks = module.song.tempo2.max(1);
 
         let mut player = Player {
             module,
             sample_rate: sample_rate as f64,
-            channels: vec![Channel::default(); tracks],
+            channels: (0..tracks)
+                .map(|t| Channel {
+                    pan: pans.get(t).copied().unwrap_or(0).clamp(-16, 16),
+                    ..Channel::default()
+                })
+                .collect(),
             order,
             position: 0,
             line: 0,
@@ -497,6 +506,13 @@ impl Player {
             0x1F => self.channels[track].deferred = true,
             // Not portable (spec §7.1) but nothing plays without it.
             0x0B => self.advance = Advance::Jump(arg as u16),
+            // Player_mix only: set this track's stereo position. Out of range is ignored.
+            0x2E => {
+                let pan = arg as i8;
+                if (-16..=16).contains(&pan) {
+                    self.channels[track].pan = pan;
+                }
+            }
             // Spec §7.2: described but not normative, because Player_8 diverges.
             0x0C => {
                 if arg & 0x80 != 0 {
@@ -1222,6 +1238,44 @@ mod tests {
             period_for(64),
             0,
             "out of range is silence, not a wrapped index"
+        );
+    }
+
+    /// Panning runs -16 to +16 and is centred when a module carries none.
+    #[test]
+    fn pan_positions_the_channel() {
+        let mut p = player(44_100);
+        assert_eq!(p.channels[0].pan, 0, "MMD0 has no per-track pans");
+
+        p.line_command(
+            0,
+            Note {
+                command: 0x2E,
+                data: 0xF0,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.channels[0].pan, -16, "0xF0 is -16, hard left");
+        p.line_command(
+            0,
+            Note {
+                command: 0x2E,
+                data: 0x10,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.channels[0].pan, 16);
+        p.line_command(
+            0,
+            Note {
+                command: 0x2E,
+                data: 0x40,
+                ..Note::default()
+            },
+        );
+        assert_eq!(
+            p.channels[0].pan, 16,
+            "out of range is ignored, not clamped"
         );
     }
 
