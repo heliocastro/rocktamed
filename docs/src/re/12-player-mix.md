@@ -99,10 +99,8 @@ Per-tick at `0x0F76`, on tick 0 only, it sign-extends the argument and reaches `
 So it moves the voice's play position by `argument × 256`, forwards or backwards, and does nothing
 at all if the result would leave the sample.
 
-**Not implemented.** `0x8(a0)` is the mixer's own position, and whether its unit is a byte offset
-or a fixed-point fraction depends on the inner loops, which are unread. A factor of 65536 either
-way is the difference between a useful nudge and nonsense, so the command waits rather than being
-guessed at — despite 4653 uses in the corpus.
+The unit is settled in [14](14-mixing-loop.md): `0x8(a0)` is the integer sample index the inner
+loop reads with, so this moves the position by `argument × 256` **samples**. Implemented.
 
 ## The mixer selector
 
@@ -128,8 +126,7 @@ So the mixer has a specialised inner loop per panning case rather than one gener
 
 ## Not yet done
 
-- **The inner loops themselves.** Interpolation, volume scaling, clipping and echo all live behind
-  that table, and none of it is read. This entry stops at the selector.
+- ~~The inner loops themselves.~~ Read in [14](14-mixing-loop.md).
 - The gain law. A pan of `+4` has a descriptor but nothing here says what amplitude the two sides
   get, so the replay core uses a linear law and says so.
 - `0x2F`'s two settings, `0x20`'s two destinations, and the flags in `0x38(a0)`.

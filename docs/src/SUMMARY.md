@@ -28,6 +28,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [11 — The period tables](re/11-period-tables.md)
 - [12 — Player_mix's own commands](re/12-player-mix.md)
 - [13 — The track pointer table](re/13-track-table.md)
+- [14 — Inside the mixing loop](re/14-mixing-loop.md)
 
 # Project
 

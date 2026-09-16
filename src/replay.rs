@@ -739,6 +739,15 @@ impl Player {
                 let step = if note.command == 0x21 { -step } else { step };
                 self.channels[track].slide_period(step, true);
             }
+            // Player_mix only: nudge the play position by whole samples, refusing to leave the
+            // sample. The unit is settled by the mixer's inner loop -- see re/14.
+            0x20 if tick0 => {
+                let channel = &mut self.channels[track];
+                let target = channel.pos + (arg as i8 as f64) * 256.0;
+                if target >= channel.start as f64 && target < channel.end as f64 {
+                    channel.pos = target;
+                }
+            }
             0x1A if tick0 => self.channels[track].slide_volume(arg as i16),
             0x1B if tick0 => self.channels[track].slide_volume(-(arg as i16)),
             // §5.8 note delay and retrigger.

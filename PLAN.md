@@ -177,7 +177,7 @@ It is split three ways, and the split is load-bearing:
   - [x] write the normative replay command specification
   - [x] read the synthetic instrument interpreter
   - [x] recover the period tables
-  - [ ] read `Player_mix`'s inner mixing loop — the one Phase 2 target never started
+  - [x] read `Player_mix`'s inner mixing loop
   - [ ] read `Player_midi`'s message construction
 - [ ] Phase 3 — replay core (playing; unverified against the original)
 - [ ] Phase 4 — audio output (`cpal` wired in behind the `audio` feature)
@@ -187,10 +187,10 @@ It is split three ways, and the split is load-bearing:
 
 Ranked by what each would settle, most valuable first.
 
-1. **`Player_mix`'s inner mixing loops**, Phase 2's third target. The selector is read
-   ([12](docs/src/re/12-player-mix.md)) but the loops behind the 70-entry table are not, and they
-   hold the gain law, the interpolation, the clipping, the echo — and the unit of the play
-   position, without which command `0x20` cannot be implemented.
+1. **The mixer's gain law and echo.** [14](docs/src/re/14-mixing-loop.md) reads the inner loop —
+   no interpolation, volume by 256-entry lookup table, position split across two registers — but
+   the volume tables and the pan word are supplied by the editor, so the exact curve is not in the
+   overlay. Echo and the `0x2F` settings are unread.
 2. **The 16-byte track stubs** at hunk 1 `0x0350`–`0x0710`
    ([13](docs/src/re/13-track-table.md)): sixty of them, one per silent track, and which four
    fields of a channel a silent track still needs is not established.
