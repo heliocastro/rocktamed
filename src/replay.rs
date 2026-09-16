@@ -485,11 +485,11 @@ impl Player {
                     self.loop_count = arg;
                 }
             }
-            // §4.5: 0x19 stores a per-instrument value that Player_std's replay never reads
-            // back. Kept as a no-op rather than guessed at.
-            0x19 => {}
-            // §4.9: the sample start offset actually used at note-on, in units of 256 bytes.
-            0x1C => self.channels[track].sample_offset = arg as usize * 256,
+            // §4.5 sample start offset, in units of 256 bytes, applied at the next note-on.
+            0x19 => self.channels[track].sample_offset = arg as usize * 256,
+            // §4.9: 0x1C is a MIDI program change. Only Player_midi acts on it; the others store
+            // it per instrument and never read it back, and neither does this player.
+            0x1C => {}
             0x1D => self.advance = Advance::Break(arg as u16),
             // §4.7 line delay, only if none pending.
             0x1E if self.line_delay == 0 => self.line_delay = arg,

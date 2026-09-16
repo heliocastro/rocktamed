@@ -76,8 +76,8 @@ now".**
 | `0x0F` | `0x0B8A` | Argument `0` raises `0x756(a6)`; `0x01`–`0xF0` set the tempo (below); `0xF2`, `0xF4`, `0xF5` take the note-delay path and return `1`; `0xFD` recomputes the current pitch `0x26(a5)` through the same table lookup command `0x03` uses and returns `1`; `0xFE` stops the song outright — it clears `0x28(a2)`, calls `0x022E`, then **discards its own return address with `adda.w #8, a7`** and jumps to `0x0996`; `0xFF` calls `0x01EA` for the track. Everything from `0xF1` to `0xFF` not listed falls through to a plain return. |
 | `0x15` | `0x0CAC` | Stores the argument at `0x09(a5)` **only** when it is `<= 0x07` or `>= 0xF8`: a signed −8…+7 range, everything else ignored. Finetune. |
 | `0x16` | `0x0CC0` | Argument `0` records the current line `0x2C(a2)` as the loop start in `0x760(a6)`. Otherwise, if a counter is already running at `0x762(a6)` it is decremented and the loop ends when it reaches zero; if not, the argument becomes the count at `0x763(a6)`. Looping sets the next line `0x75E(a6)` to loop start + 1. Block loop. |
-| `0x19` | `0x0CEC` | Arguments up to `0x80` are sign-extended to a word and stored at `0x8E2(a6)` indexed by **instrument number** (`0x01(a5)`), two bytes per entry — not per channel. **Nothing reads it back.** `0x8E2` appears exactly once in the whole code hunk, at the `lea` that writes it, so within the 93.4% recursive descent reaches this command has no effect on replay. The sample start offset the note-on actually applies comes from `0x1C` ([08](08-note-on.md)). |
-| `0x1C` | `0x0D1C` | Stores the argument in the high byte of the word at `0x0A(a5)` (`lsl.w #8`) — the argument times 256. [08](08-note-on.md) shows the note-on adding exactly that field to the sample start, so **this is the sample offset command**, and `0x19` is not. |
+| `0x19` | `0x0D1C` | Stores the argument in the high byte of the word at `0x0A(a5)` (`lsl.w #8`) — the argument times 256. [08](08-note-on.md) shows the note-on adding exactly that field to the sample start: **sample start offset**. |
+| `0x1C` | `0x0CEC` | Arguments up to `0x80` are sign-extended and stored at `0x8E2(a6)` indexed by **instrument number** (`0x01(a5)`), two bytes per entry — not per channel. `Player_std` never reads it back: `0x8E2` appears exactly once in the code hunk, at the `lea` that writes it. `Player_midi` does. **MIDI program change** — see the addendum. |
 | `0x1D` | `0x0D54` | Sets `0x756(a6)` to `0x1FF` and the next line `0x75E(a6)` to the argument + 1. Line break, with a distinct flag value from `0x0B`'s. |
 | `0x1E` | `0x0C9C` | Sets `0x764(a6)` to the argument + 1, **only if it is currently zero** — so the delay cannot be re-armed by its own repeats. Line delay. |
 | `0x1F` | `0x0BB4` | Copies `0x06(a5)` to `0x05(a5)`, and if that value is zero writes `0xFF` there instead. Returns `1`, suppressing the note. The same three instructions are the target of `0x0F` `0xF2`/`0xF4`/`0xF5`. Note delay. |
@@ -165,18 +165,35 @@ above:
 4333 samples is not proof, but a hexadecimal encoding would have shown an `A`–`F` nibble long
 before that count.
 
-**`0x19` is the loudest unexplained thing in this project.** Seventeen real modules use it **3703
-times** — one of them, 2878 times on its own — and they use `0x1C`, the command the note-on
-demonstrably reads, **zero** times. Yet in `Player_std` the address `0x8E2` occurs exactly once in
-the whole code hunk, at the `lea` that writes it, and the only other `a6` reference anywhere near
-it is the per-instrument loop-flag array at `0x8A3` that precedes it. Within the 93.4% recursive
-descent reaches, nothing reads `0x19`'s value back.
+### The `0x19` contradiction, resolved — by finding an error in this document
 
-Three possibilities, none of them settled:
+Twenty-two real modules use `0x19` **3703 times** and `0x1C` **not once**, while an earlier version
+of the table above said `0x19` wrote a per-instrument table nothing ever read. That was recorded
+here as an open contradiction between the binaries and the music. It was neither: **the two rows
+had been transcribed the wrong way round.**
 
-1. the editor's own player, inside the packed main executable, is what consumes it;
-2. a reader lives in the 6.6% of the code hunk that has not been decoded;
-3. the identification is wrong in a way that two independent readings have not caught.
+Read straight out of the dispatch table at `0x0B0A`:
 
-Composers do not write a command 3703 times for nothing, so this is recorded as an open
-contradiction rather than resolved in either direction.
+```
+entry 0x19: word 0x0212 -> 0x0D1C   e14c 3b44 000a   lsl.w #8,d4 ; move.w d4,$a(a5)
+entry 0x1C: word 0x01E2 -> 0x0CEC   b83c 0080 ...    cmp.b #$80,d4 ; lea $8e2(a6),a0
+```
+
+`0x19` is the sample start offset and `0x1C` is the per-instrument table, which is what the
+published MED documentation says and what the music implies. An intermediate "fix" that swapped the
+two in the replay core is reverted.
+
+Two checks that would have caught it, now performed:
+
+- **Every byte of the code hunk is accounted for.** The 6.6% recursive descent does not reach is
+  470 bytes in twelve gaps, and each one is a table this log already identifies — the octave tables,
+  the four jump tables, the vibrato sine, the tempo table. There is **no undecoded code** in
+  `Player_std`, so "a reader might be in the part we cannot see" was never a live possibility.
+- **`Player_midi` reads the table.** Its own copy at `0x0C16(a6)` is referenced twice: the `0x1C`
+  handler writes it, and `0x0568` reads it, compares against a per-channel cache at `0x0356(a6)` so
+  it only sends on change, and emits `move.b #$c0, -(a0)` — `0xC0` is the MIDI **Program Change**
+  status byte, OR'd with the channel. The other three players write the value and never use it.
+
+The lesson is in the method: the contradiction was real and pointed at a real error, but the error
+was in the notes, not in the binary. Re-reading the primary source settled in minutes what a day of
+reasoning from the transcription could not.

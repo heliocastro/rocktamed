@@ -126,14 +126,14 @@ separate sample.
 042C  b684        cmp.l   d4, d3
 042E  6204        bhi.b   $434
 0430  7600        moveq   #$0, d3          ; an end of 2 or less means no loop
-0436  382d000a    move.w  $a(a5), d4       ; the per-line 0x1C value
+0436  382d000a    move.w  $a(a5), d4       ; the per-line 0x19 value
 043A  d084        add.l   d4, d0
 043C  b280        cmp.l   d0, d1
 043E  6202        bhi.b   $442
 0440  9084        sub.l   d4, d0           ; backed off if it would pass the end
 ```
 
-**This is what the per-line `0x1C` command from [05](05-row-commands.md) actually does**: its
+**This is what the per-line `0x19` command from [05](05-row-commands.md) actually does**: its
 argument, shifted left by 8, is a byte offset into the sample, applied here and silently withdrawn
 if it would start past the sample's end.
 
@@ -176,7 +176,7 @@ Finally `0x26(a5)` receives the period, and a non-zero `0x55(a5)` diverts to `0x
 
 | Offset | Size | Meaning |
 |---|---|---|
-| `0x0A` | word | sample start offset in bytes, written by the per-line `0x1C` as argument × 256 |
+| `0x0A` | word | sample start offset in bytes, written by the per-line `0x19` as argument × 256 |
 | `0x0E` | byte | non-zero suppresses the channel stop and diverts to `0x04D6` |
 | `0x22` | long | pointer used when stopping the channel; `0x20` of it is set to `0xFF` |
 | `0x55` | byte | positive value plus an instrument word of `0xFFFF` prevents the note being cut |
