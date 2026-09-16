@@ -592,6 +592,14 @@ impl Player {
             0x13 if self.tick < 3 => self.channels[track].pitch_offset = -(arg as i16),
             0x14 => self.vibrato(track, arg, 6, tick0),
             0x18 if self.tick == arg => self.channels[track].volume = 0,
+            // Player_mix only: a slide by a fraction of the current pitch rather than a fixed
+            // step. It works on a frequency there and on a period here, so the sign is flipped to
+            // keep the direction -- see docs/src/re/12-player-mix.md.
+            0x21 | 0x22 => {
+                let step = (self.channels[track].period as u32 * arg as u32 * 32 >> 16) as i16;
+                let step = if note.command == 0x21 { -step } else { step };
+                self.channels[track].slide_period(step, true);
+            }
             0x1A if tick0 => self.channels[track].slide_volume(arg as i16),
             0x1B if tick0 => self.channels[track].slide_volume(-(arg as i16)),
             // §5.8 note delay and retrigger.
@@ -1327,6 +1335,44 @@ mod tests {
                 "tick {tick} reselected"
             );
         }
+    }
+
+    /// A proportional slide moves by a fraction of the current pitch, so the same argument moves
+    /// a low note further than a high one -- and up must raise the pitch even though this core
+    /// stores periods, where up means a smaller number.
+    #[test]
+    fn proportional_slide_scales_with_pitch() {
+        let mut p = player(44_100);
+        let up = Note {
+            command: 0x21,
+            data: 0x40,
+            ..Note::default()
+        };
+
+        p.channels[0].period = 856;
+        p.tick_command(0, up);
+        let low = 856 - p.channels[0].period as i32;
+
+        p.channels[0].period = 428;
+        p.tick_command(0, up);
+        let high = 428 - p.channels[0].period as i32;
+
+        assert!(
+            low > 0 && high > 0,
+            "0x21 must raise the pitch: {low}, {high}"
+        );
+        assert!(low > high, "a low note must move further: {low} vs {high}");
+
+        p.channels[0].period = 856;
+        p.tick_command(
+            0,
+            Note {
+                command: 0x22,
+                data: 0x40,
+                ..Note::default()
+            },
+        );
+        assert!(p.channels[0].period > 856, "0x22 must lower the pitch");
     }
 
     #[test]

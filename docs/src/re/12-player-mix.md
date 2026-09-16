@@ -67,6 +67,10 @@ slide the wrong way and at the wrong rate.
 
 `0x21` clamps at `0xFF` on overflow, `0x22` at `1`.
 
+The replay core implements both. It stores a period where `Player_mix` stores a frequency, so the
+fraction is computed the same way and the **sign is flipped**: a proportional step that raises the
+pitch subtracts from a period and adds to a frequency.
+
 ## `0x2F` — two sub-commands
 
 High nibble `0xE`: `7 − low`, accepted only in `1…6`, stored at `0x219(a4)` and a global. High
@@ -74,10 +78,31 @@ nibble `0xD`: a signed four-bit value, accepted only in `−4…+4`, stored at `
 mixer-wide settings rather than per-channel. **What they control is not established**; their
 position and ranges suit echo depth and stereo separation, which is a guess and is recorded as one.
 
-## `0x20`
+## `0x20` — nudge the play position
 
-Per-line at `0x0AD0`: an argument of zero sets bit 6 of `0x0C(a5)`. Per-tick at `0x0F76`: on tick 0
-only, sign-extends the argument and jumps to `0x414C`. Neither destination has been read.
+Per-line at `0x0AD0`: an argument of zero sets bit 6 of `0x0C(a5)`.
+
+Per-tick at `0x0F76`, on tick 0 only, it sign-extends the argument and reaches `0x414C`:
+
+```
+4152  206d0014    movea.l $14(a5), a0      ; the voice
+4156  22280008    move.l  $8(a0), d1       ; current play position
+415A  e140        asl.w   #$8, d0
+415C  48c0        ext.l   d0               ; argument * 256, signed
+415E  d280        add.l   d0, d1
+4160  6b0a        bmi.b   $416c            ; refuse to go before the start
+4162  b2a8001c    cmp.l   $1c(a0), d1      ; or past the end
+4166  6404        bcc.b   $416c
+4168  21410008    move.l  d1, $8(a0)
+```
+
+So it moves the voice's play position by `argument × 256`, forwards or backwards, and does nothing
+at all if the result would leave the sample.
+
+**Not implemented.** `0x8(a0)` is the mixer's own position, and whether its unit is a byte offset
+or a fixed-point fraction depends on the inner loops, which are unread. A factor of 65536 either
+way is the difference between a useful nudge and nonsense, so the command waits rather than being
+guessed at — despite 4653 uses in the corpus.
 
 ## The mixer selector
 

@@ -234,7 +234,7 @@ them and MUST NOT rely on them being present.
 | tick | `0x0C` | Absent from `Player_8`. Dead in every player that has it. |
 | tick | `0x10` | `Player_midi` only. Dead in `Player_std` and `Player_mix`. |
 | tick | `0x21`, `0x22` | `Player_mix` only: pitch slide by a fraction of the current value, up and down ([RE log 12](../re/12-player-mix.md)). |
-| tick | `0x20` | `Player_mix` only. |
+| tick | `0x20` | `Player_mix` only: moves the play position by `argument × 256`, doing nothing if that would leave the sample ([RE log 12](../re/12-player-mix.md)). |
 
 7.2. **`0x0C`, set volume**, is described here for reference and is not normative because
 `Player_8` diverges. In the other three players: an argument with bit 7 set is masked to `0x7F` and

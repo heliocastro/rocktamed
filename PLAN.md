@@ -176,8 +176,42 @@ It is split three ways, and the split is load-bearing:
   - [x] diff all of it against `Player_8`, `Player_mix` and `Player_midi`
   - [x] write the normative replay command specification
   - [x] read the synthetic instrument interpreter
-  - [ ] specify note-on and the note-to-pitch mapping
-  - [ ] diff the handlers against the other three players
-- [ ] Phase 3 — replay core
-- [ ] Phase 4 — audio output
+  - [x] recover the period tables
+  - [ ] read `Player_mix`'s inner mixing loop — the one Phase 2 target never started
+  - [ ] read `Player_midi`'s message construction
+- [ ] Phase 3 — replay core (playing; unverified against the original)
+- [ ] Phase 4 — audio output (`cpal` wired in behind the `audio` feature)
 - [ ] Phase 5 — editor UI
+
+## Where to pick up
+
+Ranked by what each would settle, most valuable first.
+
+1. **`Player_mix`'s inner mixing loops**, Phase 2's third target. The selector is read
+   ([12](docs/src/re/12-player-mix.md)) but the loops behind the 70-entry table are not, and they
+   hold the gain law, the interpolation, the clipping, the echo — and the unit of the play
+   position, without which command `0x20` cannot be implemented.
+2. **The `a6` base conflict** ([13](docs/src/re/13-track-table.md)): the period tables put `a6` at
+   hunk 1 plus `0x9A`, the track pointer table wants `0xBA`. Settling it needs whatever fills the
+   first eight track entries, which is in the packed executable.
+3. **The finetune index** into the sixteen period tables
+   ([11](docs/src/re/11-period-tables.md)), which is the same question as the `a6` conflict above:
+   negative finetune indexes below the array, and shifting `a6` to fix that breaks the tables.
+   718 uses of `0x15` in the corpus, so it is no longer free to ignore.
+4. **Verification against the original under emulation.** Still the honest gap: 22 modules render
+   and sound plausible, and not one has been compared against what OctaMED itself produces.
+
+## Test material
+
+Modules live in `tracks/`, which is **excluded locally** through `.git/info/exclude` and must never
+be committed — they are copyrighted music, kept only to test against. 679 of them: `MMD3` ×674,
+`MMD1` ×4, `MMD2` ×1, with 10441 8-bit, 1628 16-bit, 94 synthetic or hybrid and 3 multi-octave
+instruments between them.
+
+```
+cargo run --release -q --example survey -- tracks
+```
+
+The survey parses and renders the lot in process and reports parse failures, modules that render
+silence, and a census of every command real music uses. Every correction since it arrived was
+found by running it.
