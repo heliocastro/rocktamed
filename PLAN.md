@@ -191,13 +191,11 @@ Ranked by what each would settle, most valuable first.
    ([12](docs/src/re/12-player-mix.md)) but the loops behind the 70-entry table are not, and they
    hold the gain law, the interpolation, the clipping, the echo — and the unit of the play
    position, without which command `0x20` cannot be implemented.
-2. **The `a6` base conflict** ([13](docs/src/re/13-track-table.md)): the period tables put `a6` at
-   hunk 1 plus `0x9A`, the track pointer table wants `0xBA`. Settling it needs whatever fills the
-   first eight track entries, which is in the packed executable.
-3. **The finetune index** into the sixteen period tables
-   ([11](docs/src/re/11-period-tables.md)), which is the same question as the `a6` conflict above:
-   negative finetune indexes below the array, and shifting `a6` to fix that breaks the tables.
-   718 uses of `0x15` in the corpus, so it is no longer free to ignore.
+2. **The 16-byte track stubs** at hunk 1 `0x0350`–`0x0710`
+   ([13](docs/src/re/13-track-table.md)): sixty of them, one per silent track, and which four
+   fields of a channel a silent track still needs is not established.
+3. **Hybrid instruments** — `type == -2`, fourteen in the corpus. They share the synthetic
+   instrument's code path; whatever distinguishes their sampled attack is unread.
 4. **Verification against the original under emulation.** Still the honest gap: 22 modules render
    and sound plausible, and not one has been compared against what OctaMED itself produces.
 

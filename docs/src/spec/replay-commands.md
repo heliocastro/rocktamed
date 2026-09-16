@@ -86,7 +86,8 @@ commands and are specified in §5.7.
 
 4.3. **`0x15` — set finetune.** If `argument <= 0x07` or `argument >= 0xF8`, the channel's finetune
 MUST be set to the argument interpreted as a signed value in `−8…+7`. Any other argument MUST be
-ignored and MUST leave the existing finetune unchanged.
+ignored and MUST leave the existing finetune unchanged. Finetune selects a whole pitch table rather
+than adjusting a pitch arithmetically (§8.1).
 
 4.4. **`0x16` — block loop.** An argument of 0 MUST record the current line as the loop start. A
 non-zero argument MUST, if a loop counter is already running, decrement it and end the loop when it
@@ -244,10 +245,9 @@ leaving the volume unchanged, rather than being clamped.
 
 ## 8. Unspecified
 
-8.1. Note-on: instrument selection, sample pointers and loop setup. The note-to-pitch mapping is a
-table of Amiga periods indexed directly by note number, recovered in
-[RE log 11](../re/11-period-tables.md); **which** of the sixteen tables a given finetune selects is
-not established, so finetune remains unspecified.
+8.1. Note-on: instrument selection, sample pointers and loop setup. The note-to-pitch mapping is
+sixteen tables of Amiga periods, one per finetune value, indexed by note number less one and
+selected by a finetune of −8…+7 ([RE log 11](../re/11-period-tables.md)).
 
 8.2. The per-line `0x03` — how the portamento target and rate are derived.
 

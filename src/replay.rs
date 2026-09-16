@@ -158,28 +158,166 @@ fn octave_slice(note: u8, kind: u8, total_len: usize) -> (usize, usize, u8) {
     (start, len, semitone + OCTAVE_NOTE_ADD[index])
 }
 
-/// Amiga periods by note number, lifted out of `Player_std`'s data hunk.
+/// Amiga periods, lifted out of `Player_std`'s data hunk: sixteen tables, one per finetune.
 ///
-/// The player keeps sixteen of these, one per finetune value, and selects between them with a
-/// pointer array; this is the one at finetune 0. Its top three octaves repeat, which is the
-/// original's own way of clamping notes above its range, and is reproduced rather than corrected.
+/// The player reaches them through a pointer array **centred** on finetune 0, indexed −8…+7 —
+/// which is why the table it uses for finetune 0 sits in the middle of the array rather than at
+/// its start. Index 0 of a table is C-1, because the note is decremented before the lookup.
+/// The top octave repeats, which is the original's own clamping for notes above its range.
 /// See `docs/src/re/11-period-tables.md`.
-// ponytail: finetune 0 only. The other fifteen tables are in the same file and can be added when
-// something needs them -- no module to hand uses command 0x15.
 #[rustfmt::skip]
-const PERIODS: [u16; 64] = [
-    907, 856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480,
-    453, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240,
-    226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120,
-    226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120,
-    226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120,
-    226, 214, 202, 190,
+const PERIODS: [[u16; 64]; 16] = [
+    // finetune -8
+    [
+        907, 856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480,
+        453, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240,
+        226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120,
+        226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120,
+        226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120,
+        226, 214, 202, 190,
+    ],
+    // finetune -7
+    [
+        900, 850, 802, 757, 715, 675, 636, 601, 567, 535, 505, 477,
+        450, 425, 401, 379, 357, 337, 318, 300, 284, 268, 253, 238,
+        225, 212, 200, 189, 179, 169, 159, 150, 142, 134, 126, 119,
+        225, 212, 200, 189, 179, 169, 159, 150, 142, 134, 126, 119,
+        225, 212, 200, 189, 179, 169, 159, 150, 142, 134, 126, 119,
+        225, 212, 200, 189,
+    ],
+    // finetune -6
+    [
+        894, 844, 796, 752, 709, 670, 632, 597, 563, 532, 502, 474,
+        447, 422, 398, 376, 355, 335, 316, 298, 282, 266, 251, 237,
+        223, 211, 199, 188, 177, 167, 158, 149, 141, 133, 125, 118,
+        223, 211, 199, 188, 177, 167, 158, 149, 141, 133, 125, 118,
+        223, 211, 199, 188, 177, 167, 158, 149, 141, 133, 125, 118,
+        223, 211, 199, 188,
+    ],
+    // finetune -5
+    [
+        887, 838, 791, 746, 704, 665, 628, 592, 559, 528, 498, 470,
+        444, 419, 395, 373, 352, 332, 314, 296, 280, 264, 249, 235,
+        222, 209, 198, 187, 176, 166, 157, 148, 140, 132, 125, 118,
+        222, 209, 198, 187, 176, 166, 157, 148, 140, 132, 125, 118,
+        222, 209, 198, 187, 176, 166, 157, 148, 140, 132, 125, 118,
+        222, 209, 198, 187,
+    ],
+    // finetune -4
+    [
+        881, 832, 785, 741, 699, 660, 623, 588, 555, 524, 494, 467,
+        441, 416, 392, 370, 350, 330, 312, 294, 278, 262, 247, 233,
+        220, 208, 196, 185, 175, 165, 156, 147, 139, 131, 123, 117,
+        220, 208, 196, 185, 175, 165, 156, 147, 139, 131, 123, 117,
+        220, 208, 196, 185, 175, 165, 156, 147, 139, 131, 123, 117,
+        220, 208, 196, 185,
+    ],
+    // finetune -3
+    [
+        875, 826, 779, 736, 694, 655, 619, 584, 551, 520, 491, 463,
+        437, 413, 390, 368, 347, 328, 309, 292, 276, 260, 245, 232,
+        219, 206, 195, 184, 174, 164, 155, 146, 138, 130, 123, 116,
+        219, 206, 195, 184, 174, 164, 155, 146, 138, 130, 123, 116,
+        219, 206, 195, 184, 174, 164, 155, 146, 138, 130, 123, 116,
+        219, 206, 195, 184,
+    ],
+    // finetune -2
+    [
+        868, 820, 774, 730, 689, 651, 614, 580, 547, 516, 487, 460,
+        434, 410, 387, 365, 345, 325, 307, 290, 274, 258, 244, 230,
+        217, 205, 193, 183, 172, 163, 154, 145, 137, 129, 122, 115,
+        217, 205, 193, 183, 172, 163, 154, 145, 137, 129, 122, 115,
+        217, 205, 193, 183, 172, 163, 154, 145, 137, 129, 122, 115,
+        217, 205, 193, 183,
+    ],
+    // finetune -1
+    [
+        862, 814, 768, 725, 684, 646, 610, 575, 543, 513, 484, 457,
+        431, 407, 384, 363, 342, 323, 305, 288, 272, 256, 242, 228,
+        216, 203, 192, 181, 171, 161, 152, 144, 136, 128, 121, 114,
+        216, 203, 192, 181, 171, 161, 152, 144, 136, 128, 121, 114,
+        216, 203, 192, 181, 171, 161, 152, 144, 136, 128, 121, 114,
+        216, 203, 192, 181,
+    ],
+    // finetune +0
+    [
+        856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453,
+        428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226,
+        214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120, 113,
+        214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120, 113,
+        214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120, 113,
+        214, 202, 190, 180,
+    ],
+    // finetune +1
+    [
+        850, 802, 757, 715, 674, 637, 601, 567, 535, 505, 477, 450,
+        425, 401, 379, 357, 337, 318, 300, 284, 268, 253, 239, 225,
+        213, 201, 189, 179, 169, 159, 150, 142, 134, 126, 119, 113,
+        213, 201, 189, 179, 169, 159, 150, 142, 134, 126, 119, 113,
+        213, 201, 189, 179, 169, 159, 150, 142, 134, 126, 119, 113,
+        213, 201, 189, 179,
+    ],
+    // finetune +2
+    [
+        844, 796, 752, 709, 670, 632, 597, 563, 532, 502, 474, 447,
+        422, 398, 376, 355, 335, 316, 298, 282, 266, 251, 237, 224,
+        211, 199, 188, 177, 167, 158, 149, 141, 133, 125, 118, 112,
+        211, 199, 188, 177, 167, 158, 149, 141, 133, 125, 118, 112,
+        211, 199, 188, 177, 167, 158, 149, 141, 133, 125, 118, 112,
+        211, 199, 188, 177,
+    ],
+    // finetune +3
+    [
+        838, 791, 746, 704, 665, 628, 592, 559, 528, 498, 470, 444,
+        419, 395, 373, 352, 332, 314, 296, 280, 264, 249, 235, 222,
+        209, 198, 187, 176, 166, 157, 148, 140, 132, 125, 118, 111,
+        209, 198, 187, 176, 166, 157, 148, 140, 132, 125, 118, 111,
+        209, 198, 187, 176, 166, 157, 148, 140, 132, 125, 118, 111,
+        209, 198, 187, 176,
+    ],
+    // finetune +4
+    [
+        832, 785, 741, 699, 660, 623, 588, 555, 524, 495, 467, 441,
+        416, 392, 370, 350, 330, 312, 294, 278, 262, 247, 233, 220,
+        208, 196, 185, 175, 165, 156, 147, 139, 131, 124, 117, 110,
+        208, 196, 185, 175, 165, 156, 147, 139, 131, 124, 117, 110,
+        208, 196, 185, 175, 165, 156, 147, 139, 131, 124, 117, 110,
+        208, 196, 185, 175,
+    ],
+    // finetune +5
+    [
+        826, 779, 736, 694, 655, 619, 584, 551, 520, 491, 463, 437,
+        413, 390, 368, 347, 328, 309, 292, 276, 260, 245, 232, 219,
+        206, 195, 184, 174, 164, 155, 146, 138, 130, 123, 116, 109,
+        206, 195, 184, 174, 164, 155, 146, 138, 130, 123, 116, 109,
+        206, 195, 184, 174, 164, 155, 146, 138, 130, 123, 116, 109,
+        206, 195, 184, 174,
+    ],
+    // finetune +6
+    [
+        820, 774, 730, 689, 651, 614, 580, 547, 516, 487, 460, 434,
+        410, 387, 365, 345, 325, 307, 290, 274, 258, 244, 230, 217,
+        205, 193, 183, 172, 163, 154, 145, 137, 129, 122, 115, 109,
+        205, 193, 183, 172, 163, 154, 145, 137, 129, 122, 115, 109,
+        205, 193, 183, 172, 163, 154, 145, 137, 129, 122, 115, 109,
+        205, 193, 183, 172,
+    ],
+    // finetune +7
+    [
+        814, 768, 725, 684, 646, 610, 575, 543, 513, 484, 457, 431,
+        407, 384, 363, 342, 323, 305, 288, 272, 256, 242, 228, 216,
+        204, 192, 181, 171, 161, 152, 144, 136, 128, 121, 114, 108,
+        204, 192, 181, 171, 161, 152, 144, 136, 128, 121, 114, 108,
+        204, 192, 181, 171, 161, 152, 144, 136, 128, 121, 114, 108,
+        204, 192, 181, 171,
+    ],
 ];
 
-/// The period at a note-table index. Index 0 is the entry the pointer lands on, so a note number
-/// indexes it directly.
-fn period_for(note: u8) -> u16 {
-    PERIODS.get(note as usize).copied().unwrap_or(0)
+/// The period for a note, at a finetune. `index` is zero-based: the caller has already taken one
+/// off a note number, exactly as the original does before its own lookup.
+fn period_for(index: u8, finetune: i8) -> u16 {
+    let table = &PERIODS[(finetune.clamp(-8, 7) + 8) as usize];
+    table.get(index as usize).copied().unwrap_or(0)
 }
 
 /// One track's playing state.
@@ -556,8 +694,9 @@ impl Player {
                     1 => low,
                     _ => 0,
                 };
-                let base = period_for(self.channels[track].note);
-                let up = period_for(self.channels[track].note + semitones);
+                let (note, finetune) = (self.channels[track].note, self.channels[track].finetune);
+                let base = period_for(note.saturating_sub(1), finetune);
+                let up = period_for(note.saturating_sub(1) + semitones, finetune);
                 self.channels[track].pitch_offset = base as i16 - up as i16;
             }
             0x01 if sliding => self.channels[track].slide_period(-(arg as i16), true),
@@ -596,7 +735,7 @@ impl Player {
             // step. It works on a frequency there and on a period here, so the sign is flipped to
             // keep the direction -- see docs/src/re/12-player-mix.md.
             0x21 | 0x22 => {
-                let step = (self.channels[track].period as u32 * arg as u32 * 32 >> 16) as i16;
+                let step = ((self.channels[track].period as u32 * arg as u32 * 32) >> 16) as i16;
                 let step = if note.command == 0x21 { -step } else { step };
                 self.channels[track].slide_period(step, true);
             }
@@ -696,7 +835,8 @@ impl Player {
         let instrument = self.instrument(slot).unwrap_or_default();
         let transposed =
             note.note as i16 + instrument.transpose as i16 + self.module.song.play_transpose as i16;
-        let period = period_for(transposed.clamp(1, 63) as u8);
+        let finetune = self.channels[track].finetune;
+        let period = period_for(transposed.clamp(1, 63) as u8 - 1, finetune);
 
         // The per-line 0x03 sets a portamento target instead of retriggering. Its handler is not
         // portable (spec §7.1) and its rate is unspecified (§8.2).
@@ -718,7 +858,7 @@ impl Player {
         let (start, len, period) = match self.sample(slot).map(|s| (&s.data, s.raw_type)) {
             Some((SampleData::MultiOctave { .. }, kind)) => {
                 let (start, len, index) = octave_slice(note, (kind & 0x0F) as u8, total);
-                (start, len, period_for(index))
+                (start, len, period_for(index, finetune))
             }
             _ => (0, total, period),
         };
@@ -1254,18 +1394,31 @@ mod tests {
         assert_eq!(synth.waveform(1), None, "there is only one waveform");
     }
 
-    /// The table is the classic Amiga one -- index 1 is C-1 at period 856 -- and its top octave
-    /// repeats instead of continuing, which is how the original clamps notes above its range.
+    /// The tables are the classic Amiga ones, and the pointer array is centred on finetune 0.
     #[test]
     fn period_table_matches_the_original() {
-        assert_eq!(period_for(1), 856);
-        assert_eq!(period_for(13), 428, "an octave up halves the period");
-        assert_eq!(PERIODS[24..36], PERIODS[36..48], "the top octave repeats");
+        // Index 0 is C-1, and the finetunes are ProTracker's to the number.
+        assert_eq!(period_for(0, 0), 856);
+        assert_eq!(period_for(0, 1), 850);
+        assert_eq!(period_for(0, 7), 814);
+        assert_eq!(period_for(0, -1), 862);
+        assert_eq!(period_for(0, -8), 907);
+        assert_eq!(period_for(12, 0), 428, "an octave up halves the period");
         assert_eq!(
-            period_for(64),
+            period_for(64, 0),
             0,
             "out of range is silence, not a wrapped index"
         );
+
+        let centre = &PERIODS[8];
+        assert_eq!(centre[24..36], centre[36..48], "the top octave repeats");
+        // Finetune detunes monotonically across the whole range.
+        for ft in -8..7i8 {
+            assert!(
+                period_for(0, ft) > period_for(0, ft + 1),
+                "finetune {ft} is not monotonic"
+            );
+        }
     }
 
     /// Panning runs -16 to +16 and is centred when a module carries none.

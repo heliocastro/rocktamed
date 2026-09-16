@@ -50,33 +50,42 @@ Three things fall out of the layout:
 ## What this replaces
 
 The replay core had a geometric table anchored at a guessed period, marked `ponytail:` since the
-day it was written. It now carries the real one. Every note in every render was slightly wrong
-before this.
+day it was written. It now carries all sixteen real ones, selected by finetune.
 
-## The finetune index is not resolved
+## The finetune index, and the correct `a6`
 
-The sixteen blocks are selected by `0x09(a5)`, which command `0x15` sets, and `0x15` accepts
-`0x00`–`0x07` and `0xF8`–`0xFF` — a signed −8…+7 ([05](05-row-commands.md)).
+The sixteen blocks are selected by `0x09(a5)`, which command `0x15` sets to a signed −8…+7
+([05](05-row-commands.md)). The index arithmetic at `0x02EC` is `move.b $9(a5), d2`, two
+byte-width `add.b`s, then `ext.w` — which for a finetune of `0xF8` produces −32, four bytes times
+−8. **The array is therefore centred, not based at zero**, and the pointer it is reached through,
+`0x17BA(a6)`, is entry 0 rather than entry −8.
 
-Blocks 0 to 7 are exactly ProTracker's finetunes 0 to +7 at C-1: `856, 850, 844, 838, 832, 826,
-820, 814`. Blocks 8 to 15 continue *downwards* — `808, 802, 796, 791, 785, 779, 774, 768` — where
-ProTracker's negative finetunes would go *up*, to `907, 900, …`. Block 8 is block 0 transposed a
-semitone, not block 0 detuned flat.
+That fixes `a6` at hunk 1 plus **`0xBA`**, and this entry first said `0x9A`. Reading the array
+centred on hunk 1 `0x1874` gives, at index 0 of each table:
 
-And the index arithmetic does not obviously reach them. `0x02EC` does `move.b $9(a5), d2`, two
-byte-width `add.b`s, then `ext.w`: for a finetune of `0xFF` that yields −4, indexing *below* the
-array, where hunk 1 has no relocation at all.
+| Finetune | −8 | −1 | 0 | +1 | +7 |
+|---|---|---|---|---|---|
+| Period at C-1 | 907 | 862 | **856** | 850 | 814 |
 
-So either negative finetune reads unrelocated data in the shipped player, or `0x09(a5)` holds
-something other than the raw command argument by the time the note-on runs. **Not resolved**, and
-the replay core therefore uses block 0 only — which costs nothing today, since none of the 22 test
-modules uses command `0x15`.
+Those are ProTracker's finetune values exactly. The array occupies `0x1854`–`0x1894`, which is the
+final 64 bytes of hunk 1, so index −8 begins it and index +7 ends it with nothing spare.
+
+**Index 0 of a table is C-1, not note 1.** The note is decremented at `0x02A0` before the lookup,
+and every path that reaches the lookup passes through it — the one branch that skips the decrement,
+taken when `0x0E(a5)` is non-zero, is diverted away at `0x02A6` before reaching it.
+
+Two mistakes that cancelled: reading the array from its start made finetune 0 select the −8 table,
+and indexing it with a 1-based note number then shifted the result back by one semitone. For
+finetune 0 the two errors produced exactly the right periods, which is why nothing sounded wrong.
+They did **not** cancel on the multi-octave path, which indexes with an already zero-based value
+and was a semitone sharp throughout.
+
+It also dissolves the conflict recorded in [13](13-track-table.md): with `a6` at `0xBA`,
+`0x656(a6)` is hunk 1 `0x0710`, which is the track pointer table itself, with no unexplained zero
+entries in front of it.
 
 ## Not yet done
 
-- The finetune index, above.
 - The two tempo constants at `0x04(a6)` and `0x768(a6)` are at hunk 1 `0x9E` and `0x802`, and hold
   `0` and an implausible value in the file — they are written at run time by the editor, so those
   really are unrecoverable, unlike the tables.
-- The 64-entry pointer run at hunk 1 `0x0710`, also from [03](03-hunk-layout.md), is still
-  unidentified. In `a6` terms it is `0x676`.

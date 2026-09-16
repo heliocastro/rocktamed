@@ -45,30 +45,21 @@ The two agree exactly, which means the channel map in [06](06-tick-commands.md) 
 partial but *complete to the end of the block* — there is no room after `0x70` for a field nothing
 has touched.
 
-## Where `a6` points, revisited — and an unresolved conflict
+## Where `a6` points, revisited — and resolved
 
-[11](11-period-tables.md) fixed `a6` at hunk 1 plus `0x9A`, from the period-table pointer array
-landing exactly on `0x17BA(a6)`. That reading is well anchored: entry 0 of that array is the
-ProTracker finetune-0 table, C-1 at period 856, and entry 7 is finetune +7 at 814.
+This table does not fit `a6 = hunk 1 + 0x9A`, the value [11](11-period-tables.md) first gave: the
+code walks tracks with `lea $656(a6), a1` in nine separate places, and at `0x9A` that base is hunk
+1 `0x06F0`, where eight zero longwords sit in front of the pre-filled table.
 
-This table does not fit it. The code walks tracks with `lea $656(a6), a1` followed by
-`movea.l (a1)+, a5` in nine separate places, which makes `0x656(a6)` the base of a track pointer
-array — but with `a6 = hunk 1 + 0x9A` that is hunk 1 `0x06F0`, and `0x06F0`–`0x070C` hold **eight
-zero longwords with no relocations**. The pre-filled table starts eight entries later, at
-`0x676(a6)`.
+The period tables settled it in the other direction. Their pointer array is **centred** on finetune
+0 and indexed −8…+7, so `0x17BA(a6)` is its middle rather than its start, which puts `a6` at hunk 1
+plus **`0xBA`**. At that base `0x656(a6)` is hunk 1 `0x0710` — this table, exactly, with nothing
+unexplained in front of it.
 
-Shifting `a6` by `0x20` to make `0x656(a6)` land on this table would put `0x17BA(a6)` in the middle
-of the period-table array instead of at its start — and would make finetune 0 select the table
-whose C-1 is 808 rather than 856, which contradicts every published Amiga period table.
-
-Both cannot be right, and this entry does not resolve it. The likeliest reading is that the eight
-leading entries are filled in by the editor at load time and the sixty-four pre-filled ones are a
-default the editor may or may not use, but that is **inference, not evidence**: nothing in this
-overlay writes `0x656(a6)`.
+Both structures now agree on one base, and the eight zero longwords before the table are simply
+data belonging to something else.
 
 ## Not yet done
 
-- The conflict above. It would be settled by finding whatever writes the first eight entries, which
-  is in the packed main executable.
 - The 16-byte stub layout. Sixty of them exist; which four fields of a channel a silent track still
   needs is not established.
