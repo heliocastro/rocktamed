@@ -101,12 +101,13 @@ pointer straight to `AUDxLEN` and `AUDxLC`.
 | `0x4` | `0x0762` | Set `0x49(a5)`. |
 | `0x5` | `0x076C` | Set `0x3F(a5)` to the argument **plus one**. |
 | `0x7` | `0x071E` | Set `0x4A(a5)` to waveform *n*'s data pointer, without giving it to Paula. |
-| `0x8`, `0x9` | `0x07AE` | End. |
+| `0x8`, `0x9` | `0x07AE` | Stop for this tick, having advanced: the program resumes at the next instruction. |
 | `0xC` | `0x073A` | Record the counter in `0x32(a5)` and `0x34(a5)`, then scan forward to the next non-negative byte. A loop marker. |
 | `0xD` | `0x06C6` | Falls straight into the fetch: a no-op that does not advance. |
 | `0xE` | `0x0734` | Jump: the argument becomes the program counter. |
-| `0x6`, `0xA` | `0x0792`, `0x079E` | **Not read.** |
-| `0xB`, `0xF` | `0x07AC` | Default; no-op. |
+| `0x6` | `0x0792` | Clear the modulation accumulator `0x42(a5)` and reload `d5` from the pitch. Advances one. |
+| `0xA` | `0x079E` | Set `0x39(a5)` and clear `0x3C(a5)` — the **volume** program's counters. The mirror of the volume program's `0xA`. |
+| `0xB`, `0xF` | `0x07AC` | **End**: `subq.b #$1, d0` steps the counter back onto this instruction before storing it, so the program holds here for ever. |
 
 `0x40(a5)` is accumulated into `0x42(a5)` every tick before the program runs, which is the shape of
 a pitch modulation, and commands `0x2` and `0x3` set it to opposite signs. Where `0x42(a5)` is
@@ -114,8 +115,8 @@ consumed has not been traced.
 
 ## Not yet done
 
-- **Two waveform commands, `0x6` and `0xA`, are unread**, and `0x42(a5)`, `0x49(a5)`, `0x4A(a5)`
-  and `0x3F(a5)` are written here and consumed somewhere not yet found.
+- `0x42(a5)`, `0x49(a5)`, `0x4A(a5)` and `0x3F(a5)` are written here and consumed somewhere not
+  yet found.
 - ~~The waveform pointer array's base is not established.~~ **Settled by a real module.** See the
   addendum below.
 - Hybrid instruments — `type == -2` — are a sampled attack followed by a synthetic body. Nothing
@@ -151,3 +152,30 @@ evidence that the reading above is right — and `synth_volume_program_decays` i
 pins that exact byte string to the volume series 64, 64, 62, 60, 58, 56.
 
 The song plays instrument 49 — slot 48 — six times, so the path is exercised by rendering it.
+
+## Addendum: 94 instruments, and the bug they found
+
+The corpus carries **94** synthetic and hybrid instruments. Every one of them resolves under the
+extent rule and the structure-relative pointer convention established above — 94 for 94, no bad
+pointers, none without waveforms. That is the pointer question closed properly rather than on a
+sample of one.
+
+Counting which opcodes real instruments actually use:
+
+| Program | Opcodes used |
+|---|---|
+| volume | `0x1` ×4, `0x2` ×32, `0x3` ×3, `0xE` ×1, `0xF` ×95 |
+| waveform | `0x1` ×5, `0x2` ×12, `0x3` ×2, `0x4` ×14, `0x5` ×14, `0xC` ×3, `0xD` ×3, `0xE` ×9, `0xF` ×94 |
+
+Which exposed a real bug in the replay core. It treated every opcode it did not implement as a
+reason to **stop the program**, and `0xF` — the terminator, present in essentially every
+instrument — was one of them. Three distinct behaviours had been collapsed into one:
+
+- **advance past the argument and keep running** — what `0x2`–`0x5`, `0x7` and `0xA` do,
+- **stop, but resume at the next instruction** — `0x8` and `0x9`,
+- **end**, which steps the counter *back* onto itself so the program holds for ever — `0xB`, `0xF`
+  and the default arm.
+
+Getting the third wrong meant a waveform program ran off the end of its 128-byte table into the
+zeros beyond, and zero reads as "select waveform 0". Every synthetic instrument in the corpus was
+re-triggering its first waveform for ever instead of holding.

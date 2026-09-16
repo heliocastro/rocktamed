@@ -815,8 +815,12 @@ impl Player {
     }
 
     /// The volume program. Returns when it waits, ends, or sets a volume.
+    ///
+    /// An instruction either advances past its argument and keeps running, or stops for this tick.
+    /// The two ways of stopping differ: the "end" instructions step the counter *back* onto
+    /// themselves and hold for ever, while the others stop having advanced, and resume next tick.
     fn step_volume(channel: &mut Channel, synth: &Synth) {
-        for _ in 0..64 {
+        for _ in 0..128 {
             if channel.volume_wait > 0 {
                 channel.volume_wait -= 1;
                 return;
@@ -838,18 +842,20 @@ impl Player {
                 }
                 0x2 => channel.volume_slide = -(arg as i8),
                 0x3 => channel.volume_slide = arg as i8,
+                // ponytail: 0x4 and 0x5 play a waveform as a volume envelope and 0x6 stops it;
+                // 0xA sets the waveform program's wait. Consumed so the program keeps running --
+                // none of the 94 synthetic instruments to hand uses them.
+                0x4 | 0x5 | 0xA => {}
+                0x6 => continue,
                 0xE => {
                     channel.volume_pc = arg;
                     continue;
                 }
-                0xB | 0xF => {
-                    // End: the original steps back onto itself and holds for ever.
+                // End: step back onto this instruction and hold.
+                _ => {
                     channel.volume_pc = channel.volume_pc.wrapping_sub(1);
                     return;
                 }
-                // ponytail: 0x4/0x5 use a waveform as a volume envelope and 0x6 stops it; 0xA sets
-                // the waveform program's wait. Not implemented -- see docs/src/re/10-synth.md.
-                _ => return,
             }
             channel.volume_pc = channel.volume_pc.wrapping_add(1); // skip the argument
         }
@@ -857,7 +863,7 @@ impl Player {
 
     /// The waveform program. Returns the frame range of a waveform when it selects one.
     fn step_wave(channel: &mut Channel, synth: &Synth) -> Option<(usize, usize)> {
-        for _ in 0..64 {
+        for _ in 0..128 {
             if channel.wave_wait > 0 {
                 channel.wave_wait -= 1;
                 return None;
@@ -876,18 +882,31 @@ impl Player {
                     channel.wave_pc = channel.wave_pc.wrapping_add(1);
                     return None;
                 }
+                // ponytail: 0x2-0x5 and 0x7 drive a pitch modulation and a spare waveform pointer
+                // whose consumers are not traced. Consumed so the program keeps running.
+                0x2 | 0x3 | 0x4 | 0x5 | 0x7 | 0xA => {}
+                0x6 => continue,
+                // Stop for this tick, but resume at the next instruction rather than holding.
+                0x8 | 0x9 => return None,
+                // A loop marker: record the position, then run on to the next waveform.
+                0xC => {
+                    while synth.wave_op(channel.wave_pc) >= 0x80 {
+                        channel.wave_pc = channel.wave_pc.wrapping_add(1);
+                    }
+                    continue;
+                }
+                0xD => continue,
                 0xE => {
                     channel.wave_pc = arg;
                     continue;
                 }
-                0x8 | 0x9 => {
+                // End: step back onto this instruction and hold.
+                _ => {
                     channel.wave_pc = channel.wave_pc.wrapping_sub(1);
                     return None;
                 }
-                // ponytail: 0x2-0x7 and 0xA drive a pitch modulation whose consumer is not traced.
-                _ => return None,
             }
-            channel.wave_pc = channel.wave_pc.wrapping_add(1);
+            channel.wave_pc = channel.wave_pc.wrapping_add(1); // skip the argument
         }
         None
     }
@@ -1277,6 +1296,37 @@ mod tests {
             p.channels[0].pan, 16,
             "out of range is ignored, not clamped"
         );
+    }
+
+    /// The waveform program of the real instrument is `00 F2 7F FF`: select waveform 0, then an
+    /// instruction with an argument, then end. The argument must be stepped over rather than
+    /// read as a second waveform number, and the end must hold instead of running on into the
+    /// zeros that follow.
+    #[test]
+    fn synth_waveform_program_selects_once_then_holds() {
+        let mut body = vec![0u8; 0x200];
+        body[Synth::WAVE_COUNT - 6..][..2].copy_from_slice(&1u16.to_be_bytes());
+        body[Synth::WAVE_POINTERS - 6..][..4].copy_from_slice(&0x11Au32.to_be_bytes());
+        body[0x11A - 6..][..2].copy_from_slice(&4u16.to_be_bytes());
+        body[Synth::WAVE_TABLE - 6..][..4].copy_from_slice(&[0x00, 0xF2, 0x7F, 0xFF]);
+        let synth = Synth(&body);
+
+        let mut channel = Channel {
+            wave_speed: 1,
+            wave_count: 1,
+            ..Channel::default()
+        };
+        assert_eq!(
+            Player::step_wave(&mut channel, &synth),
+            Some((0x11A - 6 + 2, 8))
+        );
+        for tick in 0..8 {
+            assert_eq!(
+                Player::step_wave(&mut channel, &synth),
+                None,
+                "tick {tick} reselected"
+            );
+        }
     }
 
     #[test]
