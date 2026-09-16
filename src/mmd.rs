@@ -278,6 +278,8 @@ impl Sample {
             let words = c.u16(W, at + offset)? as usize;
             end = end.max(start + 2 + words * 2);
         }
+        // A slot that points into sample data reads as a synthetic instrument with nonsense
+        // sizes; the bounds check below is what rejects it.
         Ok(c.bytes(W, at + 6, end.max(length))?.to_vec())
     }
 
@@ -503,13 +505,17 @@ impl Module {
         Ok(block)
     }
 
+    /// Instrument slots are bounds-checked individually: a slot whose header or body does not fit
+    /// inside the file becomes absent, exactly as a null pointer does, rather than failing the
+    /// whole module. Real modules in the wild carry slots that point outside themselves, and a
+    /// reader that refuses the file over one bad slot cannot play the other sixty.
     fn parse_samples(c: &Cursor, table: Option<usize>, count: u8) -> Result<Vec<Option<Sample>>> {
         let Some(table) = table else {
             return Ok(Vec::new());
         };
         (0..count as usize)
             .map(|i| match c.ptr("sample pointer", table + i * 4)? {
-                Some(p) => Sample::parse(c, p).map(Some),
+                Some(p) => Ok(Sample::parse(c, p).ok()),
                 None => Ok(None),
             })
             .collect()
