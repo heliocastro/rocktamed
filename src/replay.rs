@@ -20,8 +20,19 @@ pub const PAL_CLOCK: f64 = 3_546_895.0;
 /// Tick rate used for tempos 1-10.
 const VBLANK_HZ: f64 = 50.0;
 
-/// Divisor of the BPM tick rate. See `set_tempo`.
-const BPM_DIVISOR: f64 = 10.0;
+/// PAL CIA timer clock. The players program a CIA timer latch and it counts at this rate.
+const CIA_HZ: f64 = 709_379.0;
+
+/// The two tempo divisors, read out of `Player_std`'s data hunk; the initialisation routine
+/// replaces both with slightly larger NTSC values when `ExecBase->VBlankFrequency` is not 50.
+/// See `docs/src/re/19-tempo-constants.md`.
+const CIA_TEMPO_DIVISOR: f64 = 470_000.0;
+const BPM_TEMPO_DIVISOR: f64 = 1_773_447.0;
+
+/// The BPM path's rate comes out a factor of four below `CIA_HZ / BPM_TEMPO_DIVISOR`, which is
+/// what makes the familiar `tempo * linesPerBeat / 10` come out right.
+// ponytail: the factor of four is measured against real modules, not derived -- see re/19.
+const BPM_CLOCK_DIVIDER: f64 = 4.0;
 
 /// Paula sums four channels; a module with more tracks would clip without headroom.
 const MIX_HEADROOM: f32 = 0.25;
@@ -548,10 +559,6 @@ impl Player {
 
     /// Spec §6: the mapping from tempo to real time is implementation-defined, and must be
     /// monotonic.
-    // ponytail: tempo <= 10 is treated as a ProTracker-style speed at the 50 Hz vblank rate, and
-    // anything above as ticks per second. The shipped players instead program a CIA timer from a
-    // ten-entry table whose clock constant at $4(a6) has not been read, so the low branch is
-    // unverified -- see docs/src/re/05-row-commands.md.
     fn set_tempo(&mut self, tempo: u16) {
         self.tempo = tempo;
         let flags2 = self.module.song.flags2;
@@ -561,14 +568,16 @@ impl Player {
             // byte here. A divisor of ten makes the rate come out at the beats-per-minute the
             // tempo claims; the constant itself lives outside these overlays and is unreadable.
             let lines_per_beat = ((flags2 & 0x1F) + 1) as f64;
-            tempo as f64 * lines_per_beat / BPM_DIVISOR
+            CIA_HZ / BPM_CLOCK_DIVIDER * tempo as f64 * lines_per_beat / BPM_TEMPO_DIVISOR
         } else if tempo == 0 {
             VBLANK_HZ
         } else if tempo <= 10 {
+            // A ProTracker speed: the tempo is the ticks a line lasts, at the vblank rate.
             self.ticks_per_line = tempo as u8;
             VBLANK_HZ
         } else {
-            tempo as f64
+            // latch = divisor / tempo, and the CIA counts the latch down at CIA_HZ.
+            CIA_HZ * tempo as f64 / CIA_TEMPO_DIVISOR
         };
         self.frames_per_tick = self.sample_rate / ticks_per_second.max(1.0);
     }
@@ -1226,6 +1235,12 @@ impl Player {
     /// Fill `out` with interleaved stereo frames. Allocates nothing and never blocks.
     pub fn render(&mut self, out: &mut [f32]) {
         out.fill(0.0);
+        // Once the song has stopped every later call is silence. Returning here rather than
+        // mixing whatever was still sounding is what keeps the output independent of how the
+        // caller chunks its buffers.
+        if self.stopped {
+            return;
+        }
         let mut frame = 0;
         let frames = out.len() / 2;
         while frame < frames {
@@ -1273,7 +1288,9 @@ impl Player {
 
             for pair in out.as_chunks_mut::<2>().0 {
                 if pos >= end as f64 {
-                    if loop_len == 0 {
+                    // A loop that starts at or past the end is no loop: a hybrid instrument's
+                    // slice can be shorter than the loop its instrument header declares.
+                    if loop_len == 0 || loop_start >= end {
                         playing = false;
                         break;
                     }
@@ -1845,6 +1862,28 @@ mod tests {
                 "command {command:#04x} changed the player state"
             );
         }
+    }
+
+    /// The two tempo scales come from divisors in the player's own data hunk, and the familiar
+    /// "tempo 33 is about 50 Hz" falls out of the first one.
+    #[test]
+    fn tempo_matches_the_original_divisors() {
+        let mut p = player(44_100);
+        p.set_tempo(33);
+        let rate = p.sample_rate / p.frames_per_tick;
+        assert!(
+            (rate - 49.8).abs() < 0.1,
+            "tempo 33 should be about 50 Hz, got {rate}"
+        );
+
+        // Doubling the tempo doubles the tick rate.
+        p.set_tempo(66);
+        assert!((p.sample_rate / p.frames_per_tick - 99.6).abs() < 0.2);
+
+        // A ProTracker speed instead sets the ticks a line lasts, at the vblank rate.
+        p.set_tempo(6);
+        assert_eq!(p.ticks_per_line, 6);
+        assert!((p.sample_rate / p.frames_per_tick - 50.0).abs() < 0.001);
     }
 
     #[test]

@@ -87,6 +87,6 @@ entries in front of it.
 
 ## Not yet done
 
-- The two tempo constants at `0x04(a6)` and `0x768(a6)` are at hunk 1 `0x9E` and `0x802`, and hold
-  `0` and an implausible value in the file — they are written at run time by the editor, so those
-  really are unrecoverable, unlike the tables.
+- ~~The two tempo constants are unrecoverable.~~ Wrong, and wrong for a small reason: they were
+  looked for at the `0x9A` base this entry later corrected to `0xBA`. Both are in the file. See
+  [19](19-tempo-constants.md).

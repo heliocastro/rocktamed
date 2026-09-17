@@ -59,7 +59,11 @@ The buffer is described by four longwords the mixer only ever reads:
 Those resolve into `Player_mix`'s hunk 1 at `0x2320`, `0x2324`, `0x2328` and `0x22CC`, and every
 one of them is **zero in the file**. The editor allocates the buffer and sets its length at run
 time, so the delay time is not recoverable from the overlay — the same situation as the two tempo
-constants ([11](11-period-tables.md)) and the volume tables ([14](14-mixing-loop.md)).
+constants and the volume tables ([14](14-mixing-loop.md)).
+
+The tempo constants were written off the same way and turned out to be a base-offset mistake
+([19](19-tempo-constants.md)). These four were re-checked at the corrected `a6` base and really
+are zero.
 
 The attenuation law is known exactly and the delay time not at all, and a delay effect is entirely
 delay time. So the replay core **decodes and exposes both `0x2F` settings and applies neither**,

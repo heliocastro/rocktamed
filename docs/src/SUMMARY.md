@@ -33,6 +33,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [16 — What the players do not do](re/16-write-only.md)
 - [17 — The MIDI command set](re/17-midi-commands.md)
 - [18 — The MIDI pass](re/18-midi-pass.md)
+- [19 — The tempo constants](re/19-tempo-constants.md)
 
 # Project
 

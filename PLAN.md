@@ -189,8 +189,9 @@ Ranked by what each would settle, most valuable first.
 
 1. **The mixer's gain law.** [14](docs/src/re/14-mixing-loop.md) reads the inner loop and
    [15](docs/src/re/15-echo.md) the echo, but the volume tables, the pan word and the echo buffer
-   length are all allocated by the editor, so three exact curves are outside the overlays. Getting
-   them means unpacking the main executable.
+   length are allocated by the editor, so three exact curves are outside the overlays. Re-checked
+   at the corrected `a6` base after [19](docs/src/re/19-tempo-constants.md) found the tempo
+   constants had only been looked for in the wrong place; these really are zero.
 2. **What the sixty 16-byte blocks are** ([13](docs/src/re/13-track-table.md)). They cannot be
    channel state for voiceless tracks: the per-tick pass writes `0x26(a5)` on every track with no
    guard at all, and the loop bound `0x758(a6)` is the block's own track count, up to 64, not a
