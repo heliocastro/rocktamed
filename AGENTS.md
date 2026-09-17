@@ -34,6 +34,7 @@ Rules any agent (or human) working in this repository must follow.
 | m68k disassembly | `capstone` (via `uv run`, pinned in the script's PEP 723 header) | BSD-3-Clause |
 | FLAC output (optional) | `flacenc` | Apache-2.0 |
 | Audio output (optional) | `cpal` | Apache-2.0 |
+| Editor UI (optional) | `eframe` / `egui` on `wgpu` | MIT/Apache-2.0 |
 | Documentation | `mdbook` | MPL-2.0 |
 | VCS | `git` | GPL-2.0 |
 
