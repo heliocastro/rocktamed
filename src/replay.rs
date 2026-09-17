@@ -490,6 +490,8 @@ pub struct Player {
     /// `0x2F` with an `0xEx` argument. Not applied: see `docs/src/re/15-echo.md`.
     echo_shift: Option<u8>,
     /// Stereo separation, −4…+4, set by command `0x2F` with a `0xDx` argument. Not applied.
+    /// The original stores it in the song header's `mix_stereosep`, and the echo depth beside it
+    /// in `mix_echodepth`, so a module can arrive with both already set.
     separation: i8,
     advance: Advance,
     line_delay: u8,
@@ -529,6 +531,8 @@ impl Player {
             tempo,
             frames_left: 0.0,
             frames_per_tick: 0.0,
+            // Both settings have a home in the MMD2/MMD3 song header, so a module can arrive
+            // with them set; command 0x2F writes the same storage.
             echo_shift: None,
             separation: 0,
             advance: Advance::Continue,
