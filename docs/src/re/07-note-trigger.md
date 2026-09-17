@@ -140,11 +140,9 @@ non-zero, reading a different mask from `0x10(a6)`. Not read.
 
 ## Not yet done
 
-- **`0x0244`, the note-on itself, is unread.** It is now the single biggest gap: instrument
-  selection, sample pointer, period table and loop setup all live behind it, and it is what fills
-  the remaining hole between `0x20` and `0x26` in the channel block.
-- The alternate DMA path at `0x12E0`, and the meaning of `0x770(a6)` that selects it.
-- `0x0554`, still unread, still called from the commit path.
-- Bits of `0x2FF(a4)` other than 0 and 5.
-- Whether the other three players share `0x11E2`'s contract; `Player_midi` in particular cannot be
-  writing `AUDxPER`.
+`0x0244` is read in [08](08-note-on.md), the alternate DMA path and `0x770(a6)` in
+[21](21-remaining-branches.md), `0x0554` in [10](10-synth.md), and the cross-player question in
+[09](09-player-diff.md). `0x2FF(a4)` has exactly three live bits — 0, 4 and 5 — and no others are
+tested anywhere in the overlay ([21](21-remaining-branches.md)).
+
+Nothing from this entry is still open.

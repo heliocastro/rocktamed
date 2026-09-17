@@ -184,9 +184,10 @@ Finally `0x26(a5)` receives the period, and a non-zero `0x55(a5)` diverts to `0x
 
 ## Not yet done
 
-- `0x0522`, reached when `0x55(a5)` is non-zero, and `0x04D6`, reached when `0x0E(a5)` is non-zero.
-  Both are branches out of the ordinary path and neither is read.
-- The instrument type word at `0x04` of the instrument data is decoded as a bitfield here (bit 5,
-  low nibble) but its full definition is unknown, and `0xFFFF` is clearly a special value.
-- `0x0554` remains unread; `0x2E(a5)` is now known to be cleared at note-on and nowhere else seen.
-- The alternate path at `0x0498`, taken when `0x770(a6)` is non-zero, writes `0xDFF09A` (`INTENA`).
+`0x0522` is the synthetic instrument's state reset ([10](10-synth.md)), `0x04D6` is a bare `rts`,
+`0x0554` is the synth interpreter, and the alternate path at `0x0498` is read in
+[21](21-remaining-branches.md). What remains:
+
+- The instrument type word at `0x04` is decoded here as a bitfield — bit 5, the low nibble — but
+  its full definition is unknown, and `0xFFFF` is clearly a special value.
+- What the five octave tables *mean*, as opposed to what they do.

@@ -127,14 +127,13 @@ them is not established.
 
 ## Not yet done
 
-- **No handler has been read.** This entry establishes *which* commands exist per player, not what
-  any of them does. That is the next step, and it is where the specification content comes from.
-- Which of switch A and switch B is per-row and which is per-tick is unproven.
-- `Player_midi`'s table at `0x1552` recovers 64 entries, but its top half (`0x31`–`0x3F`) is
-  non-default in a way the others are not; the bound rule may be over-reading past its real end.
-- The uncovered 5–10% of each code hunk has not been split into data versus unreached code.
-- ~~The 70-entry code-pointer table at `Player_mix` `0x37BE` ... its selector has not been found.~~
-  Found: it is the mixing-routine table, selected by stereo position at `0x3606`
-  ([12](12-player-mix.md)).
-- `Player_mix` has 8 undecodable addresses, `Player_std` and `Player_midi` 2 each. Not investigated;
-  they are most likely the middle of embedded data.
+Most of this entry's original list has since been closed: the pointer tables are identified in
+[11](11-period-tables.md), [12](12-player-mix.md) and [13](13-track-table.md), and the two
+16-entry switches turned out to be the synthetic instrument's own instruction sets
+([10](10-synth.md)). What remains:
+
+- `Player_midi`'s table at `0x1552` recovers 64 entries and the bound rule may be over-reading its
+  top; the entries that matter are read in [17](17-midi-commands.md) either way.
+- The undecodable addresses are all inside tables the log now names, so the 6.6% recursive descent
+  does not reach is data, not code
+  ([05](05-row-commands.md#the-0x19-contradiction-resolved--by-finding-an-error-in-this-document)).
