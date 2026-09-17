@@ -90,11 +90,37 @@ Three things worth having:
 - **The queue update runs with interrupts off**, by bumping `ExecBase->IDNestCnt` and clearing the
   master enable directly rather than calling `Disable()`.
 
+## What routes a channel to the MIDI pass
+
+`0x0FBE` runs once per track per tick, before either dispatch loop, and it is the only thing that
+writes the selector:
+
+```
+0FBE  4a2d0004    tst.b   $4(a5)
+0FC2  6600 0054   bne.w   $1018       ; a MIDI note is held -> MIDI
+0FC6  be7c0004    cmp.w   #$4, d7
+0FCA  6c00 004c   bge.w   $1018       ; or no Paula voice for this track -> MIDI
+0FCE  ...                             ; otherwise the Paula path
+1012  422d000f    clr.b   $f(a5)      ; ... which ends by clearing the selector
+1018  50ed000f    st.b    $f(a5)      ; the MIDI path sets it to 0xFF
+```
+
+So a channel takes the MIDI pass when **either** `0x04(a5)` is non-zero — the MIDI note it is
+currently holding — **or** the track index is 4 or above, where Paula has no voice to offer. The
+ordinary path clears the selector on its way out.
+
+That makes `0x0F(a5)` two things at once. The per-line pass ORs its handlers' return values into it
+([05](05-row-commands.md)) to defer a note, and this routine overwrites it each tick to choose a
+pass. A positive value can therefore only come from the per-line pass and `0xFF` only from here,
+which is why the three-way test works.
+
+It also settles the channel fields either side of it: `0x03(a5)` is the MIDI channel, written at
+`0x0556` as the instrument's channel number less one, and `0x04(a5)` is the MIDI note being held —
+which is why `0x0A`, Polyphonic Key Pressure, reads its note from there.
+
 ## Not yet done
 
 - The ring buffer's size and where it is allocated; `0x100(a6)` holds its descriptor.
 - The serial interrupt handler that drains it.
 - Kind 2's RPN sequence from [17](17-midi-commands.md).
-- What sets `0x0F(a5)` negative. Note-on is the obvious candidate — an instrument with a MIDI
-  channel ([the format specification](../spec/mmd-format.md) carries one per instrument) — but the
-  write has not been found.
+- The `0x0522`-equivalent branches out of `Player_midi`'s own note-on.
