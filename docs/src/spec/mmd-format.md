@@ -6,16 +6,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # MMD module format
 
-**Status:** provisional. Every offset in this document comes from published MED/OctaMED structure
-documentation, not from disassembly of the shipped replay code — except the song tail's
-`playtransp`, `flags`, `flags2` and `tempo2`, which the replay reads at song-structure offsets 766
-to 769 and which are therefore confirmed
-([RE log 05](../re/05-row-commands.md#the-song-tail-offsets-cross-checked)), and the synthetic
-instrument's three table offsets, confirmed in [RE log 10](../re/10-synth.md). It parses real modules, but it has
-not yet been checked against what the original binaries actually read. Fields the replay
-interprets — flags, tempo, effect commands — are marked *behavioural* and are specified in
-[the replay command set](replay-commands.md), not here. Provenance and open questions:
-[RE log 02](../re/02-mmd-format.md).
+**Status:** partly confirmed. The layout came from published MED/OctaMED structure documentation,
+and the fields the shipped replay code actually dereferences have since been checked against it —
+thirteen of the file header, twelve of the song structure, and the synthetic instrument's three
+table offsets. Those are listed in
+[RE log 20](../re/20-format-revalidation.md), which also corrects the file header's offsets 40–51:
+the documentation calls them editor state, and they are the player's live position registers.
+Everything the replay does not read remains documentation-derived, and says so below.
 
 **Reference implementation:** `src/mmd.rs`.
 
@@ -56,12 +53,12 @@ length. It MUST NOT assume that following a `ptr` moves forward.
 | 28 | `u32` | — | Reserved |
 | 32 | `ptr` | `expdata` | → [extension block](#7-extension-block) |
 | 36 | `u32` | — | Reserved |
-| 40 | `u16` | `pstate` | Editor state: player state |
-| 42 | `u16` | `pblock` | Editor state: current block |
-| 44 | `u16` | `pline` | Editor state: current line |
-| 46 | `u16` | `pseqnum` | Editor state: position in the sequence |
+| 40 | `u16` | `pstate` | **Live playback state.** Cleared by command `0x0F` argument `0xFE` |
+| 42 | `u16` | `pblock` | **Live playback state.** The block being played |
+| 44 | `u16` | `pline` | **Live playback state.** The line being played |
+| 46 | `u16` | `pseqnum` | **Live playback state.** Written by command `0x0B` |
 | 48 | `i16` | `actplayline` | Editor state: highlighted line |
-| 50 | `u8` | `counter` | Editor state |
+| 50 | `u8` | `counter` | **Live playback state.** The tick within the line |
 | 51 | `u8` | `extra_songs` | Number of additional songs chained via `expdata.nextmod` |
 
 A reader MUST reject a file whose `id` is not one of the four magics. A reader SHOULD NOT rely on
@@ -109,14 +106,14 @@ A reader MUST reject a file whose `id` is not one of the four magics. A reader S
 | 516 | `ptr` | `trackvols` | → `u8[numtracks]`, 0–64 |
 | 520 | `u16` | `numtracks` | |
 | 522 | `u16` | `numpseqs` | |
-| 524 | `ptr` | `trackpans` | → `i8[numtracks]`, negative is left |
+| 524 | `ptr` | `trackpans` | → `i8[numtracks]`, −16…+16, negative is left. Command `0x2E` writes into this array |
 | 528 | `i32` | `flags3` | *Behavioural* |
 | 532 | `u16` | `voladj` | *Behavioural.* Volume adjust, percent |
 | 534 | `u16` | `channels` | *Behavioural.* Mixing channels |
 | 536 | `u8` | `mix_echotype` | *Behavioural* |
-| 537 | `u8` | `mix_echodepth` | *Behavioural* |
+| 537 | `u8` | `mix_echodepth` | Echo attenuation as a right shift, 1–6; command `0x2F` `0xEx` writes it |
 | 538 | `u16` | `mix_echolen` | *Behavioural.* Milliseconds |
-| 540 | `i8` | `mix_stereosep` | *Behavioural* |
+| 540 | `i8` | `mix_stereosep` | Stereo separation, −4…+4; command `0x2F` `0xDx` writes it |
 | 541 | `u8[223]` | — | Padding |
 
 ### 3.3 Common tail
