@@ -30,6 +30,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [13 — The track pointer table](re/13-track-table.md)
 - [14 — Inside the mixing loop](re/14-mixing-loop.md)
 - [15 — Echo, and what 0x2F controls](re/15-echo.md)
+- [16 — What the players do not do](re/16-write-only.md)
 
 # Project
 

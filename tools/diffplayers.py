@@ -173,6 +173,20 @@ def selfcheck(distdir):
         )
     print("ok every handler reaching past a channel stub checks the track first")
 
+    # 0x3B(a5) and 0x39(a5) are reload values for the two synthetic-instrument wait counters, and
+    # no shipped player ever reads them back: they only ever appear as the destination of a move.
+    # See docs/src/re/16-write-only.md.
+    for name in PLAYERS:
+        _, _, (insns, _, _, _) = load(f"{distdir}/{name}.code", [])
+        reads = []
+        for insn in insns.values():
+            text = f"{insn.mnemonic} {insn.op_str}"
+            for field in ("$3b(a5)", "$39(a5)"):
+                if field in text and not text.endswith(field):
+                    reads.append(f"{insn.address:04X}: {text}")
+        assert not reads, f"{name} reads a wait reload: {reads}"
+    print("ok no player reads back either wait reload")
+
 
 if __name__ == "__main__":
     args = sys.argv[1:]

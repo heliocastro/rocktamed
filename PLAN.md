@@ -195,10 +195,13 @@ Ranked by what each would settle, most valuable first.
    channel state for voiceless tracks: the per-tick pass writes `0x26(a5)` on every track with no
    guard at all, and the loop bound `0x758(a6)` is the block's own track count, up to 64, not a
    voice count. Needs whatever fills the table, which is in the packed executable.
-3. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
+3. **`Player_midi`'s `0x30`–`0x3F` command set** ([16](docs/src/re/16-write-only.md) places it
+   there): only one arm has been read. Command bytes in real modules mask onto `0x31`, `0x32`,
+   `0x3D` and `0x3E`, so the set is in use.
+4. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
    and `0x6` ([10](docs/src/re/10-synth.md)): decoded but not implemented, and unused by all 94
    instruments in the corpus, so there is nothing to check an implementation against.
-4. **Verification against the original under emulation.** Still the honest gap: 22 modules render
+5. **Verification against the original under emulation.** Still the honest gap: 679 modules render
    and sound plausible, and not one has been compared against what OctaMED itself produces.
 
 ## Test material

@@ -36,7 +36,9 @@ carried out, and MUST apply that arithmetic in that representation consistently.
 
 1.6. Command numbers are given in hexadecimal. The per-line pass decodes six bits (`0x00`–`0x3F`);
 the per-tick pass decodes five (`0x00`–`0x1F`). A command number outside a pass's range MUST NOT be
-dispatched by that pass.
+dispatched by that pass. Stored command bytes **do** exceed those ranges in real modules and MUST
+be masked rather than rejected; the masked value is the command
+([RE log 16](../re/16-write-only.md)).
 
 ## 2. Dispatch model
 
@@ -50,7 +52,9 @@ handler, stated per command in §4.
 player MUST NOT run the per-tick pass, and MUST NOT trigger the note at tick 0.
 
 2.4. A command with no handler in a pass MUST be a no-op in that pass. Implementations MUST NOT
-treat an unhandled command as an error.
+treat an unhandled command as an error. Command numbers `0x23`, `0x25`, `0x2C` and `0x2D` occur in
+real modules and no shipped player implements any of them
+([RE log 16](../re/16-write-only.md)).
 
 ## 3. Song flags
 
@@ -227,7 +231,7 @@ them and MUST NOT rely on them being present.
 | line | `0x03`, `0x08` | Differ in `Player_8` and `Player_mix`. |
 | line | `0x0B` | Differs in `Player_mix`. |
 | line | `0x0C` | Differs in `Player_8`, which also lacks its instrument-volume form. |
-| line | `0x0E` | Absent from `Player_8`, different in `Player_mix`. |
+| line | `0x0E` | Absent from `Player_8`, different in `Player_mix`, and in the other two it writes a field no player reads ([RE log 16](../re/16-write-only.md)). |
 | line | `0x1C` | Absent from `Player_8`, different in `Player_mix`; specified in §4.9 for the two that agree. Only `Player_midi` acts on it. |
 | line | `0x2E` | `Player_mix` only: stereo position, signed −16…+16 per **track**, out of range ignored ([RE log 12](../re/12-player-mix.md)). |
 | line | `0x2F` | `Player_mix` only: `0xEx` sets echo depth as a right shift of `7 − x`, `0xDx` sets stereo separation as a signed nibble, both rejecting out-of-range values ([RE log 15](../re/15-echo.md)). |
