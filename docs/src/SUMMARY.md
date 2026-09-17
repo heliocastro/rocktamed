@@ -32,6 +32,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [15 — Echo, and what 0x2F controls](re/15-echo.md)
 - [16 — What the players do not do](re/16-write-only.md)
 - [17 — The MIDI command set](re/17-midi-commands.md)
+- [18 — The MIDI pass](re/18-midi-pass.md)
 
 # Project
 

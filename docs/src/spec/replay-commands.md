@@ -51,6 +51,13 @@ handler, stated per command in §4.
 2.3. If any per-line handler on a channel defers the note, then for that channel and that line the
 player MUST NOT run the per-tick pass, and MUST NOT trigger the note at tick 0.
 
+2.5. The accumulated value is a **three-way selector**, not a flag: positive suppresses the channel
+for that line, zero selects the per-tick pass of §5, and negative selects a **parallel MIDI pass**
+in which the same command numbers carry different meanings ([RE log 18](../re/18-midi-pass.md)).
+An implementation without MIDI output MUST treat a negative value as it treats a positive one.
+Because the two passes overlap, a command number alone does not determine behaviour: `0x0A` is a
+volume slide in §5 and Polyphonic Key Pressure in the MIDI pass, `0x0E` and `0x04` likewise.
+
 2.4. A command with no handler in a pass MUST be a no-op in that pass. Implementations MUST NOT
 treat an unhandled command as an error. Command numbers `0x23`, `0x25`, `0x2C` and `0x2D` occur in
 real modules and no shipped player implements any of them
@@ -222,7 +229,8 @@ replay overlays ([RE log 05](../re/05-row-commands.md#setting-the-tempo)).
 
 ## 7. Commands that are not portable
 
-7.0. **Commands `0x30`–`0x3F` are MIDI Control Change messages** and are `Player_midi`'s alone.
+7.0. **Commands `0x30`–`0x3F` are MIDI Control Change messages** and belong to the MIDI pass
+(§2.5), which is `Player_midi`'s alone.
 The controller number for each is configured per song; the command argument is the controller
 value, and a negative argument sends nothing
 ([RE log 17](../re/17-midi-commands.md)). They lie inside the six bits the per-line pass decodes

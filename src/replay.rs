@@ -409,6 +409,11 @@ struct Channel {
     trem_volume: Option<u8>,
 
     /// Set by a per-line handler that defers the note. Spec §2.2.
+    ///
+    /// The original keeps a signed byte here and uses its sign three ways — positive suppresses
+    /// the channel, zero runs the per-tick pass, negative runs the MIDI pass (spec §2.5).
+    // ponytail: a bool, because this core has no MIDI output and treats negative as positive,
+    // which is what the specification requires of it. Widen if MIDI output is ever added.
     deferred: bool,
     /// Stereo position, -16 hard left to +16 hard right. See docs/src/re/12-player-mix.md.
     pan: i8,
