@@ -47,11 +47,12 @@ table in the same commit that introduces it.
 - **Every commit is signed off.** Use `git commit -s`, or end the message with
   `Signed-off-by: <name> <email>` matching `user.name` and `user.email`. A commit without a
   sign-off does not go in.
-- **Finished work is merged into `main`.** When a branch's feature is complete — tests, clippy,
-  `fmt`, the tool self-checks, `mdbook build` and `reuse lint` all clean — merge it into `main`
-  with `--no-ff`, so the branch stays visible in the history, and start the next piece of work on
-  a new branch. A branch is not finished while it still has an open question that changes its own
-  code; record those in `PLAN.md` and merge anyway.
+- **`main` is the trunk.** Every feature branch is cut from `main` and merged back into it.
+- **Finished work is merged into `main` immediately.** When a branch's feature is complete — tests,
+  clippy, `fmt`, the tool self-checks, `mdbook build` and `reuse lint` all clean — merge it into
+  `main` with `--no-ff`, so the branch stays visible in the history, push `main`, and cut a new
+  branch for the next piece of work. Do not carry several features on one branch. A branch is not
+  unfinished merely because it left an open question: record those in `PLAN.md` and merge.
 - Never rewrite history that has been pushed. If a local branch has diverged from its remote, say
   so and ask; do not force-push.
 
