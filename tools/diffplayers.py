@@ -144,12 +144,11 @@ def selfcheck(distdir):
         assert blind(std[key]) == blind(midi[key]), f"Player_midi diverges at {key}"
     print(f"ok Player_midi matches Player_std on {len(shared) - 1} shared commands")
 
-    # A track with no voice of its own is given a 16-byte stub (docs/src/re/13-track-table.md),
-    # so in the players that can be handed more tracks than they have voices, a *per-line* handler
+    # In the players that can be handed more tracks than they have voices, a *per-line* handler
     # reaching past offset 0x10 of a channel checks the track first: Player_std against a literal
     # 4, Player_mix against its configured voice count. Player_8 never checks -- every track it
-    # takes has a voice -- and the per-tick pass does not check either, which is a separate
-    # question.
+    # takes has a voice -- and the per-tick pass does not check either, which is an open
+    # contradiction; see docs/src/re/13-track-table.md.
     for name in ("Player_std", "Player_mix"):
         deep_handlers = 0
         for (which, command), lines in sorted(tables[name].items()):

@@ -191,9 +191,10 @@ Ranked by what each would settle, most valuable first.
    [15](docs/src/re/15-echo.md) the echo, but the volume tables, the pan word and the echo buffer
    length are all allocated by the editor, so three exact curves are outside the overlays. Getting
    them means unpacking the main executable.
-2. **Why the per-tick pass needs no track guard** ([13](docs/src/re/13-track-table.md)): its
-   handlers touch `0x26(a5)`, past the end of a 16-byte stub, with no check — unlike the per-line
-   pass, where every handler that reaches that far does check.
+2. **What the sixty 16-byte blocks are** ([13](docs/src/re/13-track-table.md)). They cannot be
+   channel state for voiceless tracks: the per-tick pass writes `0x26(a5)` on every track with no
+   guard at all, and the loop bound `0x758(a6)` is the block's own track count, up to 64, not a
+   voice count. Needs whatever fills the table, which is in the packed executable.
 3. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
    and `0x6` ([10](docs/src/re/10-synth.md)): decoded but not implemented, and unused by all 94
    instruments in the corpus, so there is nothing to check an implementation against.

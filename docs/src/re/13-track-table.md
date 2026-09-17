@@ -30,9 +30,10 @@ The three regions tile hunk 1 exactly:
 `0x0188 + 4 × 0x72 = 0x0350`, and `0x0350 + 60 × 0x10 = 0x0710`. Nothing is left over and nothing
 overlaps.
 
-So this is a **track-indexed table of channel state**, sized for 64 tracks, in which only the first
-four get a real channel block. `Player_std` drives four Paula voices; a song may have up to 64
-tracks, and the other sixty need somewhere harmless to be written. They get a 16-byte stub.
+The table is reached as `0x656(a6)`, which the code walks with `movea.l (a1)+, a5` per track in
+nine places, so entry *n* is **track *n*'s channel state**. Four tracks get a 114-byte block. What
+the other sixty targets are is a separate question, and the obvious answer turns out to be wrong —
+see below.
 
 ## The channel state block is 114 bytes
 
@@ -59,11 +60,11 @@ unexplained in front of it.
 Both structures now agree on one base, and the eight zero longwords before the table are simply
 data belonging to something else.
 
-## What a stub has to hold
+## The tempting reading, and why it fails
 
-A stub is sixteen bytes, so a track without a voice can only be written at channel offsets
-`0x00`–`0x0F`. Checking that against the code: of the fourteen per-line handlers in `Player_std`,
-exactly two reach past `0x10` —
+The obvious story is that the sixty small blocks are cut-down channels for tracks with no Paula
+voice: sixteen bytes is all a voiceless track can be written to, and the per-line handlers agree.
+Of the fourteen in `Player_std`, exactly two reach past `0x10` —
 
 | Handler | Offsets it touches | Guarded? |
 |---|---|---|
@@ -72,23 +73,28 @@ exactly two reach past `0x10` —
 
 — and both check the track number before doing it. The other twelve touch only `0x01`, `0x05`,
 `0x06`, `0x07`, `0x08`, `0x09`, `0x0A`, `0x0C` and `0x0D`: **every one of them below `0x10`**.
+`Player_mix` guards the same handler against its configured voice count rather than a literal 4;
+`Player_8` does not guard at all, because every track it accepts has a voice. That is a real
+pattern, and `tools/diffplayers.py --selfcheck` asserts it.
 
-So the stub is not an arbitrary size. It is exactly the part of a channel that a command may write
-on a track with no voice, and the guards exist to keep everything else away from it. The size comes
-from the file's layout and the guard placement from the code, and they agree.
+**But the per-tick pass does not guard, and it writes `0x26(a5)`.** Every pitch command does. If
+entry *n* of this table were a 16-byte stub for a voiceless track, the first slide on track 4 would
+write eleven bytes past the end of it.
 
-`Player_mix` guards the same handler against its configured voice count rather than a literal 4,
-which is the same rule with the hardware's number of voices replaced by the mixer's.
-`Player_8` does not guard at all: every track it accepts has a voice.
+And the loop that reaches those tracks is not bounded by a voice count. `0x758(a6)` is the bound,
+and `0x0E7A` loads it straight from a block descriptor — `0x0E70` then uses it as the stride when
+addressing notes, `line * 4 * tracks + 8`, which is the block's own geometry. So `0x758(a6)` is the
+**block's track count**, up to 64, not the number of voices.
 
-`tools/diffplayers.py --selfcheck` asserts this — that in `Player_std` and `Player_mix`, every
-per-line handler reaching past a stub checks the track first, and that at least two handlers do
-reach past one.
+So the two facts do not fit together: the pointers are per track, the small targets are too small to
+be channels, and the code writes deep into them without checking. Something about the reading is
+wrong, and this entry does not know which part. The likeliest candidate is that entries 4–63 are
+placeholders the editor overwrites with real channel blocks before play — the editor drives
+`Player_mix` as well, which needs a full block per track — but **nothing in this overlay writes
+`0x656(a6)`**, so that is inference.
 
 ## Not yet done
 
-- **The per-tick pass does not check.** Its handlers touch `0x26(a5)` with no track guard at all,
-  which under the reading above would write past a stub. Either the tick loop is already bounded to
-  voices by `0x758(a6)`, or the stub story is incomplete. Not resolved.
-- Which of the low fields a stub actually uses, as opposed to may be written. Sixty of them exist; which four fields of a channel a silent track still
+- The contradiction above. It needs whatever fills the table, which is in the packed executable.
+- What the sixty 16-byte blocks are, if they are not channel state. Sixty of them exist; which four fields of a channel a silent track still
   needs is not established.
