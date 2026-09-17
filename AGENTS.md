@@ -32,6 +32,8 @@ Rules any agent (or human) working in this repository must follow.
 | Reverse-engineering scripts | CPython standard library (via `uv run --no-project`) | PSF-2.0 |
 | Python formatting / lint | `ruff` (via `uv tool run`) | MIT |
 | m68k disassembly | `capstone` (via `uv run`, pinned in the script's PEP 723 header) | BSD-3-Clause |
+| FLAC output (optional) | `flacenc` | Apache-2.0 |
+| Audio output (optional) | `cpal` | Apache-2.0 |
 | Documentation | `mdbook` | MPL-2.0 |
 | VCS | `git` | GPL-2.0 |
 

@@ -2,9 +2,13 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Render a module to a WAV file. No audio device, no dependencies.
+//! Render a module to a file. No audio device.
 //!
 //!     cargo run --bin rocktamed-render -- song.med out.wav [seconds]
+//!     cargo run --features flac --bin rocktamed-render -- song.med out.flac [seconds]
+//!
+//! The output format follows the extension. WAV needs nothing but the standard library; FLAC is
+//! behind the optional `flac` feature.
 
 use std::process::ExitCode;
 
@@ -39,10 +43,35 @@ fn main() -> ExitCode {
     let mut samples = vec![0.0f32; (RATE as f32 * seconds) as usize * 2];
     player.render(&mut samples);
 
-    if let Err(e) = std::fs::write(output, wav::stereo_16(&samples, RATE)) {
+    let encoded = match encode(output, &samples) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            eprintln!("{output}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(e) = std::fs::write(output, &encoded) {
         eprintln!("{output}: {e}");
         return ExitCode::FAILURE;
     }
-    println!("wrote {output}: {seconds}s at {RATE} Hz");
+    println!(
+        "wrote {output}: {seconds}s at {RATE} Hz, {} bytes",
+        encoded.len()
+    );
     ExitCode::SUCCESS
+}
+
+/// Pick the format from the file extension.
+fn encode(output: &str, samples: &[f32]) -> Result<Vec<u8>, String> {
+    let extension = output.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match extension.as_str() {
+        "wav" => Ok(wav::stereo_16(samples, RATE)),
+        #[cfg(feature = "flac")]
+        "flac" => rocktamed::flac::stereo_16(samples, RATE),
+        #[cfg(not(feature = "flac"))]
+        "flac" => Err("built without FLAC support: rebuild with --features flac".into()),
+        other => Err(format!(
+            "unknown output format {other:?}; use .wav or .flac"
+        )),
+    }
 }

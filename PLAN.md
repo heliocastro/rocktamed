@@ -142,8 +142,25 @@ only the three things the **device** chooses and the core does not:
 Nothing in the callback allocates, locks or does I/O.
 
 - [x] the adapter, across sample formats and channel counts
-- [x] played on a real device — a 4-channel interface at 192 kHz, no stream errors
+- [x] played on a real device — a 4-channel interface at 192 kHz, no stream errors, and audible
 - [ ] heard against the original; see the emulator item under Phase 3
+
+#### Offline output
+
+Two formats, chosen by the output file's extension:
+
+| Extension | Needs | Why |
+|---|---|---|
+| `.wav` | nothing | 16-bit PCM in a 44-byte header is smaller than any dependency that writes it |
+| `.flac` | the `flac` feature, `flacenc` (Apache-2.0) | a real codec — LPC order search, Rice partitions, stereo decorrelation — and writing one to avoid a dependency would be the wrong trade |
+
+`flacenc` is pure Rust, so FLAC costs no C toolchain, and both stay behind their own feature so
+`cargo test` and the WAV path remain dependency-free. Checked against `ffmpeg`: a FLAC render
+decodes back to samples identical to the WAV render of the same module, at about 65% of the size.
+
+```
+cargo run --features flac --bin rocktamed-render -- song.med out.flac 30
+```
 
 ### Phase 5 — editor UI
 

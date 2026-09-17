@@ -11,11 +11,14 @@ description = "Reimplementation of OctaMED SoundStudio"
 
 [dependencies]
 cpal = { version = "0.18.2", optional = true }
+flacenc = { version = "0.5.1", optional = true }
 
 [features]
 # Audio output is optional: the replay core, its tests and the offline renderer need no device
 # and no dependency. See PLAN.md, Phase 4.
 audio = ["dep:cpal"]
+# FLAC output is optional for the same reason: WAV needs nothing but the standard library.
+flac = ["dep:flacenc"]
 
 [[bin]]
 name = "rocktamed-render"
