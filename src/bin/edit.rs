@@ -16,6 +16,15 @@ use rocktamed::mmd::{Block, Module, Note};
 
 const CELL: f32 = 13.0;
 
+/// Repaint interval while playing. The playhead only moves a line every few hundred frames of
+/// audio, but the follow has to look continuous, so the UI asks for 60 Hz rather than waiting for
+/// input.
+const FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
+
+#[cfg(feature = "audio")]
+#[path = "edit/transport.rs"]
+mod transport;
+
 fn main() -> eframe::Result {
     let Some(path) = std::env::args().nth(1) else {
         eprintln!("usage: rocktamed-edit <module>");
@@ -47,8 +56,10 @@ struct Editor {
     module: Module,
     path: String,
     block: usize,
-    /// Which entry of the song order is selected, when the user picks from it.
-    highlight_line: Option<usize>,
+    /// Follow the playhead, rather than staying where the user scrolled to.
+    follow: bool,
+    #[cfg(feature = "audio")]
+    transport: transport::Transport,
 }
 
 impl Editor {
@@ -57,8 +68,22 @@ impl Editor {
             module,
             path,
             block: 0,
-            highlight_line: None,
+            follow: true,
+            #[cfg(feature = "audio")]
+            transport: transport::Transport::default(),
         }
+    }
+
+    /// The line playing in the block on screen, if that is the block being played.
+    #[cfg(feature = "audio")]
+    fn playing_line(&self) -> Option<usize> {
+        let head = self.transport.playhead()?;
+        (head.block == Some(self.block as u16)).then_some(head.line)
+    }
+
+    #[cfg(not(feature = "audio"))]
+    fn playing_line(&self) -> Option<usize> {
+        None
     }
 }
 
@@ -86,25 +111,33 @@ fn cells(note: Note) -> [String; 3] {
     [pitch, instrument, command]
 }
 
-fn grid(ui: &mut egui::Ui, block: &Block, highlight: Option<usize>) {
+/// Draw the pattern.
+///
+/// Only the rows the viewport can show are built: a 128-line block on sixteen tracks is two
+/// thousand cells, and formatting all of them every frame does not hold 60 fps. `show_rows` keeps
+/// the per-frame cost proportional to the window rather than to the block.
+fn grid(ui: &mut egui::Ui, block: &Block, playing: Option<usize>, follow: bool) {
     let font = egui::FontId::monospace(CELL);
-    egui::ScrollArea::both().show(ui, |ui| {
+    let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 1.0;
+    let rows = block.lines as usize;
+
+    let mut area = egui::ScrollArea::both();
+    if follow {
+        if let Some(line) = playing {
+            // Keep the playing line a third of the way down rather than pinned to an edge, so
+            // what is coming next is visible.
+            let offset = (line as f32 * row_height - ui.available_height() / 3.0).max(0.0);
+            area = area.vertical_scroll_offset(offset);
+        }
+    }
+
+    area.show_rows(ui, row_height, rows, |ui, range| {
         egui::Grid::new("pattern")
             .spacing([10.0, 1.0])
             .striped(true)
             .show(ui, |ui| {
-                ui.label(egui::RichText::new("ln").font(font.clone()).weak());
-                for track in 0..block.tracks {
-                    ui.label(
-                        egui::RichText::new(format!("track {track}"))
-                            .font(font.clone())
-                            .weak(),
-                    );
-                }
-                ui.end_row();
-
-                for line in 0..block.lines as usize {
-                    let selected = highlight == Some(line);
+                for line in range {
+                    let selected = playing == Some(line);
                     let mut number = egui::RichText::new(format!("{line:02X}")).font(font.clone());
                     // Trackers mark every fourth line; it is the only way to read timing at a glance.
                     if line % 4 == 0 {
@@ -118,8 +151,9 @@ fn grid(ui: &mut egui::Ui, block: &Block, highlight: Option<usize>) {
                     for track in 0..block.tracks as usize {
                         let note = block.note(line, track).unwrap_or_default();
                         let [pitch, instrument, command] = cells(note);
-                        let text = format!("{pitch} {instrument} {command}");
-                        let mut rich = egui::RichText::new(text).font(font.clone());
+                        let mut rich =
+                            egui::RichText::new(format!("{pitch} {instrument} {command}"))
+                                .font(font.clone());
                         if note.note == 0 && note.command == 0 && note.data == 0 {
                             rich = rich.weak();
                         }
@@ -174,7 +208,9 @@ impl eframe::App for Editor {
                             };
                             if ui.selectable_label(self.block == i, label).clicked() {
                                 self.block = i;
-                                self.highlight_line = None;
+                                // Picking a block by hand means the user wants to look at it,
+                                // not to be dragged back to whatever is playing.
+                                self.follow = false;
                             }
                         }
                     });
@@ -199,6 +235,48 @@ impl eframe::App for Editor {
                 });
             });
 
+        #[cfg(feature = "audio")]
+        {
+            if let Some(head) = self.transport.playhead() {
+                if self.follow {
+                    if let Some(block) = head.block {
+                        self.block = block as usize;
+                    }
+                }
+                // Only ask for frames while something is moving.
+                root.ctx().request_repaint_after(FRAME);
+                let _ = head;
+            }
+        }
+
+        egui::Panel::top("transport").show(root, |ui| {
+            ui.horizontal(|ui| {
+                #[cfg(feature = "audio")]
+                {
+                    let playing = self.transport.is_playing();
+                    if ui
+                        .button(if playing { "■ stop" } else { "▶ play" })
+                        .clicked()
+                    {
+                        if playing {
+                            self.transport.stop();
+                        } else if let Err(e) = self.transport.play(self.module.clone()) {
+                            eprintln!("cannot play: {e}");
+                        }
+                    }
+                    ui.checkbox(&mut self.follow, "follow");
+                    if let Some(head) = self.transport.playhead() {
+                        ui.label(format!(
+                            "order {:02} block {:?} line {:02X} tick {}",
+                            head.order, head.block, head.line, head.tick
+                        ));
+                    }
+                }
+                #[cfg(not(feature = "audio"))]
+                ui.label("built without audio: rebuild with --features gui,audio to play");
+            });
+        });
+
         egui::CentralPanel::default_margins().show(root, |ui| {
             let Some(block) = self.module.blocks.get(self.block) else {
                 ui.label("this module has no blocks");
@@ -207,9 +285,14 @@ impl eframe::App for Editor {
             ui.horizontal(|ui| {
                 ui.heading(format!("Block {:02}", self.block));
                 ui.label(format!("{} tracks × {} lines", block.tracks, block.lines));
+                ui.separator();
+                // Measured, not assumed: the number is here so the 60 fps target is checkable.
+                let dt = ui.ctx().input(|i| i.stable_dt);
+                ui.label(format!("{:.1} fps", 1.0 / dt.max(1e-6)));
             });
             ui.separator();
-            grid(ui, block, self.highlight_line);
+            let playing = self.playing_line();
+            grid(ui, block, playing, self.follow && playing.is_some());
         });
     }
 }

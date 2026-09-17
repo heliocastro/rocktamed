@@ -179,9 +179,26 @@ cargo run --features gui --bin rocktamed-edit -- song.med
 ```
 
 - [x] the pattern grid, the block list and the instrument list — a read-only viewer
-- [ ] transport: play the module being viewed, with the playing line following along
+- [x] transport: play the module being viewed, with the playing line following along
 - [ ] editing: type notes, commands and instrument numbers into the grid
 - [ ] saving, which needs an MMD *writer*; Phase 1 only reads
+
+Transport needs both features: `cargo run --features gui,audio --bin rocktamed-edit`. Built with
+`gui` alone the editor still opens and says so.
+
+Two decisions worth recording, both about the 60 fps the follow needs:
+
+- **The grid draws only the rows the viewport shows.** A 128-line block on sixteen tracks is two
+  thousand cells, and formatting all of them every frame does not hold 60 fps. `show_rows` makes
+  the per-frame cost proportional to the window rather than to the block.
+- **The playhead crosses to the UI through one atomic.** The player lives on the audio thread and
+  the UI never touches it; the callback packs order, block, line and tick into a `u64` and stores
+  it once per callback, and the UI loads it each frame. Wait-free both ways, no queue, and the UI
+  always reads a whole position rather than parts of two. Starting playback builds a stream and
+  stopping drops it, which is the entire control protocol.
+
+The frame rate is displayed in the editor rather than asserted here, because it depends on the
+window size and the machine.
 
 The viewer comes first deliberately: it puts every part of the parser in front of a human at once,
 which is the one kind of check 679 automated renders cannot give. Nothing in it edits anything, so
