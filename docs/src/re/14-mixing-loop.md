@@ -77,6 +77,6 @@ it, because the unit was unknown and a factor of 65536 either way separates a nu
   `0x3722` and combined with an editor-supplied word into `0x34(a0)`; `0x3736` blends with
   `0x10 − value` for intermediate pans. The shape is a gain law, but which exact one is not
   established, so the replay core keeps its linear stand-in.
-- Echo and the `0x2F` settings, still unread.
+- Echo is read in [15](15-echo.md); its delay length is not in the overlay either.
 - Twenty or so of the twenty-six routines behind the table; the rest are assumed to differ only in
   side and format, which is inference.

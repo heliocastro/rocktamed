@@ -75,8 +75,8 @@ pitch subtracts from a period and adds to a frequency.
 
 High nibble `0xE`: `7 − low`, accepted only in `1…6`, stored at `0x219(a4)` and a global. High
 nibble `0xD`: a signed four-bit value, accepted only in `−4…+4`, stored at `0x21C(a4)`. Both are
-mixer-wide settings rather than per-channel. **What they control is not established**; their
-position and ranges suit echo depth and stereo separation, which is a guess and is recorded as one.
+mixer-wide settings rather than per-channel. Read in [15](15-echo.md): `0xEx` is **echo depth**,
+as the right shift the echo attenuates by, and `0xDx` is **stereo separation**.
 
 ## `0x20` — nudge the play position
 
@@ -129,6 +129,6 @@ So the mixer has a specialised inner loop per panning case rather than one gener
 - ~~The inner loops themselves.~~ Read in [14](14-mixing-loop.md).
 - The gain law. A pan of `+4` has a descriptor but nothing here says what amplitude the two sides
   get, so the replay core uses a linear law and says so.
-- `0x2F`'s two settings, `0x20`'s two destinations, and the flags in `0x38(a0)`.
+- `0x20`'s per-line destination, and the flags in `0x38(a0)`.
 - Commands `0x17`, `0x23`, `0x25`, `0x2C` and `0x2D` appear in the corpus and are in no player's
   table read so far.

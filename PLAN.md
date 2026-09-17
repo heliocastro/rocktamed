@@ -187,10 +187,10 @@ It is split three ways, and the split is load-bearing:
 
 Ranked by what each would settle, most valuable first.
 
-1. **The mixer's gain law and echo.** [14](docs/src/re/14-mixing-loop.md) reads the inner loop —
-   no interpolation, volume by 256-entry lookup table, position split across two registers — but
-   the volume tables and the pan word are supplied by the editor, so the exact curve is not in the
-   overlay. Echo and the `0x2F` settings are unread.
+1. **The mixer's gain law.** [14](docs/src/re/14-mixing-loop.md) reads the inner loop and
+   [15](docs/src/re/15-echo.md) the echo, but the volume tables, the pan word and the echo buffer
+   length are all allocated by the editor, so three exact curves are outside the overlays. Getting
+   them means unpacking the main executable.
 2. **The 16-byte track stubs** at hunk 1 `0x0350`–`0x0710`
    ([13](docs/src/re/13-track-table.md)): sixty of them, one per silent track, and which four
    fields of a channel a silent track still needs is not established.

@@ -422,6 +422,11 @@ pub struct Player {
     frames_left: f64,
     frames_per_tick: f64,
 
+    /// Echo attenuation as a right shift, 1 (loudest) to 6, or `None` when unset. Set by command
+    /// `0x2F` with an `0xEx` argument. Not applied: see `docs/src/re/15-echo.md`.
+    echo_shift: Option<u8>,
+    /// Stereo separation, −4…+4, set by command `0x2F` with a `0xDx` argument. Not applied.
+    separation: i8,
     advance: Advance,
     line_delay: u8,
     loop_line: usize,
@@ -460,6 +465,8 @@ impl Player {
             tempo,
             frames_left: 0.0,
             frames_per_tick: 0.0,
+            echo_shift: None,
+            separation: 0,
             advance: Advance::Continue,
             line_delay: 0,
             loop_line: 0,
@@ -472,6 +479,18 @@ impl Player {
 
     pub fn is_stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Echo attenuation, as the right shift the original mixer applies to the delayed signal.
+    /// `None` until a module sets it. The delay length itself is allocated by the editor and is
+    /// not in the replay overlays, so no echo is applied — see `docs/src/re/15-echo.md`.
+    pub fn echo_shift(&self) -> Option<u8> {
+        self.echo_shift
+    }
+
+    /// Stereo separation, −4…+4, or 0 when unset.
+    pub fn separation(&self) -> i8 {
+        self.separation
     }
 
     /// Spec §6: the mapping from tempo to real time is implementation-defined, and must be
@@ -644,6 +663,29 @@ impl Player {
             0x1F => self.channels[track].deferred = true,
             // Not portable (spec §7.1) but nothing plays without it.
             0x0B => self.advance = Advance::Jump(arg as u16),
+            // Player_mix only: two unrelated mixer settings sharing one command.
+            0x2F => match arg & 0xF0 {
+                // 0xEx: echo depth, as the right shift the mixer attenuates by.
+                0xE0 => {
+                    let shift = 7u8.wrapping_sub(arg & 0x0F);
+                    if (1..=6).contains(&shift) {
+                        self.echo_shift = Some(shift);
+                    }
+                }
+                // 0xDx: stereo separation, a signed four-bit value.
+                0xD0 => {
+                    let nibble = arg & 0x0F;
+                    let value = if nibble & 0x08 != 0 {
+                        nibble as i8 - 16
+                    } else {
+                        nibble as i8
+                    };
+                    if (-4..=4).contains(&value) {
+                        self.separation = value;
+                    }
+                }
+                _ => {}
+            },
             // Player_mix only: set this track's stereo position. Out of range is ignored.
             0x2E => {
                 let pan = arg as i8;
@@ -1535,6 +1577,91 @@ mod tests {
             },
         );
         assert!(p.channels[0].period > 856, "0x22 must lower the pitch");
+    }
+
+    /// 0x2F carries two unrelated settings in one command, each with its own accepted range.
+    #[test]
+    fn mixer_settings_decode_and_reject() {
+        let mut p = player(44_100);
+        assert_eq!(p.echo_shift(), None);
+
+        // 0xEx: the shift is 7 - low, accepted only in 1..=6.
+        p.line_command(
+            0,
+            Note {
+                command: 0x2F,
+                data: 0xE1,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.echo_shift(), Some(6), "0xE1 is the quietest echo");
+        p.line_command(
+            0,
+            Note {
+                command: 0x2F,
+                data: 0xE6,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.echo_shift(), Some(1), "0xE6 is the loudest");
+        p.line_command(
+            0,
+            Note {
+                command: 0x2F,
+                data: 0xE7,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.echo_shift(), Some(1), "7 - 7 is 0, out of range, ignored");
+        p.line_command(
+            0,
+            Note {
+                command: 0x2F,
+                data: 0xE0,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.echo_shift(), Some(1), "7 - 0 is 7, out of range, ignored");
+
+        // 0xDx: a signed nibble, accepted only in -4..=4.
+        p.line_command(
+            0,
+            Note {
+                command: 0x2F,
+                data: 0xD3,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.separation(), 3);
+        p.line_command(
+            0,
+            Note {
+                command: 0x2F,
+                data: 0xDC,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.separation(), -4, "0xC as a signed nibble is -4");
+        p.line_command(
+            0,
+            Note {
+                command: 0x2F,
+                data: 0xD5,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.separation(), -4, "+5 is out of range, ignored");
+
+        // Any other high nibble does nothing at all.
+        p.line_command(
+            0,
+            Note {
+                command: 0x2F,
+                data: 0x40,
+                ..Note::default()
+            },
+        );
+        assert_eq!((p.echo_shift(), p.separation()), (Some(1), -4));
     }
 
     #[test]

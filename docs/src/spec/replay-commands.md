@@ -230,7 +230,8 @@ them and MUST NOT rely on them being present.
 | line | `0x0E` | Absent from `Player_8`, different in `Player_mix`. |
 | line | `0x1C` | Absent from `Player_8`, different in `Player_mix`; specified in §4.9 for the two that agree. Only `Player_midi` acts on it. |
 | line | `0x2E` | `Player_mix` only: stereo position, signed −16…+16 per **track**, out of range ignored ([RE log 12](../re/12-player-mix.md)). |
-| line | `0x20`, `0x2F` | `Player_mix` only. |
+| line | `0x2F` | `Player_mix` only: `0xEx` sets echo depth as a right shift of `7 − x`, `0xDx` sets stereo separation as a signed nibble, both rejecting out-of-range values ([RE log 15](../re/15-echo.md)). |
+| line | `0x20` | `Player_mix` only. |
 | tick | `0x04` | Differs in `Player_8` and `Player_mix`. `0x14` is the portable form. |
 | tick | `0x0C` | Absent from `Player_8`. Dead in every player that has it. |
 | tick | `0x10` | `Player_midi` only. Dead in `Player_std` and `Player_mix`. |
