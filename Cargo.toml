@@ -11,6 +11,7 @@ description = "Reimplementation of OctaMED SoundStudio"
 
 [dependencies]
 cpal = { version = "0.18.2", optional = true }
+eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "wgpu"], optional = true }
 flacenc = { version = "0.5.1", optional = true }
 
 [features]
@@ -19,6 +20,9 @@ flacenc = { version = "0.5.1", optional = true }
 audio = ["dep:cpal"]
 # FLAC output is optional for the same reason: WAV needs nothing but the standard library.
 flac = ["dep:flacenc"]
+# The editor. See PLAN.md, Phase 5, for why egui and not a retained-mode toolkit.
+gui = ["dep:eframe"]
+eframe = ["dep:eframe"]
 
 [[bin]]
 name = "rocktamed-render"
@@ -28,3 +32,8 @@ path = "src/bin/render.rs"
 name = "rocktamed-play"
 path = "src/bin/play.rs"
 required-features = ["audio"]
+
+[[bin]]
+name = "rocktamed-edit"
+path = "src/bin/edit.rs"
+required-features = ["gui"]

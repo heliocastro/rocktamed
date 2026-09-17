@@ -162,17 +162,30 @@ decodes back to samples identical to the WAV render of the same module, at about
 cargo run --features flac --bin rocktamed-render -- song.med out.flac 30
 ```
 
-### Phase 5 — editor UI
+### Phase 5 — editor UI (in progress)
 
-`egui` + `eframe` on the `wgpu` backend. A tracker screen is a large grid of monospace cells
-redrawn every frame, which is exactly immediate mode's shape; menus, tables and file dialogs come
-for free and it is portable without per-platform work.
+`egui` + `eframe` on the `wgpu` backend, behind the optional `gui` feature. A tracker screen is a
+large grid of monospace cells redrawn every frame, which is exactly immediate mode's shape; menus,
+tables and file dialogs come for free and it is portable without per-platform work.
 
 Rejected: `blade` (Zed's graphics layer) — it is a GPU abstraction, not a widget toolkit, so it
 leaves the entire UI to be written by hand for no benefit at this scale. Rejected: `gpui` — not a
 general-purpose library. Bare `wgpu` stays open as an option only if a pixel-exact reproduction of
 the original 640×256 planar screen is wanted, in which case the UI is software-rendered into one
 texture.
+
+```
+cargo run --features gui --bin rocktamed-edit -- song.med
+```
+
+- [x] the pattern grid, the block list and the instrument list — a read-only viewer
+- [ ] transport: play the module being viewed, with the playing line following along
+- [ ] editing: type notes, commands and instrument numbers into the grid
+- [ ] saving, which needs an MMD *writer*; Phase 1 only reads
+
+The viewer comes first deliberately: it puts every part of the parser in front of a human at once,
+which is the one kind of check 679 automated renders cannot give. Nothing in it edits anything, so
+a bug in it cannot damage a module.
 
 ## Documentation
 
@@ -216,7 +229,7 @@ It is split three ways, and the split is load-bearing:
   - [x] read the last unread branches, and declare the editor-supplied constants out of scope
 - [ ] Phase 3 — replay core (playing; unverified against the original)
 - [x] Phase 4 — audio output
-- [ ] Phase 5 — editor UI
+- [ ] Phase 5 — editor UI (viewer done)
 
 ## Where to pick up
 
