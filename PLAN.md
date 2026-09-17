@@ -178,7 +178,7 @@ It is split three ways, and the split is load-bearing:
   - [x] read the synthetic instrument interpreter
   - [x] recover the period tables
   - [x] read `Player_mix`'s inner mixing loop
-  - [ ] read `Player_midi`'s message construction
+  - [x] read `Player_midi`'s message construction
 - [ ] Phase 3 — replay core (playing; unverified against the original)
 - [ ] Phase 4 — audio output (`cpal` wired in behind the `audio` feature)
 - [ ] Phase 5 — editor UI
@@ -195,9 +195,9 @@ Ranked by what each would settle, most valuable first.
    channel state for voiceless tracks: the per-tick pass writes `0x26(a5)` on every track with no
    guard at all, and the loop bound `0x758(a6)` is the block's own track count, up to 64, not a
    voice count. Needs whatever fills the table, which is in the packed executable.
-3. **`Player_midi`'s `0x30`–`0x3F` command set** ([16](docs/src/re/16-write-only.md) places it
-   there): only one arm has been read. Command bytes in real modules mask onto `0x31`, `0x32`,
-   `0x3D` and `0x3E`, so the set is in use.
+3. **The rest of `Player_midi`'s third switch** ([17](docs/src/re/17-midi-commands.md) reads
+   `0x30`–`0x3F` and two more arms): its `0x00`–`0x1F` arms are mostly unread, as is `0x234A`,
+   the routine that puts bytes on the wire.
 4. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
    and `0x6` ([10](docs/src/re/10-synth.md)): decoded but not implemented, and unused by all 94
    instruments in the corpus, so there is nothing to check an implementation against.

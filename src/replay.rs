@@ -1796,6 +1796,52 @@ mod tests {
         );
     }
 
+    /// Commands 0x30-0x3F are Player_midi's MIDI Control Change set. They arrive in real modules,
+    /// they fall inside the six bits the per-line pass decodes, and a player without MIDI output
+    /// must leave everything alone rather than land on a neighbouring handler.
+    #[test]
+    fn midi_commands_are_inert() {
+        for command in 0x30..=0x3Fu8 {
+            let mut p = audible(44_100);
+            p.do_tick();
+            let before = (
+                p.channels[0].volume,
+                p.channels[0].period,
+                p.channels[0].pan,
+                p.channels[0].instrument,
+                p.ticks_per_line,
+                p.tempo,
+                p.line,
+                p.position,
+                p.stopped,
+            );
+            for data in [0x00, 0x40, 0x7F, 0xFF] {
+                let note = Note {
+                    command,
+                    data,
+                    ..Note::default()
+                };
+                p.line_command(0, note);
+                p.tick_command(0, note);
+            }
+            let after = (
+                p.channels[0].volume,
+                p.channels[0].period,
+                p.channels[0].pan,
+                p.channels[0].instrument,
+                p.ticks_per_line,
+                p.tempo,
+                p.line,
+                p.position,
+                p.stopped,
+            );
+            assert_eq!(
+                before, after,
+                "command {command:#04x} changed the player state"
+            );
+        }
+    }
+
     #[test]
     fn wav_header_is_well_formed() {
         let mut out = vec![0.0f32; 512];

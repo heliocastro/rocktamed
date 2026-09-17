@@ -222,6 +222,13 @@ replay overlays ([RE log 05](../re/05-row-commands.md#setting-the-tempo)).
 
 ## 7. Commands that are not portable
 
+7.0. **Commands `0x30`–`0x3F` are MIDI Control Change messages** and are `Player_midi`'s alone.
+The controller number for each is configured per song; the command argument is the controller
+value, and a negative argument sends nothing
+([RE log 17](../re/17-midi-commands.md)). They lie inside the six bits the per-line pass decodes
+(§1.6), and real modules store command bytes that mask into the range, so an implementation without
+MIDI output MUST treat all sixteen as no-ops and MUST NOT allow them to reach another handler.
+
 7.1. The following are implemented differently, or not at all, by the four shipped players
 ([RE log 09](../re/09-player-diff.md)). They are **not specified**. An implementation MAY provide
 them and MUST NOT rely on them being present.
