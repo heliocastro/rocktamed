@@ -75,7 +75,8 @@ real modules and no shipped player implements any of them
 | 4 | Volume arguments are hexadecimal. When clear, they are decimal (§7.2). |
 | 5 | Sliding on tick 0 is suppressed (§5.1). |
 
-3.2. Bits other than 0, 4 and 5 are unspecified.
+3.2. There are no other behavioural bits: no other bit of that byte is tested anywhere in the
+shipped replay code ([RE log 21](../re/21-remaining-branches.md)).
 
 ## 4. Per-line commands
 
@@ -245,7 +246,8 @@ them and MUST NOT rely on them being present.
 
 | Pass | Command | Situation |
 |---|---|---|
-| line | `0x03`, `0x08` | Differ in `Player_8` and `Player_mix`. |
+| line | `0x08` | `Player_8` keeps only the low nibble and discards the high one ([RE log 21](../re/21-remaining-branches.md)). |
+| line | `0x03` | The handlers agree; the players differ only in how they bound the track ([RE log 21](../re/21-remaining-branches.md)). |
 | line | `0x0B` | Differs in `Player_mix`. |
 | line | `0x0C` | Differs in `Player_8`, which also lacks its instrument-volume form. |
 | line | `0x0E` | Absent from `Player_8`, different in `Player_mix`, and in the other two it writes a field no player reads ([RE log 16](../re/16-write-only.md)). |
@@ -253,7 +255,7 @@ them and MUST NOT rely on them being present.
 | line | `0x2E` | `Player_mix` only: stereo position, signed −16…+16 per **track**, out of range ignored ([RE log 12](../re/12-player-mix.md)). |
 | line | `0x2F` | `Player_mix` only: `0xEx` sets echo depth as a right shift of `7 − x`, `0xDx` sets stereo separation as a signed nibble, both rejecting out-of-range values ([RE log 15](../re/15-echo.md)). |
 | line | `0x20` | `Player_mix` only. |
-| tick | `0x04` | Differs in `Player_8` and `Player_mix`. `0x14` is the portable form. |
+| tick | `0x04` | The arithmetic agrees everywhere; `Player_8` differs only in addressing and `Player_mix` in its pitch representation ([RE log 21](../re/21-remaining-branches.md)). `0x14` remains the portable form. |
 | tick | `0x0C` | Absent from `Player_8`. Dead in every player that has it. |
 | tick | `0x10` | `Player_midi` only. Dead in `Player_std` and `Player_mix`. |
 | tick | `0x21`, `0x22` | `Player_mix` only: pitch slide by a fraction of the current value, up and down ([RE log 12](../re/12-player-mix.md)). |

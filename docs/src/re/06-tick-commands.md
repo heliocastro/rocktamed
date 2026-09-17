@@ -185,11 +185,10 @@ This is a partial map of one player's state block, not a specification.
 
 ## Not yet done
 
-- The trigger routine at `0x11E2`, which `0x1F` and `0x0F` jump to, has not been read. It is where
-  note-on lives, and therefore where the instrument, sample pointer and loop are set up.
-- `0x0554`, called from the commit path when `0x2E(a5)` is non-zero, is unread. The name of that
-  field is unknown; the synth-instrument path is the obvious guess and is **not evidence**.
-- `0x0F` argument `0xF3` continues past `0x11D8` and was not followed.
-- The gap between `0x2E` and `0x3B`, and everything between `0x3B` and `0x56`, is unaccounted for.
-- The equivalent handlers in the other three players have not been diffed.
-- Still nothing in `spec/`: this is one player's state block, unverified against the others.
+The trigger at `0x11E2` is read in [07](07-note-trigger.md), `0x0554` in [10](10-synth.md), the
+`0x0F` `0xF3` argument in [07](07-note-trigger.md), and the cross-player diff is
+[09](09-player-diff.md). What remains:
+
+- The channel block is 114 bytes ([13](13-track-table.md)) and this map reaches `0x70`, so nothing
+  is unaccounted after it — but `0x2E`–`0x3B` and `0x3B`–`0x56` are still only partly named.
+- The vibrato and tremolo scaling factors are `Player_std`'s and are not normative anywhere.

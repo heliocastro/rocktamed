@@ -123,10 +123,10 @@ re-established per player.
 
 ## Not yet done
 
-- The `Player_8` and `Player_mix` differences at line `0x03`, `0x08` and tick `0x04` are reported by
-  the tool but were not read; only `0x0C` and the pitch family were.
-- `Player_mix`'s `0x20`–`0x22`, `0x2E`, `0x2F` and `Player_midi`'s third switch are unread beyond
-  the one pitch-bend example.
-- The 16-entry sub-command switches from [04](04-disassembly.md) are excluded from this comparison.
-- Whether `Player_midi`'s third switch really extends to `0x3F`, or whether the bound rule
-  over-reads it, is still open from [04](04-disassembly.md).
+The three flagged divergences are read in [21](21-remaining-branches.md), `Player_mix`'s own
+commands in [12](12-player-mix.md) and [15](15-echo.md), and `Player_midi`'s third switch in
+[17](17-midi-commands.md) and [18](18-midi-pass.md). The 16-entry switches excluded from this
+comparison are the synthetic instrument's instruction sets ([10](10-synth.md)) and are compared
+there instead.
+
+Nothing from this entry is still open.

@@ -47,7 +47,7 @@ that the replay code actually reads.
 Deliverable: the `rocktamed::mmd` module, no dependencies, tests built on synthetic modules, and a
 normative [format specification](docs/src/spec/mmd-format.md).
 
-### Phase 2 — replay semantics from disassembly (in progress)
+### Phase 2 — replay semantics from disassembly (done)
 
 The container comes first: `tools/hunk.py` parses the `loadseg()` hunk format and its
 `HUNK_RELOC32` tables, so absolute addresses resolve instead of printing as raw longwords. The
@@ -70,6 +70,15 @@ Targets, in order of value:
 Output: an annotated disassembly in the reverse-engineering log, and a normative replay
 specification next to the format one. Rust follows the specification, not the register allocation.
 Phase 2 also revalidates every field Phase 1 took from documentation rather than from code.
+
+**Closed.** All four targets are read, the specification exists, and the revalidation is in
+[20](docs/src/re/20-format-revalidation.md) — twenty-eight fields confirmed, and the file header's
+"editor state" corrected to the player's live position registers. Five quantities are **declared
+out of scope**: the two mixer volume tables, the pan word, the echo buffer length and the
+interrupt handler behind `0x770(a6)`. The editor allocates all of them at run time and they are
+provably absent from the overlays, so recovering them means unpacking the 1.7 MB main executable —
+which [the recon](docs/src/re/01-recon.md) ruled out for the same reasons it still holds. They are
+calibration, not semantics, and Phase 3 can fit them by ear.
 
 ### Phase 3 — replay core in Rust (in progress)
 
@@ -164,7 +173,7 @@ It is split three ways, and the split is load-bearing:
 
 - [x] Phase 0 — recon
 - [x] Phase 1 — MMD parser and format specification
-- [ ] Phase 2 — disassembly
+- [x] Phase 2 — disassembly
   - [x] hunk and relocation parsing
   - [x] m68k disassembly of the four overlays (90–95% of each code hunk)
   - [x] locate the effect-command dispatch tables
@@ -179,31 +188,31 @@ It is split three ways, and the split is load-bearing:
   - [x] recover the period tables
   - [x] read `Player_mix`'s inner mixing loop
   - [x] read `Player_midi`'s message construction
+  - [x] recover both tempo constants and correct the tick rate
+  - [x] revalidate the format against the binaries
+  - [x] read the last unread branches, and declare the editor-supplied constants out of scope
 - [ ] Phase 3 — replay core (playing; unverified against the original)
 - [ ] Phase 4 — audio output (`cpal` wired in behind the `audio` feature)
 - [ ] Phase 5 — editor UI
 
 ## Where to pick up
 
-Ranked by what each would settle, most valuable first.
+Phase 2 is closed; everything below belongs to Phase 3 or later. Ranked.
 
-1. **The mixer's gain law.** [14](docs/src/re/14-mixing-loop.md) reads the inner loop and
-   [15](docs/src/re/15-echo.md) the echo, but the volume tables, the pan word and the echo buffer
-   length are allocated by the editor, so three exact curves are outside the overlays. Re-checked
-   at the corrected `a6` base after [19](docs/src/re/19-tempo-constants.md) found the tempo
-   constants had only been looked for in the wrong place; these really are zero.
-2. **What the sixty 16-byte blocks are** ([13](docs/src/re/13-track-table.md)). They cannot be
-   channel state for voiceless tracks: the per-tick pass writes `0x26(a5)` on every track with no
-   guard at all, and the loop bound `0x758(a6)` is the block's own track count, up to 64, not a
-   voice count. Needs whatever fills the table, which is in the packed executable.
-3. **The remaining unread branches**: `0x0522` and `0x04D6` out of note-on, the alternate DMA path
-   at `0x12E0`/`0x0498` gated by `0x770(a6)`, the bits of `0x2FF(a4)` beyond 0, 4 and 5, and the
-   `Player_8`/`Player_mix` divergences at line `0x03`, `0x08` and tick `0x04`.
-4. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
-   and `0x6` ([10](docs/src/re/10-synth.md)): decoded but not implemented, and unused by all 94
+1. **Verification against the original under emulation.** The honest gap, and now the largest one:
+   679 modules render and sound plausible, and not one has been compared against what OctaMED
+   itself produces. Every correction so far has come from reading the binaries or from the corpus;
+   nothing has come from listening to both.
+2. **The five out-of-scope constants**, if verification shows they matter: the mixer's volume
+   tables and pan word ([14](docs/src/re/14-mixing-loop.md)), the echo buffer length
+   ([15](docs/src/re/15-echo.md)), and the factor of four in the BPM tempo path
+   ([19](docs/src/re/19-tempo-constants.md)). Fit them by ear first; unpack the editor only if
+   fitting fails.
+3. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
+   and `0x6` ([10](docs/src/re/10-synth.md)): decoded, not implemented, and unused by all 94
    instruments in the corpus, so there is nothing to check an implementation against.
-5. **Verification against the original under emulation.** Still the honest gap: 679 modules render
-   and sound plausible, and not one has been compared against what OctaMED itself produces.
+4. **Phase 4 and 5** proper — the audio adapter already exists behind the `audio` feature, and the
+   editor has not been started.
 
 ## Test material
 
