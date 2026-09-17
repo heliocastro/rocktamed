@@ -195,9 +195,9 @@ Ranked by what each would settle, most valuable first.
    channel state for voiceless tracks: the per-tick pass writes `0x26(a5)` on every track with no
    guard at all, and the loop bound `0x758(a6)` is the block's own track count, up to 64, not a
    voice count. Needs whatever fills the table, which is in the packed executable.
-3. **The rest of `Player_midi`'s third switch** ([17](docs/src/re/17-midi-commands.md) reads
-   `0x30`–`0x3F` and two more arms): its `0x00`–`0x1F` arms are mostly unread, as is `0x234A`,
-   the routine that puts bytes on the wire.
+3. **What sets `0x0F(a5)` negative** ([18](docs/src/re/18-midi-pass.md)), which is what routes a
+   channel to the MIDI pass. An instrument with a MIDI channel is the obvious candidate, but the
+   write has not been found — and without it the boundary between the two passes is inferred.
 4. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
    and `0x6` ([10](docs/src/re/10-synth.md)): decoded but not implemented, and unused by all 94
    instruments in the corpus, so there is nothing to check an implementation against.
