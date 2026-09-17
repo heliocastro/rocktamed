@@ -121,8 +121,7 @@ consumed has not been traced.
   addendum below.
 - Hybrid instruments — `type == -2` — are a sampled attack followed by a synthetic body. Nothing
   here distinguishes them; the branch that would is unread.
-- Hybrid instruments share this code path here; whatever distinguishes their sampled attack is not
-  in the routines read above.
+- The second echo path and the `0x2F` settings belong to `Player_mix`; see [15](15-echo.md).
 
 ## Addendum: checked against a real synthetic instrument
 
@@ -179,3 +178,38 @@ instrument — was one of them. Three distinct behaviours had been collapsed int
 Getting the third wrong meant a waveform program ran off the end of its 128-byte table into the
 zeros beyond, and zero reads as "select waveform 0". Every synthetic instrument in the corpus was
 re-triggering its first waveform for ever instead of holding.
+
+## Addendum: what a hybrid is
+
+`0x04D8` is the note-on branch both kinds take, and it is where they part:
+
+```
+04D8  1b410053    move.b  d1, $53(a5)          ; the note
+04DC  2b48002e    move.l  a0, $2e(a5)          ; arms the interpreter, for both kinds
+04E0  0c68fffe0004  cmpi.w #$fffe, $4(a0)      ; type -2?
+04E6  660c        bne.b   $4f4
+04E8  50ed0055    st.b    $55(a5)              ; hybrid: 0x55 = 0xFF
+04EC  20680116    movea.l $116(a0), a0         ; follow the FIRST waveform pointer
+04F0  6000fde0    bra.w   $2d2                 ; and run the ordinary sampled note-on
+04F4  1b7c00010055  move.b #$1, $55(a5)        ; synth: 0x55 = 1
+04FA  43ee17ba    lea.l   $17ba(a6), a1
+050C  92fc0030    suba.w  #$30, a1             ; two octaves down
+051E  42ad001c    clr.l   $1c(a5)              ; no loop
+0522  ...         reset 0x32..0x52, store 0x814, copy 0x12(a0)
+0550  7840        moveq   #$40, d4             ; volume 64
+```
+
+So a **hybrid is its own waveform 0 played as an ordinary one-shot sample**, through the normal
+period table, with the two programs running over the top — the sampled attack is not a separate
+field, it is the first waveform. A **pure synthetic instrument** instead takes its pitch from the
+table with the pointer **backed up by `0x30`**, which is what the two octaves below the origin in
+[11](11-period-tables.md) exist for, gets no loop, and has its state block cleared — including a
+store of `0x814`, the vibrato sine table from [06](06-tick-commands.md), as its default waveform.
+
+`0x55(a5)` also separates them: `1` for synthetic, `0xFF` for hybrid. [08](08-note-on.md) found
+that a **positive** `0x55(a5)` together with an instrument word of `0xFFFF` prevents a note being
+cut off, so that protection covers synthetic instruments and not hybrids.
+
+Both are implemented, and `hybrid_starts_on_its_first_waveform` in `src/replay.rs` pins the
+difference: a hybrid is audible the instant it is triggered, a synthetic instrument is silent until
+its waveform program chooses something, and its period comes from the bottom of the block.

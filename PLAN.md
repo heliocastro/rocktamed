@@ -194,8 +194,9 @@ Ranked by what each would settle, most valuable first.
 2. **Why the per-tick pass needs no track guard** ([13](docs/src/re/13-track-table.md)): its
    handlers touch `0x26(a5)`, past the end of a 16-byte stub, with no check — unlike the per-line
    pass, where every handler that reaches that far does check.
-3. **Hybrid instruments** — `type == -2`, fourteen in the corpus. They share the synthetic
-   instrument's code path; whatever distinguishes their sampled attack is unread.
+3. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
+   and `0x6` ([10](docs/src/re/10-synth.md)): decoded but not implemented, and unused by all 94
+   instruments in the corpus, so there is nothing to check an implementation against.
 4. **Verification against the original under emulation.** Still the honest gap: 22 modules render
    and sound plausible, and not one has been compared against what OctaMED itself produces.
 

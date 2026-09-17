@@ -166,9 +166,11 @@ fn octave_slice(note: u8, kind: u8, total_len: usize) -> (usize, usize, u8) {
 /// The top octave repeats, which is the original's own clamping for notes above its range.
 /// See `docs/src/re/11-period-tables.md`.
 #[rustfmt::skip]
-const PERIODS: [[u16; 64]; 16] = [
+const PERIODS: [[u16; 88]; 16] = [
     // finetune -8
     [
+        3628, 3424, 3232, 3051, 2880, 2718, 2565, 2421, 2285, 2157, 2036, 1922,
+        1814, 1712, 1616, 1525, 1440, 1359, 1283, 1211, 1143, 1079, 1018, 961,
         907, 856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480,
         453, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240,
         226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120,
@@ -178,6 +180,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune -7
     [
+        3588, 3387, 3197, 3017, 2848, 2688, 2537, 2395, 2260, 2133, 2014, 1901,
+        1794, 1693, 1598, 1509, 1424, 1344, 1269, 1197, 1130, 1067, 1007, 950,
         900, 850, 802, 757, 715, 675, 636, 601, 567, 535, 505, 477,
         450, 425, 401, 379, 357, 337, 318, 300, 284, 268, 253, 238,
         225, 212, 200, 189, 179, 169, 159, 150, 142, 134, 126, 119,
@@ -187,6 +191,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune -6
     [
+        3576, 3375, 3186, 3007, 2838, 2679, 2529, 2387, 2253, 2126, 2007, 1894,
+        1788, 1688, 1593, 1504, 1419, 1339, 1264, 1193, 1126, 1063, 1003, 947,
         894, 844, 796, 752, 709, 670, 632, 597, 563, 532, 502, 474,
         447, 422, 398, 376, 355, 335, 316, 298, 282, 266, 251, 237,
         223, 211, 199, 188, 177, 167, 158, 149, 141, 133, 125, 118,
@@ -196,6 +202,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune -5
     [
+        3548, 3349, 3161, 2984, 2816, 2658, 2509, 2368, 2235, 2110, 1991, 1879,
+        1774, 1674, 1580, 1492, 1408, 1329, 1254, 1184, 1118, 1055, 996, 940,
         887, 838, 791, 746, 704, 665, 628, 592, 559, 528, 498, 470,
         444, 419, 395, 373, 352, 332, 314, 296, 280, 264, 249, 235,
         222, 209, 198, 187, 176, 166, 157, 148, 140, 132, 125, 118,
@@ -205,6 +213,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune -4
     [
+        3524, 3326, 3140, 2963, 2797, 2640, 2492, 2352, 2220, 2095, 1978, 1867,
+        1762, 1663, 1570, 1482, 1399, 1320, 1246, 1176, 1110, 1048, 989, 933,
         881, 832, 785, 741, 699, 660, 623, 588, 555, 524, 494, 467,
         441, 416, 392, 370, 350, 330, 312, 294, 278, 262, 247, 233,
         220, 208, 196, 185, 175, 165, 156, 147, 139, 131, 123, 117,
@@ -214,6 +224,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune -3
     [
+        3500, 3304, 3118, 2943, 2778, 2622, 2475, 2336, 2205, 2081, 1964, 1854,
+        1750, 1652, 1559, 1472, 1389, 1311, 1237, 1168, 1102, 1041, 982, 927,
         875, 826, 779, 736, 694, 655, 619, 584, 551, 520, 491, 463,
         437, 413, 390, 368, 347, 328, 309, 292, 276, 260, 245, 232,
         219, 206, 195, 184, 174, 164, 155, 146, 138, 130, 123, 116,
@@ -223,6 +235,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune -2
     [
+        3472, 3277, 3093, 2920, 2756, 2601, 2455, 2317, 2187, 2064, 1949, 1839,
+        1736, 1639, 1547, 1460, 1378, 1301, 1228, 1159, 1094, 1032, 974, 920,
         868, 820, 774, 730, 689, 651, 614, 580, 547, 516, 487, 460,
         434, 410, 387, 365, 345, 325, 307, 290, 274, 258, 244, 230,
         217, 205, 193, 183, 172, 163, 154, 145, 137, 129, 122, 115,
@@ -232,6 +246,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune -1
     [
+        3448, 3254, 3072, 2899, 2737, 2583, 2438, 2301, 2172, 2050, 1935, 1827,
+        1724, 1627, 1536, 1450, 1368, 1292, 1219, 1151, 1086, 1025, 968, 913,
         862, 814, 768, 725, 684, 646, 610, 575, 543, 513, 484, 457,
         431, 407, 384, 363, 342, 323, 305, 288, 272, 256, 242, 228,
         216, 203, 192, 181, 171, 161, 152, 144, 136, 128, 121, 114,
@@ -241,6 +257,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune +0
     [
+        3424, 3232, 3048, 2880, 2712, 2560, 2416, 2280, 2152, 2032, 1920, 1812,
+        1712, 1616, 1524, 1440, 1356, 1280, 1208, 1140, 1076, 1016, 960, 906,
         856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453,
         428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226,
         214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120, 113,
@@ -250,6 +268,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune +1
     [
+        3400, 3209, 3029, 2859, 2699, 2547, 2404, 2269, 2142, 2022, 1908, 1801,
+        1700, 1605, 1515, 1430, 1349, 1274, 1202, 1135, 1071, 1011, 954, 901,
         850, 802, 757, 715, 674, 637, 601, 567, 535, 505, 477, 450,
         425, 401, 379, 357, 337, 318, 300, 284, 268, 253, 239, 225,
         213, 201, 189, 179, 169, 159, 150, 142, 134, 126, 119, 113,
@@ -259,6 +279,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune +2
     [
+        3376, 3187, 3008, 2839, 2680, 2529, 2387, 2253, 2127, 2007, 1895, 1788,
+        1688, 1593, 1504, 1419, 1340, 1265, 1194, 1127, 1063, 1004, 947, 894,
         844, 796, 752, 709, 670, 632, 597, 563, 532, 502, 474, 447,
         422, 398, 376, 355, 335, 316, 298, 282, 266, 251, 237, 224,
         211, 199, 188, 177, 167, 158, 149, 141, 133, 125, 118, 112,
@@ -268,6 +290,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune +3
     [
+        3352, 3164, 2986, 2819, 2660, 2511, 2370, 2237, 2112, 1993, 1881, 1776,
+        1676, 1582, 1493, 1409, 1330, 1256, 1185, 1119, 1056, 997, 941, 888,
         838, 791, 746, 704, 665, 628, 592, 559, 528, 498, 470, 444,
         419, 395, 373, 352, 332, 314, 296, 280, 264, 249, 235, 222,
         209, 198, 187, 176, 166, 157, 148, 140, 132, 125, 118, 111,
@@ -277,6 +301,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune +4
     [
+        3328, 3141, 2965, 2799, 2641, 2493, 2353, 2221, 2097, 1979, 1868, 1763,
+        1664, 1571, 1482, 1399, 1321, 1247, 1177, 1111, 1048, 989, 934, 881,
         832, 785, 741, 699, 660, 623, 588, 555, 524, 495, 467, 441,
         416, 392, 370, 350, 330, 312, 294, 278, 262, 247, 233, 220,
         208, 196, 185, 175, 165, 156, 147, 139, 131, 124, 117, 110,
@@ -286,6 +312,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune +5
     [
+        3304, 3119, 2944, 2778, 2622, 2475, 2336, 2205, 2081, 1965, 1854, 1750,
+        1652, 1559, 1472, 1389, 1311, 1238, 1168, 1103, 1041, 982, 927, 875,
         826, 779, 736, 694, 655, 619, 584, 551, 520, 491, 463, 437,
         413, 390, 368, 347, 328, 309, 292, 276, 260, 245, 232, 219,
         206, 195, 184, 174, 164, 155, 146, 138, 130, 123, 116, 109,
@@ -295,6 +323,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune +6
     [
+        3280, 3096, 2922, 2758, 2603, 2457, 2319, 2189, 2066, 1950, 1841, 1738,
+        1640, 1548, 1461, 1379, 1302, 1229, 1160, 1095, 1033, 975, 920, 869,
         820, 774, 730, 689, 651, 614, 580, 547, 516, 487, 460, 434,
         410, 387, 365, 345, 325, 307, 290, 274, 258, 244, 230, 217,
         205, 193, 183, 172, 163, 154, 145, 137, 129, 122, 115, 109,
@@ -304,6 +334,8 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
     // finetune +7
     [
+        3256, 3073, 2901, 2738, 2584, 2439, 2302, 2173, 2051, 1936, 1827, 1725,
+        1628, 1537, 1450, 1369, 1292, 1220, 1151, 1087, 1026, 968, 914, 862,
         814, 768, 725, 684, 646, 610, 575, 543, 513, 484, 457, 431,
         407, 384, 363, 342, 323, 305, 288, 272, 256, 242, 228, 216,
         204, 192, 181, 171, 161, 152, 144, 136, 128, 121, 114, 108,
@@ -313,11 +345,27 @@ const PERIODS: [[u16; 64]; 16] = [
     ],
 ];
 
+/// Where the original's pointer lands inside a table: 24 words in, leaving two octaves below it
+/// that only a synthetic instrument and the high instrument types reach.
+const PERIOD_ORIGIN: usize = 24;
+
 /// The period for a note, at a finetune. `index` is zero-based: the caller has already taken one
 /// off a note number, exactly as the original does before its own lookup.
 fn period_for(index: u8, finetune: i8) -> u16 {
-    let table = &PERIODS[(finetune.clamp(-8, 7) + 8) as usize];
-    table.get(index as usize).copied().unwrap_or(0)
+    period_at(PERIOD_ORIGIN + index as usize, finetune)
+}
+
+/// The period two octaves lower, as a synthetic instrument sees it: the original backs its table
+/// pointer up by `0x30` before indexing, which is what the two octaves below the origin are for.
+fn period_for_synth(index: u8, finetune: i8) -> u16 {
+    period_at(index as usize, finetune)
+}
+
+fn period_at(index: usize, finetune: i8) -> u16 {
+    PERIODS[(finetune.clamp(-8, 7) + 8) as usize]
+        .get(index)
+        .copied()
+        .unwrap_or(0)
 }
 
 /// One track's playing state.
@@ -900,6 +948,9 @@ impl Player {
             return;
         }
 
+        // A synthetic instrument pitches two octaves lower, and a hybrid plays its first
+        // waveform as an ordinary one-shot sample while its programs run.
+        let hybrid = matches!(self.sample(slot).map(|s| s.raw_type), Some(-2));
         // A multi-octave instrument is one buffer sliced by powers of two, and the octave also
         // picks a different entry in the period table.
         let note = transposed.clamp(1, 63) as u8;
@@ -910,6 +961,16 @@ impl Player {
             Some((SampleData::MultiOctave { .. }, kind)) => {
                 let (start, len, index) = octave_slice(note, (kind & 0x0F) as u8, total);
                 (start, len, period_for(index, finetune))
+            }
+            Some((SampleData::Synth(_), _)) => {
+                (0, total, period_for_synth(note.saturating_sub(1), finetune))
+            }
+            Some((SampleData::Hybrid(d), _)) => {
+                // Its attack is waveform 0, played through the ordinary period table.
+                match Synth(d).waveform(0) {
+                    Some((start, len)) => (start, len, period),
+                    None => (0, total, period),
+                }
             }
             _ => (0, total, period),
         };
@@ -949,6 +1010,9 @@ impl Player {
 
         channel.synth = synthetic;
         if synthetic {
+            // A hybrid keeps the sample it was just given; a pure synth has nothing until its
+            // waveform program picks something.
+            channel.playing = hybrid && channel.end > channel.start;
             channel.synth_volume = MAX_VOLUME;
             channel.volume_slide = 0;
             channel.volume_pc = 0;
@@ -959,8 +1023,6 @@ impl Player {
             channel.wave_count = 1;
             channel.volume_speed = volume_speed;
             channel.wave_speed = wave_speed;
-            // Nothing is audible until the waveform program picks a waveform.
-            channel.playing = false;
         }
     }
 
@@ -1461,8 +1523,17 @@ mod tests {
             "out of range is silence, not a wrapped index"
         );
 
+        // Indices are into the whole block now, so the origin has to be added.
         let centre = &PERIODS[8];
-        assert_eq!(centre[24..36], centre[36..48], "the top octave repeats");
+        assert_eq!(centre[PERIOD_ORIGIN], 856, "the origin is C-1");
+        assert_eq!(
+            centre[PERIOD_ORIGIN + 24..][..12],
+            centre[PERIOD_ORIGIN + 36..][..12],
+            "the top octave repeats"
+        );
+        // Two octaves sit below the origin, for synthetic instruments to reach.
+        assert_eq!(period_for_synth(0, 0), 3424, "two octaves below C-1");
+        assert_eq!(period_for_synth(PERIOD_ORIGIN as u8, 0), period_for(0, 0));
         // Finetune detunes monotonically across the whole range.
         for ft in -8..7i8 {
             assert!(
@@ -1662,6 +1733,67 @@ mod tests {
             },
         );
         assert_eq!((p.echo_shift(), p.separation()), (Some(1), -4));
+    }
+
+    /// A hybrid instrument starts on its first waveform as an ordinary sample, where a pure
+    /// synthetic instrument is silent until its waveform program chooses one.
+    #[test]
+    fn hybrid_starts_on_its_first_waveform() {
+        fn synth_body() -> Vec<u8> {
+            let mut body = vec![0u8; 0x200];
+            body[Synth::WAVE_COUNT - 6..][..2].copy_from_slice(&1u16.to_be_bytes());
+            body[Synth::WAVE_POINTERS - 6..][..4].copy_from_slice(&0x11Au32.to_be_bytes());
+            body[0x11A - 6..][..2].copy_from_slice(&4u16.to_be_bytes());
+            body[Synth::VOLUME_SPEED - 6] = 1;
+            body[Synth::WAVE_SPEED - 6] = 1;
+            body
+        }
+        fn play(kind: i16) -> Player {
+            let mut module = Module::parse(&synthetic_mmd0()).expect("parse");
+            module.samples[0] = Some(crate::mmd::Sample {
+                raw_type: kind,
+                stereo: false,
+                data: if kind == -2 {
+                    SampleData::Hybrid(synth_body())
+                } else {
+                    SampleData::Synth(synth_body())
+                },
+            });
+            module.blocks[0].notes[0] = Note {
+                note: 25,
+                instrument: 1,
+                command: 0,
+                data: 0,
+            };
+            let mut p = Player::new(module, 44_100);
+            p.do_tick();
+            p
+        }
+
+        let hybrid = play(-2);
+        assert!(
+            hybrid.channels[0].playing,
+            "a hybrid plays its attack straight away"
+        );
+        assert_eq!(hybrid.channels[0].end - hybrid.channels[0].start, 8);
+
+        let synth = play(-1);
+        assert!(
+            synth.channels[0].synth,
+            "the synth programs are armed either way"
+        );
+        // A synth pitches from the bottom of the block, two octaves below a sample's origin.
+        let (note, ft) = (synth.channels[0].note, synth.channels[0].finetune);
+        assert_eq!(
+            synth.channels[0].period,
+            period_for_synth(note - 1, ft),
+            "note {note} finetune {ft}: sample period would be {}",
+            period_for(note - 1, ft)
+        );
+        assert!(
+            synth.channels[0].period > period_for(note - 1, ft) * 3,
+            "two octaves below is four times the period"
+        );
     }
 
     #[test]

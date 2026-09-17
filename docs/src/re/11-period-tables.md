@@ -39,9 +39,10 @@ That is the classic Amiga period table: index 1 is `856`, C-1 in ProTracker term
 
 Three things fall out of the layout:
 
-- **The pointer does not point at the start of its block.** It lands 24 words in, and `0x034E`'s
-  `suba.w #$30, a1` — 48 bytes, 24 words — is the note-on stepping *back* to the block start for
-  instrument types 7 and above. The two octaves before the pointer exist for exactly that.
+- **The pointer does not point at the start of its block.** It lands 24 words in, and two separate
+  sites step back over that: `0x034E` for instrument types 7 and above, and `0x050C` for every
+  synthetic instrument ([10](10-synth.md)). The two octaves before the pointer are what a synth
+  pitches from, which is why they are there.
 - **The top octave repeats.** From the pointer, indices 0–47 descend properly and then the last
   twelve values repeat for the rest of the block. That is the original's own clamping for notes
   above its range, not corruption, and it is reproduced rather than corrected.
