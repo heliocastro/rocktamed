@@ -379,6 +379,17 @@ fn period_at(index: usize, finetune: i8) -> u16 {
         .unwrap_or(0)
 }
 
+/// Where playback has reached. Cheap to copy, so a UI can read it every frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Playhead {
+    /// Index into the song order, which is not the block number.
+    pub order: usize,
+    /// The block being played, or `None` past the end of the song.
+    pub block: Option<u16>,
+    pub line: usize,
+    pub tick: u8,
+}
+
 /// The blocks a song plays, in order.
 ///
 /// `MMD2` and `MMD3` order named play sequences with a section table, and a section may name any
@@ -571,6 +582,16 @@ impl Player {
 
     pub fn is_stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Where playback has reached.
+    pub fn playhead(&self) -> Playhead {
+        Playhead {
+            order: self.position,
+            block: self.order.get(self.position).copied(),
+            line: self.line,
+            tick: self.tick,
+        }
     }
 
     /// Echo attenuation, as the right shift the original mixer applies to the delayed signal.
@@ -1988,6 +2009,29 @@ mod tests {
         p.line_command(0, close);
         assert_eq!(p.advance, Advance::Continue, "the third pass falls through");
         assert_eq!(p.loop_count, 0);
+    }
+
+    /// A UI reads the playhead every frame, so it has to mean something at every tick, not only
+    /// on a line boundary.
+    #[test]
+    fn playhead_follows_playback() {
+        let mut p = audible(44_100);
+        let start = p.playhead();
+        assert_eq!((start.order, start.line, start.tick), (0, 0, 0));
+        assert!(start.block.is_some(), "the block, not the order index");
+
+        p.do_tick();
+        assert_eq!(p.playhead().tick, 1, "the tick advances inside a line");
+
+        // Run out the line and the line number moves on.
+        for _ in 0..p.ticks_per_line {
+            p.do_tick();
+        }
+        let later = p.playhead();
+        assert!(
+            later.line > 0 || later.order > 0,
+            "playback did not advance: {later:?}"
+        );
     }
 
     #[test]
