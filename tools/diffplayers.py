@@ -31,6 +31,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from disasm import load
 
 PLAYERS = ("Player_std", "Player_8", "Player_mix", "Player_midi")
+# A channel's first sixteen bytes are all a voiceless track gets; see docs/src/re/13-track-table.md.
+STUB_SIZE = 0x10
+CHANNEL_OFFSET = re.compile(r"\$([0-9a-f]+)\(a5\)")
 # "$1234", "$1234.l", "$1234(pc)", "$1234(pc, d0.w)" -- all position, not behaviour.
 # A whole operand that is an address: "$1234", "$1234.l", "$1234(pc, d0.w)".
 # Deliberately not "$2ff(a4)" -- a register offset is state layout, and it is compared.
@@ -140,6 +143,36 @@ def selfcheck(distdir):
             continue
         assert blind(std[key]) == blind(midi[key]), f"Player_midi diverges at {key}"
     print(f"ok Player_midi matches Player_std on {len(shared) - 1} shared commands")
+
+    # A track with no voice of its own is given a 16-byte stub (docs/src/re/13-track-table.md),
+    # so in the players that can be handed more tracks than they have voices, a *per-line* handler
+    # reaching past offset 0x10 of a channel checks the track first: Player_std against a literal
+    # 4, Player_mix against its configured voice count. Player_8 never checks -- every track it
+    # takes has a voice -- and the per-tick pass does not check either, which is a separate
+    # question.
+    for name in ("Player_std", "Player_mix"):
+        deep_handlers = 0
+        for (which, command), lines in sorted(tables[name].items()):
+            if which != "line":
+                continue
+            deep = [
+                int(m, 16)
+                for line in lines
+                for m in CHANNEL_OFFSET.findall(line)
+                if int(m, 16) >= STUB_SIZE
+            ]
+            if not deep:
+                continue
+            deep_handlers += 1
+            guarded = any("d7" in line and line.startswith("cmp") for line in lines)
+            assert guarded, (
+                f"{name} line 0x{command:02X} touches {[hex(o) for o in deep]} "
+                f"without checking the track against the voice count"
+            )
+        assert deep_handlers >= 2, (
+            f"{name}: expected at least two deep handlers, found {deep_handlers}"
+        )
+    print("ok every handler reaching past a channel stub checks the track first")
 
 
 if __name__ == "__main__":

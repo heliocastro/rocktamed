@@ -191,9 +191,9 @@ Ranked by what each would settle, most valuable first.
    [15](docs/src/re/15-echo.md) the echo, but the volume tables, the pan word and the echo buffer
    length are all allocated by the editor, so three exact curves are outside the overlays. Getting
    them means unpacking the main executable.
-2. **The 16-byte track stubs** at hunk 1 `0x0350`–`0x0710`
-   ([13](docs/src/re/13-track-table.md)): sixty of them, one per silent track, and which four
-   fields of a channel a silent track still needs is not established.
+2. **Why the per-tick pass needs no track guard** ([13](docs/src/re/13-track-table.md)): its
+   handlers touch `0x26(a5)`, past the end of a 16-byte stub, with no check — unlike the per-line
+   pass, where every handler that reaches that far does check.
 3. **Hybrid instruments** — `type == -2`, fourteen in the corpus. They share the synthetic
    instrument's code path; whatever distinguishes their sampled attack is unread.
 4. **Verification against the original under emulation.** Still the honest gap: 22 modules render
