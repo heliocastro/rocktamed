@@ -379,6 +379,33 @@ fn period_at(index: usize, finetune: i8) -> u16 {
         .unwrap_or(0)
 }
 
+/// The blocks a song plays, in order.
+///
+/// `MMD2` and `MMD3` order named play sequences with a section table, and a section may name any
+/// sequence and may repeat one; `MMD0` and `MMD1` have a single unnamed sequence and no table.
+/// Taking the first sequence and stopping is wrong for both a song whose sections repeat and a
+/// song whose first section is not sequence zero.
+fn song_order(module: &Module) -> Vec<u16> {
+    if !module.song.sections.is_empty() {
+        let order: Vec<u16> = module
+            .song
+            .sections
+            .iter()
+            .filter_map(|s| module.song.sequences.get(*s as usize))
+            .flat_map(|s| s.blocks.iter().copied())
+            .collect();
+        if !order.is_empty() {
+            return order;
+        }
+    }
+    module
+        .song
+        .sequences
+        .first()
+        .map(|s| s.blocks.clone())
+        .unwrap_or_default()
+}
+
 /// One track's playing state.
 ///
 /// Field names follow the specification's vocabulary, not `Player_std`'s offsets: spec §1.2 keeps
@@ -502,12 +529,7 @@ pub struct Player {
 
 impl Player {
     pub fn new(module: Module, sample_rate: u32) -> Self {
-        let order = module
-            .song
-            .sequences
-            .first()
-            .map(|s| s.blocks.clone())
-            .unwrap_or_default();
+        let order = song_order(&module);
         let tracks = module.song.num_tracks.max(4) as usize;
         // MMD2 and MMD3 carry a stereo position per track; older formats centre everything.
         let pans = module.song.track_pans.clone();
@@ -1888,6 +1910,41 @@ mod tests {
         p.set_tempo(6);
         assert_eq!(p.ticks_per_line, 6);
         assert!((p.sample_rate / p.frames_per_tick - 50.0).abs() < 0.001);
+    }
+
+    /// MMD2 and MMD3 order their play sequences with a section table, and a section may name any
+    /// sequence and may repeat one. Eight modules in the corpus play a different song under the
+    /// two readings, and one of them starts at sequence 6.
+    #[test]
+    fn sections_order_the_song() {
+        use crate::mmd::PlaySeq;
+        let mut module = Module::parse(&synthetic_mmd0()).expect("parse");
+        module.song.sequences = vec![
+            PlaySeq {
+                name: String::new(),
+                blocks: vec![0],
+            },
+            PlaySeq {
+                name: String::new(),
+                blocks: vec![1, 2],
+            },
+        ];
+
+        // No section table: the first sequence, as MMD0 and MMD1 have it.
+        module.song.sections = vec![];
+        assert_eq!(song_order(&module), vec![0]);
+
+        // A section table names sequences, in its own order, and may repeat one.
+        module.song.sections = vec![1, 0, 1];
+        assert_eq!(song_order(&module), vec![1, 2, 0, 1, 2]);
+
+        // A section naming a sequence that is not there contributes nothing.
+        module.song.sections = vec![9];
+        assert_eq!(
+            song_order(&module),
+            vec![0],
+            "falls back rather than playing silence"
+        );
     }
 
     #[test]

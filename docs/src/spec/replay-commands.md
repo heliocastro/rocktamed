@@ -65,6 +65,13 @@ treat an unhandled command as an error. Command numbers `0x23`, `0x25`, `0x2C` a
 real modules and no shipped player implements any of them
 ([RE log 16](../re/16-write-only.md)).
 
+2.6. **Song order.** `MMD2` and `MMD3` order their play sequences with a section table; each entry
+names a sequence, entries MAY repeat a sequence, and the song is the concatenation of the sequences
+named, in table order. `MMD0` and `MMD1` carry a single unnamed sequence and no table. An
+implementation MUST honour the table where one is present: taking the first sequence and stopping
+plays the wrong song for any module whose sections repeat or whose first section is not sequence
+zero.
+
 ## 3. Song flags
 
 3.1. Two bits of the song settings byte are behavioural and MUST be honoured:

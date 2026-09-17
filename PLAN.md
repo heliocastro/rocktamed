@@ -91,18 +91,22 @@ carried, and a test renders the same module in 1-, 7-, 64- and 333-frame chunks 
 output is identical to one large call.
 
 Where the specification leaves something open the choice is marked `ponytail:` in the source rather
-than hidden. Open at present: the two tempo constants — which the editor writes at run time and are **not** in
-the overlays (spec §6), the finetune index into the period tables
-([RE log 11](docs/src/re/11-period-tables.md)), and the parts of the synthetic instrument interpreter whose consumers are not traced: the
-waveform-as-envelope commands and the pitch modulation ([RE log 10](docs/src/re/10-synth.md)).
+than hidden. Open at present: the factor of four in the BPM tempo path
+([19](docs/src/re/19-tempo-constants.md)), the mixer's gain law and echo, which are editor-supplied
+and out of scope for Phase 2 ([14](docs/src/re/14-mixing-loop.md), [15](docs/src/re/15-echo.md)),
+and the synthetic instrument's waveform-as-envelope commands, which no module to hand uses
+([10](docs/src/re/10-synth.md)).
 
 The core applies a fixed quarter-scale mix headroom — Paula sums four channels, so four channels
 cannot clip — and does not otherwise manage loudness. That belongs to whatever drives it.
 
 - [x] sequencing, the per-line and per-tick command set, 8-bit sample playback
 - [x] offline rendering to WAV, with no audio dependency
-- [x] parses and renders 22 real modules — `MMD1`, `MMD2` and `MMD3`; 8-bit, 16-bit,
-  multi-octave and synthetic instruments
+- [x] parses and renders 679 real modules — `MMD1`, `MMD2` and `MMD3`; 8-bit, 16-bit,
+  multi-octave, synthetic and hybrid instruments
+- [x] the tempo scales, from the constants recovered in Phase 2
+- [x] song order from the `MMD2`/`MMD3` section table
+- [ ] audit the core against the replay specification, clause by clause
 - [ ] verify against the same modules rendered by the original under emulation
 
 ### Phase 4 — audio output
