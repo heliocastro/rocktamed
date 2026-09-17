@@ -54,6 +54,8 @@ player MUST NOT run the per-tick pass, and MUST NOT trigger the note at tick 0.
 2.5. The accumulated value is a **three-way selector**, not a flag: positive suppresses the channel
 for that line, zero selects the per-tick pass of §5, and negative selects a **parallel MIDI pass**
 in which the same command numbers carry different meanings ([RE log 18](../re/18-midi-pass.md)).
+A player with MIDI output sets it negative once per tick, before dispatch, for any channel holding
+a MIDI note or belonging to a track with no hardware voice.
 An implementation without MIDI output MUST treat a negative value as it treats a positive one.
 Because the two passes overlap, a command number alone does not determine behaviour: `0x0A` is a
 volume slide in §5 and Polyphonic Key Pressure in the MIDI pass, `0x0E` and `0x04` likewise.
