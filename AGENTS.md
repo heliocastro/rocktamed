@@ -75,7 +75,9 @@ table in the same commit that introduces it.
 
 - Standard library first. A dependency needs a justification in `PLAN.md`.
 - No speculative abstraction. The smallest thing that works, then stop.
-- Non-trivial logic ships with a test in the same commit.
+- Non-trivial logic ships with a test in the same commit. The audio adapter's own tests live in
+  `src/bin/play.rs` and need `cargo test --features audio`; plain `cargo test` must stay
+  dependency-free.
 - Reverse-engineering scripts live in `tools/`, are Python, stay standard-library-only unless a
   dependency is listed above, and carry a `--selfcheck` mode that asserts against the real
   binaries. Run `uv tool run ruff format` and `uv tool run ruff check` on them before committing.

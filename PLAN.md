@@ -109,7 +109,7 @@ cannot clip — and does not otherwise manage loudness. That belongs to whatever
 - [x] audit the core against the replay specification, clause by clause
 - [ ] verify against the same modules rendered by the original under emulation
 
-### Phase 4 — audio output
+### Phase 4 — audio output (done)
 
 `cpal` (Apache-2.0) is the choice: it is the portable, callback-based option, it is the one the Rust
 audio ecosystem actually standardised on, and it pulls in no runtime.
@@ -119,29 +119,31 @@ renderer build and run with no dependencies at all:
 
 ```
 cargo test                                              # no dependencies
+cargo test --features audio                             # plus the adapter's own tests
 cargo run --bin rocktamed-render -- song.med out.wav    # no dependencies
 cargo run --features audio --bin rocktamed-play -- song.med
 ```
 
-The adapter is `Player::render` called from cpal's callback and nothing else — the core already
-renders into a caller-supplied buffer at the device's own rate, so there is no conversion and no
-lock. The three constraints that shaped the core:
+The core renders interleaved stereo `f32` at whatever rate it is handed, so the adapter bridges
+only the three things the **device** chooses and the core does not:
 
-- **The replay core owns no I/O and no audio thread.** Its whole interface is
-  `render(&mut self, out: &mut [f32])`, filling an interleaved stereo buffer. Phase 4 is then a thin
-  adapter, and the core stays testable, deterministic and offline-renderable with zero audio
-  dependencies. Rendering a module to a WAV file is the Phase 3 test harness and needs no device.
-- **The callback picks the buffer size and the sample rate, not us.** A buffer is not a whole tick
-  and may not be a whole number of ticks, so the core carries an explicit tick remainder across
-  calls and must accept any output rate. Amiga periods are converted against the Paula clock
-  (3546895 Hz PAL, 3579545 Hz NTSC) into a per-channel step at the *output* rate; a fixed internal
-  rate with resampling on top would bake in a resampler nobody asked for.
-- **The callback runs on a realtime thread**, so `render` allocates nothing, locks nothing, and does
-  no I/O. Editor-to-player messages therefore cross a wait-free queue, not a `Mutex`. Which queue is
-  deliberately left open — it is a Phase 4 decision, and the only Phase 3 obligation is that all
-  mutable player state sits behind one owner so a queue can be dropped in front of it.
+- **Sample format.** `F32`, `I16` and `U16`, through one generic stream function, rather than only
+  the format the machine in front of us happens to use.
+- **Channel count.** A mono device gets the two sides summed — not the left one only, which is the
+  easy mistake. Two or more get the pair, and anything past the pair stays silent: this is a stereo
+  player and inventing a surround layout would be worse than silence. The machine this was written
+  on has a four-channel interface at 192 kHz, which an earlier version of the adapter refused
+  outright with "need a stereo device".
+- **Buffer size.** The callback renders through a scratch buffer allocated once, outside; a callback
+  asking for more frames than it holds is served in several passes. That is only safe because the
+  core carries its tick remainder across calls, which is what
+  `buffer_size_does_not_change_the_output` exists to protect.
 
-Sample format is `f32` internally; conversion to whatever the device wants happens in the adapter.
+Nothing in the callback allocates, locks or does I/O.
+
+- [x] the adapter, across sample formats and channel counts
+- [x] played on a real device — a 4-channel interface at 192 kHz, no stream errors
+- [ ] heard against the original; see the emulator item under Phase 3
 
 ### Phase 5 — editor UI
 
@@ -196,7 +198,7 @@ It is split three ways, and the split is load-bearing:
   - [x] revalidate the format against the binaries
   - [x] read the last unread branches, and declare the editor-supplied constants out of scope
 - [ ] Phase 3 — replay core (playing; unverified against the original)
-- [ ] Phase 4 — audio output (`cpal` wired in behind the `audio` feature)
+- [x] Phase 4 — audio output
 - [ ] Phase 5 — editor UI
 
 ## Where to pick up
@@ -215,8 +217,8 @@ Phase 2 is closed; everything below belongs to Phase 3 or later. Ranked.
 3. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
    and `0x6` ([10](docs/src/re/10-synth.md)): decoded, not implemented, and unused by all 94
    instruments in the corpus, so there is nothing to check an implementation against.
-4. **Phase 4 and 5** proper — the audio adapter already exists behind the `audio` feature, and the
-   editor has not been started.
+4. **Phase 5**, the editor, which has not been started. `egui` on `wgpu` is the plan; a tracker
+   screen is a grid of monospace cells redrawn every frame, which is immediate mode's shape.
 
 ## Test material
 
