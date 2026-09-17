@@ -106,7 +106,7 @@ cannot clip — and does not otherwise manage loudness. That belongs to whatever
   multi-octave, synthetic and hybrid instruments
 - [x] the tempo scales, from the constants recovered in Phase 2
 - [x] song order from the `MMD2`/`MMD3` section table
-- [ ] audit the core against the replay specification, clause by clause
+- [x] audit the core against the replay specification, clause by clause
 - [ ] verify against the same modules rendered by the original under emulation
 
 ### Phase 4 — audio output

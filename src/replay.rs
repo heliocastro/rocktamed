@@ -492,6 +492,8 @@ enum Advance {
     Break(u16),
     /// Not portable (spec §7.1), but nothing plays without it.
     Jump(u16),
+    /// Spec §4.4: back to the recorded loop start, on this line only.
+    Loop,
     Stop,
 }
 
@@ -690,12 +692,11 @@ impl Player {
                 }
                 return;
             }
+            Advance::Loop => {
+                self.line = self.loop_line;
+                return;
+            }
             Advance::Continue => {}
-        }
-        if self.loop_count > 0 {
-            self.loop_count -= 1;
-            self.line = self.loop_line;
-            return;
         }
         self.line += 1;
         let lines = self.block().map(|b| b.lines as usize).unwrap_or(0);
@@ -730,13 +731,19 @@ impl Player {
             // §4.3 finetune, only inside the two valid ranges.
             0x15 if arg <= 0x07 || arg >= 0xF8 => self.channels[track].finetune = arg as i8,
             // §4.4 block loop.
+            // §4.4 block loop. The jump belongs to the line carrying the command, not to every
+            // line while a counter happens to be running.
             0x16 => {
                 if arg == 0 {
                     self.loop_line = self.line;
                 } else if self.loop_count > 0 {
-                    // counting down; end_of_line does the jump
+                    self.loop_count -= 1;
+                    if self.loop_count > 0 {
+                        self.advance = Advance::Loop;
+                    }
                 } else {
                     self.loop_count = arg;
+                    self.advance = Advance::Loop;
                 }
             }
             // §4.5 sample start offset, in units of 256 bytes, applied at the next note-on.
@@ -1945,6 +1952,42 @@ mod tests {
             vec![0],
             "falls back rather than playing silence"
         );
+    }
+
+    /// A block loop jumps from the line that carries the command, and does it a bounded number
+    /// of times. The previous implementation jumped from *every* line while the counter was
+    /// running, which turned one loop into a stuck song.
+    #[test]
+    fn block_loop_repeats_a_bounded_number_of_times() {
+        let mut p = player(44_100);
+        p.line = 4;
+        p.line_command(
+            0,
+            Note {
+                command: 0x16,
+                data: 0x00,
+                ..Note::default()
+            },
+        );
+        assert_eq!(p.loop_line, 4);
+        assert_eq!(p.advance, Advance::Continue, "the loop start does not jump");
+
+        // Two repeats from line 8, then the song carries on.
+        p.line = 8;
+        let close = Note {
+            command: 0x16,
+            data: 0x02,
+            ..Note::default()
+        };
+        for pass in 0..2 {
+            p.advance = Advance::Continue;
+            p.line_command(0, close);
+            assert_eq!(p.advance, Advance::Loop, "pass {pass} should jump back");
+        }
+        p.advance = Advance::Continue;
+        p.line_command(0, close);
+        assert_eq!(p.advance, Advance::Continue, "the third pass falls through");
+        assert_eq!(p.loop_count, 0);
     }
 
     #[test]
