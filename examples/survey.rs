@@ -26,6 +26,8 @@ struct Totals {
     formats: BTreeMap<String, usize>,
     instruments: BTreeMap<&'static str, usize>,
     commands: BTreeMap<u8, usize>,
+    /// Modules that did not come back out of `save` as the bytes that went in.
+    unstable: Vec<String>,
 }
 
 fn main() {
@@ -53,6 +55,15 @@ fn main() {
                 continue;
             }
         };
+
+        // Saving an untouched module has to return the file it came from. This is the one check
+        // that covers every cell of every block in the corpus at once: a packing bug anywhere
+        // shows up as a byte that moved.
+        match module.save() {
+            Ok(out) if out == raw => {}
+            Ok(_) => totals.unstable.push(format!("{name}: bytes moved")),
+            Err(e) => totals.unstable.push(format!("{name}: {e}")),
+        }
 
         *totals
             .formats
@@ -100,4 +111,8 @@ fn main() {
         .map(|(c, n)| format!("{c:02X}:{n}"))
         .collect();
     println!("commands: {}", commands.join(" "));
+    println!("{} modules did not survive a save", totals.unstable.len());
+    for what in &totals.unstable {
+        println!("  save: {what}");
+    }
 }

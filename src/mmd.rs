@@ -60,6 +60,13 @@ pub enum Error {
     BadMagic([u8; 4]),
     /// A structure claimed to live outside the file.
     Truncated { what: &'static str, offset: usize },
+    /// A cell holds something the module's own format has no room for: an `MMD0` command above
+    /// `0x0F`, say. Saving would have to change the format, which is not this function's job.
+    Unwritable {
+        block: usize,
+        line: usize,
+        track: usize,
+    },
 }
 
 impl fmt::Display for Error {
@@ -69,6 +76,10 @@ impl fmt::Display for Error {
             Error::Truncated { what, offset } => {
                 write!(f, "{what} at offset {offset:#x} runs past end of file")
             }
+            Error::Unwritable { block, line, track } => write!(
+                f,
+                "block {block} line {line} track {track} does not fit this module's format"
+            ),
         }
     }
 }
@@ -215,9 +226,23 @@ pub struct Block {
     pub tracks: u16,
     pub lines: u16,
     pub notes: Vec<Note>,
+    /// Where this block's cells were read from, as an offset into [`Module::image`] and the
+    /// number of bytes each cell occupies there. `None` for a block that did not come from a
+    /// file, which is what [`Module::save`] skips.
+    pub(crate) source: Option<(usize, usize)>,
 }
 
 impl Block {
+    /// An empty block of the given size, not backed by any file.
+    pub fn new(tracks: u16, lines: u16) -> Block {
+        Block {
+            tracks,
+            lines,
+            notes: vec![Note::default(); tracks as usize * lines as usize],
+            ..Block::default()
+        }
+    }
+
     pub fn note(&self, line: usize, track: usize) -> Option<Note> {
         Some(*self.notes.get(self.index(line, track)?)?)
     }
@@ -341,9 +366,26 @@ pub struct Module {
     pub samples: Vec<Option<Sample>>,
     pub name: Option<String>,
     pub annotation: Option<String>,
+    /// The file exactly as it was read. Saving patches this rather than rebuilding it; see
+    /// [`Module::save`].
+    image: Vec<u8>,
 }
 
 impl Module {
+    /// A module held only in memory: no file behind it, so [`Module::save`] has nothing to patch
+    /// and leaves it alone. The editor uses this for a module that was never opened.
+    pub fn empty(format: Format) -> Self {
+        Module {
+            format,
+            song: Song::default(),
+            blocks: Vec::new(),
+            samples: Vec::new(),
+            name: None,
+            annotation: None,
+            image: Vec::new(),
+        }
+    }
+
     /// Parse a whole module image.
     pub fn parse(data: &[u8]) -> Result<Self> {
         let c = Cursor { data };
@@ -369,6 +411,7 @@ impl Module {
             samples,
             name,
             annotation,
+            image: data.to_vec(),
         })
     }
 
@@ -512,6 +555,7 @@ impl Module {
         block.tracks = tracks;
         block.lines = lines;
         block.notes = raw.chunks_exact(stride).map(decode_note).collect();
+        block.source = Some((body, stride));
         Ok(block)
     }
 
@@ -531,6 +575,44 @@ impl Module {
             .collect()
     }
 
+    /// The module as a file, with the edited cells patched into the image it was parsed from.
+    ///
+    /// This is not a *writer*: it cannot build a module that was not read from a file, and it
+    /// cannot change anything whose size is stored somewhere else — block dimensions, the
+    /// instrument list, the play sequence, names. What it can do is change notes without
+    /// disturbing a single byte it does not own, which keeps everything this reader does not
+    /// model — instrument extensions, the palette, the editor's own state — exactly as OctaMED
+    /// left it.
+    ///
+    // ponytail: patch-in-place; a real serialiser is needed the day the editor can add a block.
+    /// A cell is only rewritten when it differs from what is already in the image, so a module
+    /// saved without edits is byte-for-byte the file that was opened.
+    pub fn save(&self) -> Result<Vec<u8>> {
+        let mut out = self.image.clone();
+        for (b, block) in self.blocks.iter().enumerate() {
+            let Some((body, stride)) = block.source else {
+                continue;
+            };
+            for (i, note) in block.notes.iter().enumerate() {
+                let at = body + i * stride;
+                let old = out.get(at..at + stride).ok_or(Error::Truncated {
+                    what: "block notes",
+                    offset: at,
+                })?;
+                if decode_note(old) == *note {
+                    continue;
+                }
+                let new = encode_note(*note, stride).ok_or(Error::Unwritable {
+                    block: b,
+                    line: i / block.tracks.max(1) as usize,
+                    track: i % block.tracks.max(1) as usize,
+                })?;
+                out[at..at + stride].copy_from_slice(&new);
+            }
+        }
+        Ok(out)
+    }
+
     /// `MMD0exp`: the extension block that carries the song name and the annotation text.
     fn parse_expdata(c: &Cursor, at: Option<usize>) -> Result<(Option<String>, Option<String>)> {
         let Some(at) = at else {
@@ -546,6 +628,32 @@ impl Module {
             None => None,
         };
         Ok((name, annotation))
+    }
+}
+
+/// Repack one cell, or `None` when the format cannot hold it.
+///
+/// The inverse of [`decode_note`]. `MMD0`'s four-bit command is the only field narrow enough to
+/// refuse anything a user can type; the rest of the range is unreachable from the editor, but the
+/// check costs nothing and a silently truncated command is a changed song.
+fn encode_note(note: Note, stride: usize) -> Option<Vec<u8>> {
+    if note.instrument > 0x3F {
+        return None;
+    }
+    if stride == 3 {
+        if note.note > 0x3F || note.command > 0x0F {
+            return None;
+        }
+        Some(vec![
+            note.note | (note.instrument & 0x10) << 3 | (note.instrument & 0x20) << 1,
+            (note.instrument & 0x0F) << 4 | note.command,
+            note.data,
+        ])
+    } else {
+        if note.note > 0x7F {
+            return None;
+        }
+        Some(vec![note.note, note.instrument, note.command, note.data])
     }
 }
 
@@ -750,12 +858,7 @@ mod block_tests {
 
     #[test]
     fn note_mut_writes_the_cell_note_reads() {
-        let mut block = Block {
-            name: String::new(),
-            tracks: 3,
-            lines: 4,
-            notes: vec![Note::default(); 12],
-        };
+        let mut block = Block::new(3, 4);
         block.note_mut(2, 1).unwrap().note = 40;
         assert_eq!(block.note(2, 1).unwrap().note, 40);
         assert!(
@@ -766,14 +869,83 @@ mod block_tests {
 
     #[test]
     fn a_cell_outside_the_block_is_none() {
-        let mut block = Block {
-            name: String::new(),
-            tracks: 2,
-            lines: 2,
-            notes: vec![Note::default(); 4],
-        };
+        let mut block = Block::new(2, 2);
         assert!(block.note(0, 2).is_none(), "past the last track");
         assert!(block.note(2, 0).is_none(), "past the last line");
         assert!(block.note_mut(2, 2).is_none());
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::tests::synthetic_mmd0;
+    use super::*;
+
+    #[test]
+    fn saving_an_untouched_module_returns_the_file_it_came_from() {
+        let raw = synthetic_mmd0();
+        let module = Module::parse(&raw).unwrap();
+        assert_eq!(module.save().unwrap(), raw, "no edit, no byte moved");
+    }
+
+    #[test]
+    fn an_edit_changes_only_that_cell() {
+        let raw = synthetic_mmd0();
+        let mut module = Module::parse(&raw).unwrap();
+        module.blocks[0].note_mut(1, 1).unwrap().note = 0x20;
+        let out = module.save().unwrap();
+
+        let changed: Vec<usize> = (0..raw.len()).filter(|&i| raw[i] != out[i]).collect();
+        let (body, stride) = module.blocks[0].source.unwrap();
+        let line = 1;
+        let cell = body + (line * module.blocks[0].tracks as usize + 1) * stride;
+        assert!(
+            changed.iter().all(|i| (cell..cell + stride).contains(i)),
+            "bytes outside the edited cell moved: {changed:?}"
+        );
+        assert_eq!(
+            Module::parse(&out).unwrap().blocks[0]
+                .note(1, 1)
+                .unwrap()
+                .note,
+            0x20
+        );
+    }
+
+    /// Every cell the reader can produce has to survive a trip back out, or a module saved once
+    /// is not the module that was opened.
+    #[test]
+    fn decoding_and_encoding_are_inverses() {
+        for stride in [3, 4] {
+            let top: u64 = 1 << (8 * stride);
+            let mut checked = 0;
+            for raw in (0..top).step_by(if stride == 3 { 997 } else { 65_537 }) {
+                let bytes = &raw.to_be_bytes()[8 - stride..];
+                let note = decode_note(bytes);
+                // Bits the reader masks away are not the reader's to give back; compare through
+                // another decode rather than against the original bytes.
+                let out = encode_note(note, stride).expect("a decoded cell always fits");
+                assert_eq!(decode_note(&out), note, "stride {stride} raw {raw:#x}");
+                checked += 1;
+            }
+            assert!(checked > 1000);
+        }
+    }
+
+    #[test]
+    fn a_command_mmd0_cannot_hold_is_refused_rather_than_truncated() {
+        let mut module = Module::parse(&synthetic_mmd0()).unwrap();
+        module.blocks[0].note_mut(0, 1).unwrap().command = 0x1F;
+        let Err(Error::Unwritable { block, line, track }) = module.save() else {
+            panic!("MMD0 has four command bits; 0x1F does not fit");
+        };
+        assert_eq!((block, line, track), (0, 0, 1));
+    }
+
+    #[test]
+    fn a_module_with_no_file_behind_it_saves_as_nothing() {
+        let mut module = Module::empty(Format::Mmd1);
+        module.blocks.push(Block::new(2, 2));
+        assert!(module.save().unwrap().is_empty());
     }
 }
