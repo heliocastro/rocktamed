@@ -162,7 +162,7 @@ decodes back to samples identical to the WAV render of the same module, at about
 cargo run --features flac --bin rocktamed-render -- song.med out.flac 30
 ```
 
-### Phase 5 — editor UI (in progress)
+### Phase 5 — editor UI (done)
 
 `egui` + `eframe` on the `wgpu` backend, behind the optional `gui` feature. A tracker screen is a
 large grid of monospace cells redrawn every frame, which is exactly immediate mode's shape; menus,
@@ -258,11 +258,11 @@ It is split three ways, and the split is load-bearing:
   - [x] read the last unread branches, and declare the editor-supplied constants out of scope
 - [ ] Phase 3 — replay core (playing; unverified against the original)
 - [x] Phase 4 — audio output
-- [ ] Phase 5 — editor UI (viewer done)
+- [x] Phase 5 — editor UI
 
 ## Where to pick up
 
-Phase 2 is closed; everything below belongs to Phase 3 or later. Ranked.
+Phase 5 is closed, and with it every phase but the verification Phase 3 still owes. Ranked.
 
 1. **Verification against the original under emulation.** The honest gap, and now the largest one:
    679 modules render and sound plausible, and not one has been compared against what OctaMED
@@ -276,8 +276,11 @@ Phase 2 is closed; everything below belongs to Phase 3 or later. Ranked.
 3. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
    and `0x6` ([10](docs/src/re/10-synth.md)): decoded, not implemented, and unused by all 94
    instruments in the corpus, so there is nothing to check an implementation against.
-4. **Phase 5**, the editor, which has not been started. `egui` on `wgpu` is the plan; a tracker
-   screen is a grid of monospace cells redrawn every frame, which is immediate mode's shape.
+4. **An MMD writer**, and the editing the editor cannot do without one: adding or resizing a
+   block, changing the instrument list or the play sequence, renaming anything, and undo. Saving
+   works today by patching cells into the file that was opened
+   ([The editor](docs/src/dev/editor.md)), which covers note editing exactly and nothing beyond
+   it.
 
 ## Test material
 
