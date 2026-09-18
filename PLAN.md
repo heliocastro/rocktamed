@@ -180,7 +180,8 @@ cargo run --features gui --bin rocktamed-edit -- song.med
 
 - [x] the pattern grid, the block list and the instrument list — a read-only viewer
 - [x] transport: play the module being viewed, with the playing line following along
-- [ ] editing: type notes, commands and instrument numbers into the grid
+- [x] editing: type notes, commands and instrument numbers into the grid — the key map is in
+      [The editor](docs/src/dev/editor.md)
 - [ ] saving, which needs an MMD *writer*; Phase 1 only reads
 
 Transport needs both features: `cargo run --features gui,audio --bin rocktamed-edit`. Built with
@@ -199,6 +200,10 @@ Two decisions worth recording, both about the 60 fps the follow needs:
 
 The frame rate is displayed in the editor rather than asserted here, because it depends on the
 window size and the machine.
+
+Editing deliberately stops short of undo as well as of saving. Both want the same thing — a module
+the editor can serialise — and an editor that can lose work is worse than one that cannot save it
+yet, so the writer comes before either.
 
 The viewer comes first deliberately: it puts every part of the parser in front of a human at once,
 which is the one kind of check 679 automated renders cannot give. Nothing in it edits anything, so

@@ -2,14 +2,15 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The editor, so far: a module viewer.
+//! The editor: a module viewer that can be typed into.
 //!
 //!     cargo run --features gui --bin rocktamed-edit -- song.med
 //!
 //! A tracker screen is a large grid of monospace cells redrawn every frame, which is what
-//! immediate mode is for. Nothing here edits anything yet; this is the pattern grid, the block
-//! list and the instrument list, which between them exercise every part of the parser a human can
-//! check by looking.
+//! immediate mode is for. The grid, the block list and the instrument list between them exercise
+//! every part of the parser a human can check by looking; the cursor and the keyboard entry on top
+//! of them make it an editor. There is no *saving* yet — that needs an MMD writer, and Phase 1
+//! only reads — so the title bar carries a dot while the module differs from the file on disk.
 
 use eframe::egui;
 use rocktamed::mmd::{Block, Module, Note};
@@ -19,7 +20,11 @@ const CELL: f32 = 13.0;
 /// Repaint interval while playing. The playhead only moves a line every few hundred frames of
 /// audio, but the follow has to look continuous, so the UI asks for 60 Hz rather than waiting for
 /// input.
+#[cfg(feature = "audio")]
 const FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
+
+/// The highest note MED has a period for (`docs/src/re/11-period-tables.md`).
+const TOP_NOTE: u8 = 63;
 
 #[cfg(feature = "audio")]
 #[path = "edit/transport.rs"]
@@ -52,12 +57,49 @@ fn main() -> eframe::Result {
     )
 }
 
+/// The four things a tracker line holds, which are also the four places the cursor can sit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Note,
+    Instrument,
+    Command,
+    Data,
+}
+
+impl Field {
+    const ALL: [Field; 4] = [Field::Note, Field::Instrument, Field::Command, Field::Data];
+
+    /// Step sideways, saturating: running off the end of a track moves to the next one, which the
+    /// caller handles by watching for the returned index wrapping.
+    fn shift(self, by: isize) -> Option<Field> {
+        let at = Field::ALL.iter().position(|f| *f == self)? as isize + by;
+        usize::try_from(at)
+            .ok()
+            .and_then(|at| Field::ALL.get(at).copied())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Cursor {
+    line: usize,
+    track: usize,
+    field: Field,
+}
+
 struct Editor {
     module: Module,
     path: String,
     block: usize,
     /// Follow the playhead, rather than staying where the user scrolled to.
     follow: bool,
+    cursor: Cursor,
+    /// Octave the piano keys land in, and the instrument a typed note gets.
+    octave: u8,
+    instrument: u8,
+    /// Lines the cursor drops by after a note is entered. Zero means stay put.
+    step: usize,
+    /// Edited since it was loaded. There is nowhere to save it to yet.
+    dirty: bool,
     #[cfg(feature = "audio")]
     transport: transport::Transport,
 }
@@ -69,6 +111,15 @@ impl Editor {
             path,
             block: 0,
             follow: true,
+            cursor: Cursor {
+                line: 0,
+                track: 0,
+                field: Field::Note,
+            },
+            octave: 3,
+            instrument: 1,
+            step: 1,
+            dirty: false,
             #[cfg(feature = "audio")]
             transport: transport::Transport::default(),
         }
@@ -85,10 +136,187 @@ impl Editor {
     fn playing_line(&self) -> Option<usize> {
         None
     }
+
+    fn dims(&self) -> Option<(usize, usize)> {
+        let block = self.module.blocks.get(self.block)?;
+        Some((block.lines as usize, block.tracks as usize))
+    }
+
+    /// Move the cursor, clamped to the block. Sideways movement runs from track to track, because
+    /// a tracker's columns are one long row of fields, not four columns per track.
+    fn step_cursor(&mut self, dline: isize, dfield: isize) {
+        let Some((lines, tracks)) = self.dims() else {
+            return;
+        };
+        if dline != 0 {
+            let line = self.cursor.line as isize + dline;
+            self.cursor.line = line.clamp(0, lines as isize - 1) as usize;
+        }
+        if dfield != 0 {
+            match self.cursor.field.shift(dfield) {
+                Some(field) => self.cursor.field = field,
+                None if dfield > 0 && self.cursor.track + 1 < tracks => {
+                    self.cursor.track += 1;
+                    self.cursor.field = Field::Note;
+                }
+                None if dfield < 0 && self.cursor.track > 0 => {
+                    self.cursor.track -= 1;
+                    self.cursor.field = Field::Data;
+                }
+                None => {}
+            }
+        }
+        self.cursor.track = self.cursor.track.min(tracks.saturating_sub(1));
+    }
+
+    /// Write into the cell under the cursor. Returns false when there is no such cell.
+    fn edit(&mut self, f: impl FnOnce(&mut Note)) -> bool {
+        let cursor = self.cursor;
+        let Some(block) = self.module.blocks.get_mut(self.block) else {
+            return false;
+        };
+        let Some(note) = block.note_mut(cursor.line, cursor.track) else {
+            return false;
+        };
+        f(note);
+        self.dirty = true;
+        true
+    }
+
+    fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        use egui::Key;
+        match key {
+            Key::ArrowUp => return self.step_cursor(-1, 0),
+            Key::ArrowDown => return self.step_cursor(1, 0),
+            Key::ArrowLeft => return self.step_cursor(0, -1),
+            Key::ArrowRight => return self.step_cursor(0, 1),
+            Key::PageUp => return self.step_cursor(-16, 0),
+            Key::PageDown => return self.step_cursor(16, 0),
+            Key::Home => self.cursor.line = 0,
+            Key::End => {
+                if let Some((lines, _)) = self.dims() {
+                    self.cursor.line = lines - 1;
+                }
+            }
+            Key::Tab if modifiers.shift => return self.step_cursor(0, -4),
+            Key::Tab => return self.step_cursor(0, 4),
+            Key::Backspace | Key::Delete => {
+                let field = self.cursor.field;
+                self.edit(|note| match field {
+                    // Clearing a note takes its instrument with it: an instrument number with no
+                    // note is a thing MED allows but almost never what a delete meant.
+                    Field::Note => {
+                        note.note = 0;
+                        note.instrument = 0;
+                    }
+                    Field::Instrument => note.instrument = 0,
+                    Field::Command => note.command = 0,
+                    Field::Data => note.data = 0,
+                });
+                return self.step_cursor(self.step as isize, 0);
+            }
+            _ => {}
+        }
+
+        if self.cursor.field == Field::Note {
+            if let Some(digit) = digit(key) {
+                // In the note column the number keys pick the octave, as every tracker does.
+                self.octave = digit.min(5);
+                return;
+            }
+            if let Some(semitone) = semitone(key) {
+                let Some(note) = note_number(self.octave, semitone) else {
+                    return;
+                };
+                let instrument = self.instrument;
+                self.edit(|cell| {
+                    cell.note = note;
+                    cell.instrument = instrument;
+                });
+                self.step_cursor(self.step as isize, 0);
+            }
+            return;
+        }
+
+        if let Some(digit) = hex(key) {
+            let field = self.cursor.field;
+            self.edit(|note| {
+                let cell = match field {
+                    Field::Instrument => &mut note.instrument,
+                    Field::Command => &mut note.command,
+                    Field::Data => &mut note.data,
+                    Field::Note => return,
+                };
+                *cell = shift_in(*cell, digit);
+            });
+            // The instrument last typed is the one new notes get, which is how a tracker behaves.
+            if field == Field::Instrument {
+                if let Some(note) = self
+                    .module
+                    .blocks
+                    .get(self.block)
+                    .and_then(|b| b.note(self.cursor.line, self.cursor.track))
+                {
+                    self.instrument = note.instrument;
+                }
+            }
+        }
+    }
 }
 
-/// A note as a tracker shows it: `C-3 01 0C40`, or dashes where a field is empty.
-fn cells(note: Note) -> [String; 3] {
+/// A hex digit typed into a two-digit field: the old low nibble becomes the high one.
+///
+/// Typing `0` then `C` gives `0x0C`, which is the only way a two-digit field can be filled with
+/// one keystroke per digit and no cursor of its own.
+fn shift_in(current: u8, digit: u8) -> u8 {
+    current << 4 | digit
+}
+
+/// A single character a key stands for, or nothing for the keys that spell a word.
+fn letter(key: egui::Key) -> Option<u8> {
+    match key.name().as_bytes() {
+        [c] => Some(*c),
+        _ => None,
+    }
+}
+
+/// `0`–`9` as a number, for the octave.
+fn digit(key: egui::Key) -> Option<u8> {
+    letter(key).filter(u8::is_ascii_digit).map(|c| c - b'0')
+}
+
+/// `0`–`9` and `A`–`F` as a nibble.
+fn hex(key: egui::Key) -> Option<u8> {
+    if let Some(d) = digit(key) {
+        return Some(d);
+    }
+    letter(key)
+        .filter(|c| (b'A'..=b'F').contains(c))
+        .map(|c| c - b'A' + 10)
+}
+
+/// The piano keys a tracker puts under the fingers: `ZSXDCVGBHNJM` is a chromatic octave and
+/// `QWERTYU` the white notes of the one above.
+///
+/// The upper row's black notes are the number keys on a real tracker, and they are left out here
+/// because the number keys pick the octave instead, which is worth more than five extra notes.
+fn semitone(key: egui::Key) -> Option<u8> {
+    let c = letter(key)? as char;
+    if let Some(at) = "ZSXDCVGBHNJM".find(c) {
+        return Some(at as u8);
+    }
+    let at = "QWERTYU".find(c)?;
+    Some(12 + [0u8, 2, 4, 5, 7, 9, 11][at])
+}
+
+/// Note numbers are 1-based and octave 1 starts at 1, matching the period tables.
+fn note_number(octave: u8, semitone: u8) -> Option<u8> {
+    let note = (octave as u16).checked_sub(1)? * 12 + semitone as u16 + 1;
+    (note <= TOP_NOTE as u16).then_some(note as u8)
+}
+
+/// A note as a tracker shows it: `C-3`, `01`, `0C`, `40`, or dashes where a field is empty.
+fn cells(note: Note) -> [String; 4] {
     const NAMES: [&str; 12] = [
         "C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-",
     ];
@@ -103,12 +331,15 @@ fn cells(note: Note) -> [String; 3] {
     } else {
         format!("{:02X}", note.instrument)
     };
-    let command = if note.command == 0 && note.data == 0 {
-        "----".into()
+    let (command, data) = if note.command == 0 && note.data == 0 {
+        ("--".into(), "--".into())
     } else {
-        format!("{:02X}{:02X}", note.command, note.data)
+        (
+            format!("{:02X}", note.command),
+            format!("{:02X}", note.data),
+        )
     };
-    [pitch, instrument, command]
+    [pitch, instrument, command, data]
 }
 
 /// Draw the pattern.
@@ -116,10 +347,17 @@ fn cells(note: Note) -> [String; 3] {
 /// Only the rows the viewport can show are built: a 128-line block on sixteen tracks is two
 /// thousand cells, and formatting all of them every frame does not hold 60 fps. `show_rows` keeps
 /// the per-frame cost proportional to the window rather than to the block.
-fn grid(ui: &mut egui::Ui, block: &Block, playing: Option<usize>, follow: bool) {
+fn grid(
+    ui: &mut egui::Ui,
+    block: &Block,
+    playing: Option<usize>,
+    follow: bool,
+    cursor: Cursor,
+) -> Option<Cursor> {
     let font = egui::FontId::monospace(CELL);
     let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 1.0;
     let rows = block.lines as usize;
+    let mut clicked = None;
 
     let mut area = egui::ScrollArea::both();
     if follow {
@@ -150,26 +388,66 @@ fn grid(ui: &mut egui::Ui, block: &Block, playing: Option<usize>, follow: bool) 
 
                     for track in 0..block.tracks as usize {
                         let note = block.note(line, track).unwrap_or_default();
-                        let [pitch, instrument, command] = cells(note);
-                        let mut rich =
-                            egui::RichText::new(format!("{pitch} {instrument} {command}"))
-                                .font(font.clone());
-                        if note.note == 0 && note.command == 0 && note.data == 0 {
-                            rich = rich.weak();
-                        }
-                        if selected {
-                            rich = rich.background_color(ui.visuals().selection.bg_fill);
-                        }
-                        ui.label(rich);
+                        let fields = cells(note);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for (field, text) in Field::ALL.iter().zip(fields) {
+                                let here = cursor.line == line
+                                    && cursor.track == track
+                                    && cursor.field == *field;
+                                let mut rich = egui::RichText::new(text).font(font.clone());
+                                if note.is_empty() {
+                                    rich = rich.weak();
+                                }
+                                if here {
+                                    rich = rich
+                                        .background_color(ui.visuals().warn_fg_color)
+                                        .color(egui::Color32::BLACK);
+                                } else if selected {
+                                    rich = rich.background_color(ui.visuals().selection.bg_fill);
+                                }
+                                if ui
+                                    .add(egui::Label::new(rich).sense(egui::Sense::click()))
+                                    .clicked()
+                                {
+                                    clicked = Some(Cursor {
+                                        line,
+                                        track,
+                                        field: *field,
+                                    });
+                                }
+                            }
+                        });
                     }
                     ui.end_row();
                 }
             });
     });
+    clicked
 }
 
 impl eframe::App for Editor {
     fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
+        // Take the keys before any widget claims them: the grid is the focus of this window, and
+        // nothing else in it wants a bare keypress.
+        let keys: Vec<_> = root.ctx().input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+                .collect()
+        });
+        for (key, modifiers) in keys {
+            self.key(key, modifiers);
+        }
+
         egui::Panel::left("song")
             .default_size(260.0)
             .show(root, |ui| {
@@ -199,6 +477,7 @@ impl eframe::App for Editor {
                 ui.heading("Blocks");
                 egui::ScrollArea::vertical()
                     .max_height(220.0)
+                    .id_salt("blocks")
                     .show(ui, |ui| {
                         for (i, block) in self.module.blocks.iter().enumerate() {
                             let label = if block.name.is_empty() {
@@ -208,6 +487,11 @@ impl eframe::App for Editor {
                             };
                             if ui.selectable_label(self.block == i, label).clicked() {
                                 self.block = i;
+                                self.cursor = Cursor {
+                                    line: 0,
+                                    track: 0,
+                                    field: Field::Note,
+                                };
                                 // Picking a block by hand means the user wants to look at it,
                                 // not to be dragged back to whatever is playing.
                                 self.follow = false;
@@ -217,22 +501,26 @@ impl eframe::App for Editor {
 
                 ui.separator();
                 ui.heading("Instruments");
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for (i, sample) in self.module.samples.iter().enumerate() {
-                        let Some(sample) = sample else { continue };
-                        let settings = song.instruments.get(i).copied().unwrap_or_default();
-                        ui.label(
-                            egui::RichText::new(format!(
+                egui::ScrollArea::vertical()
+                    .id_salt("instruments")
+                    .show(ui, |ui| {
+                        for (i, sample) in self.module.samples.iter().enumerate() {
+                            let Some(sample) = sample else { continue };
+                            let settings = song.instruments.get(i).copied().unwrap_or_default();
+                            let slot = i as u8 + 1;
+                            let text = egui::RichText::new(format!(
                                 "{:02X} {:<12} vol {:>2} {}",
-                                i + 1,
+                                slot,
                                 kind(sample),
                                 settings.volume,
                                 if settings.is_midi() { "midi" } else { "" }
                             ))
-                            .font(egui::FontId::monospace(CELL - 1.0)),
-                        );
-                    }
-                });
+                            .font(egui::FontId::monospace(CELL - 1.0));
+                            if ui.selectable_label(self.instrument == slot, text).clicked() {
+                                self.instrument = slot;
+                            }
+                        }
+                    });
             });
 
         #[cfg(feature = "audio")]
@@ -274,6 +562,22 @@ impl eframe::App for Editor {
                 }
                 #[cfg(not(feature = "audio"))]
                 ui.label("built without audio: rebuild with --features gui,audio to play");
+
+                ui.separator();
+                ui.label(format!("octave {}", self.octave));
+                ui.label(format!("instrument {:02X}", self.instrument));
+                ui.add(
+                    egui::DragValue::new(&mut self.step)
+                        .range(0..=16)
+                        .prefix("step "),
+                );
+                if self.dirty {
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new("● edited — saving needs the MMD writer")
+                            .color(ui.visuals().warn_fg_color),
+                    );
+                }
             });
         });
 
@@ -292,7 +596,11 @@ impl eframe::App for Editor {
             });
             ui.separator();
             let playing = self.playing_line();
-            grid(ui, block, playing, self.follow && playing.is_some());
+            let cursor = self.cursor;
+            let clicked = grid(ui, block, playing, self.follow && playing.is_some(), cursor);
+            if let Some(cursor) = clicked {
+                self.cursor = cursor;
+            }
         });
     }
 }
@@ -312,12 +620,44 @@ fn kind(sample: &rocktamed::mmd::Sample) -> &'static str {
 mod tests {
     use super::*;
 
+    fn module(blocks: Vec<Block>) -> Module {
+        Module {
+            format: rocktamed::mmd::Format::Mmd0,
+            song: Default::default(),
+            blocks,
+            samples: Vec::new(),
+            name: None,
+            annotation: None,
+        }
+    }
+
+    fn editor() -> Editor {
+        let module = module(vec![Block {
+            name: String::new(),
+            tracks: 4,
+            lines: 16,
+            notes: vec![Note::default(); 4 * 16],
+        }]);
+        Editor::new(module, "test".into())
+    }
+
+    fn cell(editor: &Editor, line: usize, track: usize) -> Note {
+        editor.module.blocks[editor.block]
+            .note(line, track)
+            .unwrap()
+    }
+
     #[test]
     fn empty_fields_show_as_dashes() {
-        let [pitch, instrument, command] = cells(Note::default());
+        let [pitch, instrument, command, data] = cells(Note::default());
         assert_eq!(
-            (pitch.as_str(), instrument.as_str(), command.as_str()),
-            ("---", "--", "----")
+            (
+                pitch.as_str(),
+                instrument.as_str(),
+                command.as_str(),
+                data.as_str()
+            ),
+            ("---", "--", "--", "--")
         );
     }
 
@@ -341,20 +681,160 @@ mod tests {
 
     #[test]
     fn a_command_shows_even_without_a_note() {
-        let [pitch, _, command] = cells(Note {
+        let [pitch, _, command, data] = cells(Note {
             command: 0x0C,
             data: 0x40,
             ..Note::default()
         });
-        assert_eq!((pitch.as_str(), command.as_str()), ("---", "0C40"));
+        assert_eq!(
+            (pitch.as_str(), command.as_str(), data.as_str()),
+            ("---", "0C", "40")
+        );
     }
 
     #[test]
     fn an_instrument_is_two_hex_digits() {
-        let [_, instrument, _] = cells(Note {
+        let [_, instrument, _, _] = cells(Note {
             instrument: 0x2F,
             ..Note::default()
         });
         assert_eq!(instrument, "2F");
+    }
+
+    /// The piano rows have to agree with the note names the grid prints, or what is typed is not
+    /// what is shown.
+    #[test]
+    fn piano_keys_are_a_chromatic_scale() {
+        use egui::Key;
+        let names: Vec<String> = [
+            Key::Z,
+            Key::S,
+            Key::X,
+            Key::D,
+            Key::C,
+            Key::V,
+            Key::G,
+            Key::B,
+            Key::H,
+            Key::N,
+            Key::J,
+            Key::M,
+            Key::Q,
+        ]
+        .iter()
+        .map(|k| {
+            let semitone = semitone(*k).unwrap();
+            let note = note_number(3, semitone).unwrap();
+            cells(Note {
+                note,
+                ..Note::default()
+            })[0]
+                .clone()
+        })
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "C-3", "C#3", "D-3", "D#3", "E-3", "F-3", "F#3", "G-3", "G#3", "A-3", "A#3", "B-3",
+                "C-4"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_note_above_the_period_tables_is_refused() {
+        assert_eq!(note_number(6, 2), Some(63), "D-6 is the last one");
+        assert_eq!(note_number(6, 3), None);
+        assert_eq!(note_number(0, 0), None, "there is no octave 0");
+    }
+
+    #[test]
+    fn two_digits_fill_a_field() {
+        assert_eq!(shift_in(shift_in(0, 0), 0xC), 0x0C);
+        assert_eq!(
+            shift_in(shift_in(0x0C, 4), 0),
+            0x40,
+            "and a third pushes the first out"
+        );
+    }
+
+    #[test]
+    fn typing_a_note_writes_the_current_instrument_and_steps_down() {
+        let mut editor = editor();
+        editor.instrument = 0x0A;
+        editor.key(egui::Key::Z, egui::Modifiers::NONE);
+        assert_eq!(cell(&editor, 0, 0).note, note_number(3, 0).unwrap());
+        assert_eq!(cell(&editor, 0, 0).instrument, 0x0A);
+        assert_eq!(editor.cursor.line, 1, "the edit step moved the cursor on");
+        assert!(editor.dirty);
+    }
+
+    /// In the note column a number is an octave; anywhere else it is a hex digit.
+    #[test]
+    fn numbers_mean_different_things_per_column() {
+        let mut editor = editor();
+        editor.key(egui::Key::Num4, egui::Modifiers::NONE);
+        assert_eq!(editor.octave, 4);
+        assert!(!editor.dirty, "picking an octave is not an edit");
+
+        editor.cursor.field = Field::Command;
+        editor.key(egui::Key::Num0, egui::Modifiers::NONE);
+        editor.key(egui::Key::C, egui::Modifiers::NONE);
+        assert_eq!(cell(&editor, 0, 0).command, 0x0C);
+    }
+
+    #[test]
+    fn the_cursor_runs_from_track_to_track_and_stops_at_the_edges() {
+        let mut editor = editor();
+        for _ in 0..4 {
+            editor.step_cursor(0, 1);
+        }
+        assert_eq!(
+            (editor.cursor.track, editor.cursor.field),
+            (1, Field::Note),
+            "off the end of one track is the start of the next"
+        );
+        for _ in 0..100 {
+            editor.step_cursor(0, -1);
+        }
+        assert_eq!((editor.cursor.track, editor.cursor.field), (0, Field::Note));
+        editor.step_cursor(1000, 0);
+        assert_eq!(editor.cursor.line, 15, "clamped to the block");
+    }
+
+    /// Deleting a note takes the instrument with it: an instrument with no note is legal MED but
+    /// never what a delete meant.
+    #[test]
+    fn delete_clears_the_field_under_the_cursor() {
+        let mut editor = editor();
+        editor.step = 0;
+        *editor.module.blocks[0].note_mut(0, 0).unwrap() = Note {
+            note: 20,
+            instrument: 3,
+            command: 0x0C,
+            data: 0x40,
+        };
+        editor.key(egui::Key::Delete, egui::Modifiers::NONE);
+        assert_eq!(
+            cell(&editor, 0, 0),
+            Note {
+                note: 0,
+                instrument: 0,
+                command: 0x0C,
+                data: 0x40
+            }
+        );
+        editor.cursor.field = Field::Data;
+        editor.key(egui::Key::Backspace, egui::Modifiers::NONE);
+        assert_eq!(cell(&editor, 0, 0).data, 0);
+    }
+
+    /// A module with no blocks must not panic when keys arrive.
+    #[test]
+    fn typing_into_a_module_with_no_blocks_does_nothing() {
+        let mut editor = Editor::new(module(Vec::new()), "empty".into());
+        editor.key(egui::Key::Z, egui::Modifiers::NONE);
+        editor.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+        assert!(!editor.dirty);
     }
 }
