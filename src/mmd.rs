@@ -52,6 +52,15 @@ impl Format {
             _ => 4,
         }
     }
+
+    /// Bytes of block header before the cells: `MMD0` stores two counts as bytes, later formats
+    /// store them as words and follow them with a pointer to the block's name and page tables.
+    fn block_header(self) -> usize {
+        match self {
+            Format::Mmd0 => 2,
+            _ => 8,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -67,6 +76,9 @@ pub enum Error {
         line: usize,
         track: usize,
     },
+    /// Something grew past what the format has room to count: an `MMD0` play sequence is 256
+    /// entries of one byte each, and a block header counts its tracks in a byte.
+    TooBig { what: &'static str },
 }
 
 impl fmt::Display for Error {
@@ -76,6 +88,7 @@ impl fmt::Display for Error {
             Error::Truncated { what, offset } => {
                 write!(f, "{what} at offset {offset:#x} runs past end of file")
             }
+            Error::TooBig { what } => write!(f, "too many {what} for this module's format"),
             Error::Unwritable { block, line, track } => write!(
                 f,
                 "block {block} line {line} track {track} does not fit this module's format"
@@ -226,10 +239,9 @@ pub struct Block {
     pub tracks: u16,
     pub lines: u16,
     pub notes: Vec<Note>,
-    /// Where this block's cells were read from, as an offset into [`Module::image`] and the
-    /// number of bytes each cell occupies there. `None` for a block that did not come from a
-    /// file, which is what [`Module::save`] skips.
-    pub(crate) source: Option<(usize, usize)>,
+    /// Where this block's structure starts in [`Module::image`]. `None` for a block that was
+    /// made in the editor and has never been written, which [`Module::save`] appends.
+    pub(crate) source: Option<usize>,
 }
 
 impl Block {
@@ -555,7 +567,7 @@ impl Module {
         block.tracks = tracks;
         block.lines = lines;
         block.notes = raw.chunks_exact(stride).map(decode_note).collect();
-        block.source = Some((body, stride));
+        block.source = Some(at);
         Ok(block)
     }
 
@@ -575,42 +587,258 @@ impl Module {
             .collect()
     }
 
-    /// The module as a file, with the edited cells patched into the image it was parsed from.
+    /// The module as a file: the image it was parsed from, with everything that changed written
+    /// back into it.
     ///
-    /// This is not a *writer*: it cannot build a module that was not read from a file, and it
-    /// cannot change anything whose size is stored somewhere else — block dimensions, the
-    /// instrument list, the play sequence, names. What it can do is change notes without
-    /// disturbing a single byte it does not own, which keeps everything this reader does not
-    /// model — instrument extensions, the palette, the editor's own state — exactly as OctaMED
-    /// left it.
+    /// Nothing is rebuilt that did not change. A cell is rewritten only when it differs from the
+    /// bytes already there, and a structure that outgrew its place — a block that gained lines,
+    /// a block table that gained an entry, a play sequence that got longer — is appended to the
+    /// end of the file and the pointer to it patched, rather than the file being laid out afresh.
     ///
-    // ponytail: patch-in-place; a real serialiser is needed the day the editor can add a block.
-    /// A cell is only rewritten when it differs from what is already in the image, so a module
-    /// saved without edits is byte-for-byte the file that was opened.
+    /// That is what keeps everything this reader does not model — instrument extensions, the
+    /// palette, the block page tables, the editor state OctaMED left in the header — exactly as
+    /// it was: none of it is ever regenerated, and the appended copies do not move it. The cost
+    /// is that the file grows by whatever was replaced; nothing here compacts it.
+    ///
+    // ponytail: append-and-repoint. A laying-out writer only pays off if file size starts to
+    // matter, and it would have to model every structure to avoid dropping one.
+    ///
+    /// What it still cannot change: instruments and their audio, block and sequence names, the
+    /// song name and annotation. Those are read, not written.
     pub fn save(&self) -> Result<Vec<u8>> {
-        let mut out = self.image.clone();
-        for (b, block) in self.blocks.iter().enumerate() {
-            let Some((body, stride)) = block.source else {
-                continue;
-            };
-            for (i, note) in block.notes.iter().enumerate() {
-                let at = body + i * stride;
-                let old = out.get(at..at + stride).ok_or(Error::Truncated {
-                    what: "block notes",
-                    offset: at,
-                })?;
-                if decode_note(old) == *note {
-                    continue;
-                }
-                let new = encode_note(*note, stride).ok_or(Error::Unwritable {
-                    block: b,
-                    line: i / block.tracks.max(1) as usize,
-                    track: i % block.tracks.max(1) as usize,
-                })?;
-                out[at..at + stride].copy_from_slice(&new);
-            }
+        if self.image.is_empty() {
+            // A module made in memory has no image to patch, and building one from nothing is
+            // the laying-out writer this deliberately is not.
+            return Ok(Vec::new());
         }
-        Ok(out)
+        let mut out = Image {
+            bytes: self.image.clone(),
+        };
+        let song = out.u32(8)? as usize;
+
+        self.save_blocks(&mut out, song)?;
+        self.save_order(&mut out, song)?;
+
+        // The length field is only touched when the file actually grew: a module whose header
+        // carried a wrong or zero length keeps carrying it, because correcting it would be a
+        // change nobody asked for.
+        if out.bytes.len() != self.image.len() {
+            let len = out.bytes.len() as u32;
+            out.put_u32(4, len)?;
+        }
+        Ok(out.bytes)
+    }
+
+    /// Write the blocks back, appending the ones that no longer fit where they were.
+    fn save_blocks(&self, out: &mut Image, song: usize) -> Result<()> {
+        let stride = self.format.note_bytes();
+        let header = self.format.block_header();
+        let table = out.u32(16)? as usize;
+        let was = out.u16(song + 504)? as usize;
+
+        let mut pointers: Vec<u32> = (0..was)
+            .map(|i| out.u32(table + i * 4))
+            .collect::<Result<_>>()?;
+        pointers.resize(self.blocks.len(), 0);
+        let mut moved = was != self.blocks.len();
+
+        for (b, block) in self.blocks.iter().enumerate() {
+            // A block keeps its place only if it is still the shape the file says it is.
+            let fits = match block.source {
+                Some(at) => self.block_dims(out, at)? == (block.tracks, block.lines),
+                None => false,
+            };
+            if fits {
+                let at = block.source.expect("checked above") + header;
+                self.patch_cells(out, b, block, at, stride)?;
+                continue;
+            }
+            // The name and page tables live outside the block and do not move, so an appended
+            // block keeps pointing at the ones it had.
+            let info = match block.source {
+                Some(at) if header == 8 => out.u32(at + 4)?,
+                _ => 0,
+            };
+            pointers[b] = self.append_block(out, b, block, info)? as u32;
+            moved = true;
+        }
+
+        if moved {
+            let at = out.append(
+                &pointers
+                    .iter()
+                    .flat_map(|p| p.to_be_bytes())
+                    .collect::<Vec<_>>(),
+            );
+            out.put_u32(16, at as u32)?;
+            out.put_u16(
+                song + 504,
+                u16::try_from(self.blocks.len()).map_err(|_| Error::TooBig { what: "blocks" })?,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The tracks and lines the file currently records for the block at `at`.
+    fn block_dims(&self, out: &Image, at: usize) -> Result<(u16, u16)> {
+        Ok(match self.format {
+            Format::Mmd0 => (out.u8(at)? as u16, out.u8(at + 1)? as u16 + 1),
+            _ => (out.u16(at)?, out.u16(at + 2)? + 1),
+        })
+    }
+
+    /// Rewrite the cells that differ, leaving the rest of the image alone.
+    fn patch_cells(
+        &self,
+        out: &mut Image,
+        b: usize,
+        block: &Block,
+        body: usize,
+        stride: usize,
+    ) -> Result<()> {
+        for (i, note) in block.notes.iter().enumerate() {
+            let at = body + i * stride;
+            let old = out.bytes.get(at..at + stride).ok_or(Error::Truncated {
+                what: "block notes",
+                offset: at,
+            })?;
+            if decode_note(old) == *note {
+                continue;
+            }
+            let new = Self::cell(*note, stride, b, i, block.tracks)?;
+            out.bytes[at..at + stride].copy_from_slice(&new);
+        }
+        Ok(())
+    }
+
+    fn cell(note: Note, stride: usize, b: usize, i: usize, tracks: u16) -> Result<Vec<u8>> {
+        let tracks = tracks.max(1) as usize;
+        encode_note(note, stride).ok_or(Error::Unwritable {
+            block: b,
+            line: i / tracks,
+            track: i % tracks,
+        })
+    }
+
+    /// Put a whole block at the end of the file and return where it landed.
+    fn append_block(&self, out: &mut Image, b: usize, block: &Block, info: u32) -> Result<usize> {
+        let stride = self.format.note_bytes();
+        let lines = block.lines.saturating_sub(1);
+        let mut bytes = match self.format {
+            Format::Mmd0 => {
+                let tracks = u8::try_from(block.tracks).map_err(|_| Error::TooBig {
+                    what: "tracks in an MMD0 block",
+                })?;
+                let lines = u8::try_from(lines).map_err(|_| Error::TooBig {
+                    what: "lines in an MMD0 block",
+                })?;
+                vec![tracks, lines]
+            }
+            _ => {
+                let mut v = Vec::new();
+                v.extend(block.tracks.to_be_bytes());
+                v.extend(lines.to_be_bytes());
+                v.extend(info.to_be_bytes());
+                v
+            }
+        };
+        // `notes` is what the editor holds; the file's size is what the header says, so a block
+        // whose vector disagrees is written out at its declared size.
+        let cells = block.tracks as usize * block.lines as usize;
+        for i in 0..cells {
+            let note = block.notes.get(i).copied().unwrap_or_default();
+            bytes.extend(Self::cell(note, stride, b, i, block.tracks)?);
+        }
+        Ok(out.append(&bytes))
+    }
+
+    /// Write the play order back. `MMD0`/`MMD1` keep it in a fixed array inside the song header,
+    /// which never needs to move; `MMD2`/`MMD3` reach it through two levels of pointer, and a
+    /// sequence that got longer is appended like a block.
+    fn save_order(&self, out: &mut Image, song: usize) -> Result<()> {
+        if !self.format.has_sections() {
+            let blocks = &self.sequence_zero();
+            let len = u16::try_from(blocks.len())
+                .ok()
+                .filter(|n| *n <= 256)
+                .ok_or(Error::TooBig {
+                    what: "entries in an MMD0 play sequence",
+                })?;
+            for (i, b) in blocks.iter().enumerate() {
+                let b = u8::try_from(*b).map_err(|_| Error::TooBig {
+                    what: "a block number above 255 in an MMD0 play sequence",
+                })?;
+                out.put_u8(song + 508 + i, b)?;
+            }
+            return out.put_u16(song + 506, len);
+        }
+
+        let table = out.u32(song + 508)? as usize;
+        let was = out.u16(song + 522)? as usize;
+        let mut pointers: Vec<u32> = (0..was)
+            .map(|i| out.u32(table + i * 4))
+            .collect::<Result<_>>()?;
+        pointers.resize(self.song.sequences.len(), 0);
+        let mut moved = was != self.song.sequences.len();
+
+        for (i, sequence) in self.song.sequences.iter().enumerate() {
+            let same = match pointers.get(i) {
+                Some(&p) if p != 0 => out.u16(p as usize + 40)? as usize == sequence.blocks.len(),
+                _ => false,
+            };
+            if same {
+                let at = pointers[i] as usize + 42;
+                for (k, b) in sequence.blocks.iter().enumerate() {
+                    out.put_u16(at + k * 2, *b)?;
+                }
+                continue;
+            }
+            // Only the length moves the structure; the name comes back out of the old one.
+            let mut bytes = vec![0u8; 42];
+            if let Some(&p) = pointers.get(i).filter(|p| **p != 0) {
+                let old = out
+                    .bytes
+                    .get(p as usize..p as usize + 40)
+                    .ok_or(Error::Truncated {
+                        what: "play sequence",
+                        offset: p as usize,
+                    })?;
+                bytes[..40].copy_from_slice(old);
+            }
+            let len = u16::try_from(sequence.blocks.len()).map_err(|_| Error::TooBig {
+                what: "entries in a play sequence",
+            })?;
+            bytes[40..42].copy_from_slice(&len.to_be_bytes());
+            bytes.extend(sequence.blocks.iter().flat_map(|b| b.to_be_bytes()));
+            pointers[i] = out.append(&bytes) as u32;
+            moved = true;
+        }
+
+        if moved {
+            let at = out.append(
+                &pointers
+                    .iter()
+                    .flat_map(|p| p.to_be_bytes())
+                    .collect::<Vec<_>>(),
+            );
+            out.put_u32(song + 508, at as u32)?;
+            out.put_u16(
+                song + 522,
+                u16::try_from(self.song.sequences.len()).map_err(|_| Error::TooBig {
+                    what: "play sequences",
+                })?,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `MMD0`/`MMD1` have exactly one play sequence, whatever the model holds.
+    fn sequence_zero(&self) -> Vec<u16> {
+        self.song
+            .sequences
+            .first()
+            .map(|s| s.blocks.clone())
+            .unwrap_or_default()
     }
 
     /// `MMD0exp`: the extension block that carries the song name and the annotation text.
@@ -628,6 +856,58 @@ impl Module {
             None => None,
         };
         Ok((name, annotation))
+    }
+}
+
+/// The file being written: bounds-checked big-endian writes, and an append that keeps every
+/// appended structure at an even offset because Amiga pointers are word-aligned.
+struct Image {
+    bytes: Vec<u8>,
+}
+
+impl Image {
+    fn at(&mut self, at: usize, len: usize) -> Result<&mut [u8]> {
+        let end = at + len;
+        self.bytes.get_mut(at..end).ok_or(Error::Truncated {
+            what: "written field",
+            offset: at,
+        })
+    }
+
+    fn u8(&self, at: usize) -> Result<u8> {
+        Cursor { data: &self.bytes }.u8("read back", at)
+    }
+
+    fn u16(&self, at: usize) -> Result<u16> {
+        Cursor { data: &self.bytes }.u16("read back", at)
+    }
+
+    fn u32(&self, at: usize) -> Result<u32> {
+        Cursor { data: &self.bytes }.u32("read back", at)
+    }
+
+    fn put_u8(&mut self, at: usize, v: u8) -> Result<()> {
+        self.at(at, 1)?[0] = v;
+        Ok(())
+    }
+
+    fn put_u16(&mut self, at: usize, v: u16) -> Result<()> {
+        self.at(at, 2)?.copy_from_slice(&v.to_be_bytes());
+        Ok(())
+    }
+
+    fn put_u32(&mut self, at: usize, v: u32) -> Result<()> {
+        self.at(at, 4)?.copy_from_slice(&v.to_be_bytes());
+        Ok(())
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> usize {
+        if !self.bytes.len().is_multiple_of(2) {
+            self.bytes.push(0);
+        }
+        let at = self.bytes.len();
+        self.bytes.extend_from_slice(bytes);
+        at
     }
 }
 
@@ -896,7 +1176,8 @@ mod save_tests {
         let out = module.save().unwrap();
 
         let changed: Vec<usize> = (0..raw.len()).filter(|&i| raw[i] != out[i]).collect();
-        let (body, stride) = module.blocks[0].source.unwrap();
+        let stride = module.format.note_bytes();
+        let body = module.blocks[0].source.unwrap() + module.format.block_header();
         let line = 1;
         let cell = body + (line * module.blocks[0].tracks as usize + 1) * stride;
         assert!(
@@ -947,5 +1228,96 @@ mod save_tests {
         let mut module = Module::empty(Format::Mmd1);
         module.blocks.push(Block::new(2, 2));
         assert!(module.save().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::tests::synthetic_mmd0;
+    use super::*;
+
+    fn reparse(module: &Module) -> Module {
+        Module::parse(&module.save().expect("saves")).expect("reads back")
+    }
+
+    /// A block that gains lines cannot stay where it was, so it is appended and the block table
+    /// repointed. Everything else in the file has to survive that.
+    #[test]
+    fn a_block_can_grow() {
+        let mut module = Module::parse(&synthetic_mmd0()).unwrap();
+        let before = module.blocks[0].note(0, 0).unwrap();
+        module.blocks[0].lines = 8;
+        module.blocks[0].notes.resize(8 * 2, Note::default());
+        module.blocks[0].note_mut(7, 1).unwrap().note = 30;
+
+        let out = reparse(&module);
+        assert_eq!(out.blocks[0].lines, 8);
+        assert_eq!(out.blocks[0].note(7, 1).unwrap().note, 30);
+        assert_eq!(
+            out.blocks[0].note(0, 0).unwrap(),
+            before,
+            "the old cells came along"
+        );
+        assert_eq!(out.song.default_tempo, module.song.default_tempo);
+        assert_eq!(out.samples.len(), module.samples.len());
+    }
+
+    #[test]
+    fn a_new_block_can_be_added_and_played() {
+        let mut module = Module::parse(&synthetic_mmd0()).unwrap();
+        let mut block = Block::new(2, 4);
+        block.note_mut(1, 1).unwrap().note = 25;
+        module.blocks.push(block);
+        module.song.sequences[0].blocks.push(1);
+
+        let out = reparse(&module);
+        assert_eq!(out.blocks.len(), 2);
+        assert_eq!(out.blocks[1].lines, 4);
+        assert_eq!(out.blocks[1].note(1, 1).unwrap().note, 25);
+        assert_eq!(
+            out.song.sequences[0].blocks,
+            vec![0, 1],
+            "and it is in the order"
+        );
+    }
+
+    /// Appended structures have to land on even offsets: Amiga pointers are word addresses, and
+    /// the replay reads words straight out of them.
+    #[test]
+    fn appended_structures_are_word_aligned() {
+        let mut image = Image { bytes: vec![0; 5] };
+        assert_eq!(image.append(&[1, 2]), 6, "padded past the odd length");
+        assert_eq!(image.append(&[3, 4]), 8);
+    }
+
+    /// Growing a file rewrites the length in its header; not growing it leaves the header alone,
+    /// even when the length there was wrong to begin with.
+    #[test]
+    fn the_length_field_follows_the_file() {
+        let raw = synthetic_mmd0();
+        let mut module = Module::parse(&raw).unwrap();
+        assert_eq!(&module.save().unwrap()[4..8], &raw[4..8]);
+
+        module.blocks.push(Block::new(1, 1));
+        let out = module.save().unwrap();
+        assert_eq!(
+            u32::from_be_bytes(out[4..8].try_into().unwrap()),
+            out.len() as u32
+        );
+    }
+
+    #[test]
+    fn an_mmd0_play_sequence_cannot_name_a_block_above_255() {
+        let mut module = Module::parse(&synthetic_mmd0()).unwrap();
+        module.song.sequences[0].blocks.push(300);
+        assert!(matches!(module.save(), Err(Error::TooBig { .. })));
+    }
+
+    /// An `MMD0` block counts its tracks in a single byte.
+    #[test]
+    fn an_mmd0_block_cannot_have_more_than_255_tracks() {
+        let mut module = Module::parse(&synthetic_mmd0()).unwrap();
+        module.blocks.push(Block::new(300, 1));
+        assert!(matches!(module.save(), Err(Error::TooBig { .. })));
     }
 }
