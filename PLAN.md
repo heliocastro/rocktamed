@@ -184,6 +184,7 @@ cargo run --features gui --bin rocktamed-edit -- song.med
       [The editor](docs/src/dev/editor.md)
 - [x] saving — by patching edited cells into the file that was opened, which is not the same
       thing as an MMD *writer*; see [The editor](docs/src/dev/editor.md) for where that stops
+- [x] undo and redo, one keystroke at a time
 
 Transport needs both features: `cargo run --features gui,audio --bin rocktamed-edit`. Built with
 `gui` alone the editor still opens and says so.
@@ -210,7 +211,8 @@ instrument extensions, the palette and the block command pages this reader does 
 because they are never rebuilt.
 
 The writer is still owed, and the moment it is owed is the moment the editor can add a block,
-rename anything, or edit a module it did not open. Undo waits on the same thing.
+rename anything, or edit a module it did not open. Undo does not wait on it — a cell edit records
+the note on either side of itself, which is all undo has ever needed.
 
 The viewer comes first deliberately: it puts every part of the parser in front of a human at once,
 which is the one kind of check 679 automated renders cannot give. Nothing in it edits anything, so
@@ -277,10 +279,11 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    and `0x6` ([10](docs/src/re/10-synth.md)): decoded, not implemented, and unused by all 94
    instruments in the corpus, so there is nothing to check an implementation against.
 4. **An MMD writer**, and the editing the editor cannot do without one: adding or resizing a
-   block, changing the instrument list or the play sequence, renaming anything, and undo. Saving
-   works today by patching cells into the file that was opened
+   block, changing the instrument list or the play sequence, renaming anything. Saving works
+   today by patching cells into the file that was opened
    ([The editor](docs/src/dev/editor.md)), which covers note editing exactly and nothing beyond
-   it.
+   it. Undo turned out not to belong on this list: it needs the module in memory, not a
+   serialiser, and it is in.
 
 ## Test material
 

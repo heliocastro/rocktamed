@@ -27,6 +27,8 @@ there.
 | `PageUp` / `PageDown` | sixteen lines |
 | `Home` / `End` | first or last line of the block |
 | `Backspace` / `Delete` | clear the field, then step |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | undo, redo (`Ctrl+Y` also redoes) |
+| `Ctrl+S` | save |
 
 Deleting a note clears its instrument too. An instrument number with no note is legal MED — the
 replay keeps it for the next note on that track — but it is never what pressing delete on a note
@@ -71,10 +73,26 @@ One refusal is deliberate. `MMD0` gives a command four bits, and a command above
 an `MMD0` module cannot be stored; saving fails naming the block, line and track rather than
 truncating it, since a silently narrowed command is a changed song.
 
+## Undo
+
+One keystroke is one undo. Each cell edit records the block, the line, the track and the note on
+either side of it, which is small enough that a whole session's history costs nothing worth
+measuring — so there is no snapshotting and no coalescing of the two digits typed into a field.
+Undoing moves the cursor to the cell it changed and turns follow off, because an undo the user
+cannot see happen is indistinguishable from one that did not.
+
+Typing after an undo drops whatever was ahead of the cursor in the history. If the save marker was
+in the part that got dropped, it is forgotten rather than left to match some later edit that
+happens to have the same count: the module is then dirty even at the same number of edits, because
+the file on disk holds the other version.
+
+Undo did not need the writer, which an earlier version of this page claimed. It only needs the
+module in memory, and the module in memory is the thing the editor already owns.
+
 ## What is not here
 
-Undo. It wants the same thing a real writer does — a module the editor can rebuild — and until
-then `.bak` plus "save is explicit" is the whole safety net.
+Anything structural, which does need the writer: resizing or adding a block, the instrument list,
+the play sequence, names.
 
 Editing while playing changes the module on screen, not the one being played: the transport hands
 the player its own clone when playback starts. Stopping and starting again picks up the edits.

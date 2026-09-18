@@ -58,6 +58,17 @@ fn main() -> eframe::Result {
     )
 }
 
+/// One cell, before and after. Small enough that a whole session's history costs nothing, which
+/// is why there is no snapshotting and no coalescing: one keystroke, one undo.
+#[derive(Debug, Clone, Copy)]
+struct Edit {
+    block: usize,
+    line: usize,
+    track: usize,
+    before: Note,
+    after: Note,
+}
+
 /// The four things a tracker line holds, which are also the four places the cursor can sit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -99,8 +110,13 @@ struct Editor {
     instrument: u8,
     /// Lines the cursor drops by after a note is entered. Zero means stay put.
     step: usize,
-    /// Edited since it was last saved.
-    dirty: bool,
+    /// Every cell edit since the module was opened, oldest first, and how many of them are
+    /// currently applied. Undo walks the count down, redo walks it back up, and a fresh edit
+    /// drops whatever was ahead of it.
+    history: Vec<Edit>,
+    applied: usize,
+    /// What `applied` was at the last save, if there has been one that is still reachable.
+    saved: Option<usize>,
     /// What the last save said, shown in the toolbar.
     status: String,
     #[cfg(feature = "audio")]
@@ -122,7 +138,9 @@ impl Editor {
             octave: 3,
             instrument: 1,
             step: 1,
-            dirty: false,
+            history: Vec::new(),
+            applied: 0,
+            saved: Some(0),
             status: String::new(),
             #[cfg(feature = "audio")]
             transport: transport::Transport::default(),
@@ -173,18 +191,84 @@ impl Editor {
         self.cursor.track = self.cursor.track.min(tracks.saturating_sub(1));
     }
 
-    /// Write into the cell under the cursor. Returns false when there is no such cell.
+    /// The module differs from the file it would be saved to.
+    fn dirty(&self) -> bool {
+        self.saved != Some(self.applied)
+    }
+
+    /// Write into the cell under the cursor, recording what it held. Returns false when there is
+    /// no such cell.
     fn edit(&mut self, f: impl FnOnce(&mut Note)) -> bool {
         let cursor = self.cursor;
-        let Some(block) = self.module.blocks.get_mut(self.block) else {
+        let at = self.block;
+        let Some(block) = self.module.blocks.get_mut(at) else {
             return false;
         };
         let Some(note) = block.note_mut(cursor.line, cursor.track) else {
             return false;
         };
+        let before = *note;
         f(note);
-        self.dirty = true;
+        let after = *note;
+        // Typing what is already there is not an edit, and should not cost an undo.
+        if before == after {
+            return true;
+        }
+        self.history.truncate(self.applied);
+        // The saved point is now on a branch nothing can walk back to.
+        if self.saved > Some(self.applied) {
+            self.saved = None;
+        }
+        self.history.push(Edit {
+            block: at,
+            line: cursor.line,
+            track: cursor.track,
+            before,
+            after,
+        });
+        self.applied += 1;
         true
+    }
+
+    /// Put one cell back to a recorded value, and show it: an undo the user cannot see happen is
+    /// indistinguishable from one that did not happen.
+    fn revert(&mut self, edit: Edit, to: Note) {
+        if let Some(cell) = self
+            .module
+            .blocks
+            .get_mut(edit.block)
+            .and_then(|b| b.note_mut(edit.line, edit.track))
+        {
+            *cell = to;
+        }
+        self.block = edit.block;
+        self.cursor.line = edit.line;
+        self.cursor.track = edit.track;
+        self.follow = false;
+    }
+
+    fn undo(&mut self) {
+        let Some(edit) = self
+            .applied
+            .checked_sub(1)
+            .and_then(|i| self.history.get(i))
+        else {
+            self.status = "nothing to undo".into();
+            return;
+        };
+        let edit = *edit;
+        self.applied -= 1;
+        self.revert(edit, edit.before);
+    }
+
+    fn redo(&mut self) {
+        let Some(edit) = self.history.get(self.applied) else {
+            self.status = "nothing to redo".into();
+            return;
+        };
+        let edit = *edit;
+        self.applied += 1;
+        self.revert(edit, edit.after);
     }
 
     fn save(&mut self) {
@@ -195,7 +279,7 @@ impl Editor {
             .and_then(|bytes| write_file(Path::new(&self.path), &bytes))
         {
             Ok(()) => {
-                self.dirty = false;
+                self.saved = Some(self.applied);
                 self.status = format!("saved {}", self.path);
             }
             Err(e) => self.status = format!("cannot save: {e}"),
@@ -205,8 +289,12 @@ impl Editor {
     fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
         use egui::Key;
         if modifiers.command {
-            if key == Key::S {
-                self.save();
+            match key {
+                Key::S => self.save(),
+                Key::Z if modifiers.shift => self.redo(),
+                Key::Z => self.undo(),
+                Key::Y => self.redo(),
+                _ => {}
             }
             // Nothing else takes a shortcut, and a bare letter must not fall through to the
             // piano: Cmd+Z is not a C.
@@ -619,7 +707,19 @@ impl eframe::App for Editor {
                 if ui.button("save").clicked() {
                     self.save();
                 }
-                if self.dirty {
+                if ui
+                    .add_enabled(self.applied > 0, egui::Button::new("undo"))
+                    .clicked()
+                {
+                    self.undo();
+                }
+                if ui
+                    .add_enabled(self.applied < self.history.len(), egui::Button::new("redo"))
+                    .clicked()
+                {
+                    self.redo();
+                }
+                if self.dirty() {
                     ui.label(egui::RichText::new("● edited").color(ui.visuals().warn_fg_color));
                 }
                 if !self.status.is_empty() {
@@ -803,7 +903,7 @@ mod tests {
         assert_eq!(cell(&editor, 0, 0).note, note_number(3, 0).unwrap());
         assert_eq!(cell(&editor, 0, 0).instrument, 0x0A);
         assert_eq!(editor.cursor.line, 1, "the edit step moved the cursor on");
-        assert!(editor.dirty);
+        assert!(editor.dirty());
     }
 
     /// In the note column a number is an octave; anywhere else it is a hex digit.
@@ -812,7 +912,7 @@ mod tests {
         let mut editor = editor();
         editor.key(egui::Key::Num4, egui::Modifiers::NONE);
         assert_eq!(editor.octave, 4);
-        assert!(!editor.dirty, "picking an octave is not an edit");
+        assert!(!editor.dirty(), "picking an octave is not an edit");
 
         editor.cursor.field = Field::Command;
         editor.key(egui::Key::Num0, egui::Modifiers::NONE);
@@ -872,7 +972,7 @@ mod tests {
         let mut editor = editor();
         editor.key(egui::Key::Z, egui::Modifiers::COMMAND);
         assert_eq!(cell(&editor, 0, 0), Note::default());
-        assert!(!editor.dirty);
+        assert!(!editor.dirty());
     }
 
     /// The first save keeps the file it overwrote; later ones do not clobber that copy.
@@ -899,12 +999,103 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn undo_puts_the_cell_back_and_redo_puts_it_forward() {
+        let mut editor = editor();
+        editor.step = 0;
+        editor.key(egui::Key::Z, egui::Modifiers::NONE);
+        let typed = cell(&editor, 0, 0);
+        assert_ne!(typed, Note::default());
+
+        editor.key(egui::Key::Z, egui::Modifiers::COMMAND);
+        assert_eq!(cell(&editor, 0, 0), Note::default());
+        assert!(!editor.dirty(), "back to the file it was opened as");
+
+        editor.key(
+            egui::Key::Z,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        );
+        assert_eq!(cell(&editor, 0, 0), typed);
+        assert!(editor.dirty());
+    }
+
+    /// Two digits into one field are two edits, because one keystroke is one undo.
+    #[test]
+    fn undo_walks_back_one_keystroke_at_a_time() {
+        let mut editor = editor();
+        editor.cursor.field = Field::Command;
+        editor.key(egui::Key::Num0, egui::Modifiers::NONE);
+        editor.key(egui::Key::C, egui::Modifiers::NONE);
+        assert_eq!(cell(&editor, 0, 0).command, 0x0C);
+        editor.key(egui::Key::Z, egui::Modifiers::COMMAND);
+        assert_eq!(
+            cell(&editor, 0, 0).command,
+            0x00,
+            "the C is gone, the 0 is not"
+        );
+        editor.key(egui::Key::Z, egui::Modifiers::COMMAND);
+        assert_eq!(editor.applied, 0);
+        editor.key(egui::Key::Z, egui::Modifiers::COMMAND);
+        assert_eq!(editor.applied, 0, "undoing past the start does nothing");
+    }
+
+    /// Typing after an undo drops what was ahead: the redo tail is a branch nothing returns to.
+    #[test]
+    fn an_edit_after_an_undo_discards_the_redo_tail() {
+        let mut editor = editor();
+        editor.step = 0;
+        editor.key(egui::Key::Z, egui::Modifiers::NONE);
+        editor.key(egui::Key::X, egui::Modifiers::NONE);
+        editor.key(egui::Key::Z, egui::Modifiers::COMMAND);
+        editor.key(egui::Key::C, egui::Modifiers::NONE);
+
+        assert_eq!(editor.history.len(), 2);
+        assert_eq!(editor.applied, 2);
+        let after_c = cell(&editor, 0, 0);
+        editor.key(egui::Key::Y, egui::Modifiers::COMMAND);
+        assert_eq!(cell(&editor, 0, 0), after_c, "there is nothing to redo");
+    }
+
+    /// Undoing past the last save is an edit again, even though the cell is back where it was:
+    /// the file on disk holds the other version.
+    #[test]
+    fn undoing_past_a_save_makes_the_module_dirty() {
+        let mut editor = editor();
+        editor.step = 0;
+        editor.key(egui::Key::Z, egui::Modifiers::NONE);
+        editor.saved = Some(editor.applied); // stand in for a successful save
+        assert!(!editor.dirty());
+        editor.key(egui::Key::Z, egui::Modifiers::COMMAND);
+        assert!(editor.dirty());
+        editor.key(egui::Key::Y, egui::Modifiers::COMMAND);
+        assert!(!editor.dirty(), "redo returns to the saved version");
+    }
+
+    /// A save that is undone away and then typed over can never be reached again, so the marker
+    /// has to go rather than match a different edit with the same count.
+    #[test]
+    fn a_saved_point_on_a_discarded_branch_is_forgotten() {
+        let mut editor = editor();
+        editor.step = 0;
+        editor.key(egui::Key::Z, egui::Modifiers::NONE);
+        editor.key(egui::Key::X, egui::Modifiers::NONE);
+        editor.saved = Some(2);
+        editor.key(egui::Key::Z, egui::Modifiers::COMMAND);
+        editor.key(egui::Key::C, egui::Modifiers::NONE);
+        assert_eq!(editor.applied, 2);
+        assert_eq!(editor.saved, None);
+        assert!(
+            editor.dirty(),
+            "two edits again, but not the two that were saved"
+        );
+    }
+
     /// A module with no blocks must not panic when keys arrive.
     #[test]
     fn typing_into_a_module_with_no_blocks_does_nothing() {
         let mut editor = Editor::new(module(Vec::new()), "empty".into());
         editor.key(egui::Key::Z, egui::Modifiers::NONE);
         editor.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
-        assert!(!editor.dirty);
+        assert!(!editor.dirty());
     }
 }
