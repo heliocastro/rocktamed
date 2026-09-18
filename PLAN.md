@@ -182,7 +182,8 @@ cargo run --features gui --bin rocktamed-edit -- song.med
 - [x] transport: play the module being viewed, with the playing line following along
 - [x] editing: type notes, commands and instrument numbers into the grid — the key map is in
       [The editor](docs/src/dev/editor.md)
-- [ ] saving, which needs an MMD *writer*; Phase 1 only reads
+- [x] saving — by patching edited cells into the file that was opened, which is not the same
+      thing as an MMD *writer*; see [The editor](docs/src/dev/editor.md) for where that stops
 
 Transport needs both features: `cargo run --features gui,audio --bin rocktamed-edit`. Built with
 `gui` alone the editor still opens and says so.
@@ -201,9 +202,15 @@ Two decisions worth recording, both about the 60 fps the follow needs:
 The frame rate is displayed in the editor rather than asserted here, because it depends on the
 window size and the machine.
 
-Editing deliberately stops short of undo as well as of saving. Both want the same thing — a module
-the editor can serialise — and an editor that can lose work is worse than one that cannot save it
-yet, so the writer comes before either.
+Saving turned out not to need the writer. Editing changes cells and nothing else, and a cell is
+the one thing in an MMD file whose size never moves, so `Module::save` patches the edited cells
+into the image the module was parsed from and leaves every other byte alone. All 679 corpus
+modules come back byte for byte, which is a stronger guarantee than a serialiser could give: the
+instrument extensions, the palette and the block command pages this reader does not model survive
+because they are never rebuilt.
+
+The writer is still owed, and the moment it is owed is the moment the editor can add a block,
+rename anything, or edit a module it did not open. Undo waits on the same thing.
 
 The viewer comes first deliberately: it puts every part of the parser in front of a human at once,
 which is the one kind of check 679 automated renders cannot give. Nothing in it edits anything, so

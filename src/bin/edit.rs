@@ -9,11 +9,12 @@
 //! A tracker screen is a large grid of monospace cells redrawn every frame, which is what
 //! immediate mode is for. The grid, the block list and the instrument list between them exercise
 //! every part of the parser a human can check by looking; the cursor and the keyboard entry on top
-//! of them make it an editor. There is no *saving* yet — that needs an MMD writer, and Phase 1
-//! only reads — so the title bar carries a dot while the module differs from the file on disk.
+//! of them make it an editor. `Ctrl+S` saves, by patching the edited cells into the file the
+//! module was read from — see [`rocktamed::mmd::Module::save`] for what that can and cannot do.
 
 use eframe::egui;
 use rocktamed::mmd::{Block, Module, Note};
+use std::path::Path;
 
 const CELL: f32 = 13.0;
 
@@ -98,8 +99,10 @@ struct Editor {
     instrument: u8,
     /// Lines the cursor drops by after a note is entered. Zero means stay put.
     step: usize,
-    /// Edited since it was loaded. There is nowhere to save it to yet.
+    /// Edited since it was last saved.
     dirty: bool,
+    /// What the last save said, shown in the toolbar.
+    status: String,
     #[cfg(feature = "audio")]
     transport: transport::Transport,
 }
@@ -120,6 +123,7 @@ impl Editor {
             instrument: 1,
             step: 1,
             dirty: false,
+            status: String::new(),
             #[cfg(feature = "audio")]
             transport: transport::Transport::default(),
         }
@@ -183,8 +187,31 @@ impl Editor {
         true
     }
 
+    fn save(&mut self) {
+        match self
+            .module
+            .save()
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| write_file(Path::new(&self.path), &bytes))
+        {
+            Ok(()) => {
+                self.dirty = false;
+                self.status = format!("saved {}", self.path);
+            }
+            Err(e) => self.status = format!("cannot save: {e}"),
+        }
+    }
+
     fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
         use egui::Key;
+        if modifiers.command {
+            if key == Key::S {
+                self.save();
+            }
+            // Nothing else takes a shortcut, and a bare letter must not fall through to the
+            // piano: Cmd+Z is not a C.
+            return;
+        }
         match key {
             Key::ArrowUp => return self.step_cursor(-1, 0),
             Key::ArrowDown => return self.step_cursor(1, 0),
@@ -262,6 +289,24 @@ impl Editor {
             }
         }
     }
+}
+
+/// Write a file without being able to lose the old one: the first save of a session keeps the
+/// original beside it as `.bak`, and the new bytes land in a temporary file that is renamed over
+/// the target, so an interrupted write cannot leave a half-written module behind.
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let side = |suffix: &str| {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        std::path::PathBuf::from(name)
+    };
+    let backup = side(".bak");
+    if !backup.exists() && path.exists() {
+        std::fs::copy(path, &backup).map_err(|e| format!("backup: {e}"))?;
+    }
+    let temporary = side(".new");
+    std::fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&temporary, path).map_err(|e| e.to_string())
 }
 
 /// A hex digit typed into a two-digit field: the old low nibble becomes the high one.
@@ -571,12 +616,15 @@ impl eframe::App for Editor {
                         .range(0..=16)
                         .prefix("step "),
                 );
+                if ui.button("save").clicked() {
+                    self.save();
+                }
                 if self.dirty {
+                    ui.label(egui::RichText::new("● edited").color(ui.visuals().warn_fg_color));
+                }
+                if !self.status.is_empty() {
                     ui.separator();
-                    ui.label(
-                        egui::RichText::new("● edited — saving needs the MMD writer")
-                            .color(ui.visuals().warn_fg_color),
-                    );
+                    ui.label(&self.status);
                 }
             });
         });
@@ -621,24 +669,13 @@ mod tests {
     use super::*;
 
     fn module(blocks: Vec<Block>) -> Module {
-        Module {
-            format: rocktamed::mmd::Format::Mmd0,
-            song: Default::default(),
-            blocks,
-            samples: Vec::new(),
-            name: None,
-            annotation: None,
-        }
+        let mut module = Module::empty(rocktamed::mmd::Format::Mmd1);
+        module.blocks = blocks;
+        module
     }
 
     fn editor() -> Editor {
-        let module = module(vec![Block {
-            name: String::new(),
-            tracks: 4,
-            lines: 16,
-            notes: vec![Note::default(); 4 * 16],
-        }]);
-        Editor::new(module, "test".into())
+        Editor::new(module(vec![Block::new(4, 16)]), "test".into())
     }
 
     fn cell(editor: &Editor, line: usize, track: usize) -> Note {
@@ -827,6 +864,39 @@ mod tests {
         editor.cursor.field = Field::Data;
         editor.key(egui::Key::Backspace, egui::Modifiers::NONE);
         assert_eq!(cell(&editor, 0, 0).data, 0);
+    }
+
+    /// A shortcut must not reach the piano: `Cmd+Z` is not a C.
+    #[test]
+    fn a_modified_letter_is_not_a_note() {
+        let mut editor = editor();
+        editor.key(egui::Key::Z, egui::Modifiers::COMMAND);
+        assert_eq!(cell(&editor, 0, 0), Note::default());
+        assert!(!editor.dirty);
+    }
+
+    /// The first save keeps the file it overwrote; later ones do not clobber that copy.
+    #[test]
+    fn saving_keeps_a_backup_of_the_original() {
+        let dir = std::env::temp_dir().join(format!("rocktamed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.med");
+        std::fs::write(&path, b"original").unwrap();
+
+        write_file(&path, b"first").unwrap();
+        write_file(&path, b"second").unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        assert_eq!(
+            std::fs::read(dir.join("song.med.bak")).unwrap(),
+            b"original",
+            "the backup is of the file that was opened, not of the last save"
+        );
+        assert!(
+            !dir.join("song.med.new").exists(),
+            "the temporary is renamed away"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A module with no blocks must not panic when keys arrive.
