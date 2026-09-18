@@ -219,10 +219,20 @@ pub struct Block {
 
 impl Block {
     pub fn note(&self, line: usize, track: usize) -> Option<Note> {
-        if track >= self.tracks as usize {
+        Some(*self.notes.get(self.index(line, track)?)?)
+    }
+
+    /// The same cell, to write into. The editor needs this; nothing else does.
+    pub fn note_mut(&mut self, line: usize, track: usize) -> Option<&mut Note> {
+        let at = self.index(line, track)?;
+        self.notes.get_mut(at)
+    }
+
+    fn index(&self, line: usize, track: usize) -> Option<usize> {
+        if track >= self.tracks as usize || line >= self.lines as usize {
             return None;
         }
-        self.notes.get(line * self.tracks as usize + track).copied()
+        Some(line * self.tracks as usize + track)
     }
 }
 
@@ -731,5 +741,39 @@ pub(crate) mod tests {
             Module::parse(&f).unwrap_err(),
             Error::Truncated { .. }
         ));
+    }
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::*;
+
+    #[test]
+    fn note_mut_writes_the_cell_note_reads() {
+        let mut block = Block {
+            name: String::new(),
+            tracks: 3,
+            lines: 4,
+            notes: vec![Note::default(); 12],
+        };
+        block.note_mut(2, 1).unwrap().note = 40;
+        assert_eq!(block.note(2, 1).unwrap().note, 40);
+        assert!(
+            block.notes[2 * 3 + 1].note == 40,
+            "row-major, line then track"
+        );
+    }
+
+    #[test]
+    fn a_cell_outside_the_block_is_none() {
+        let mut block = Block {
+            name: String::new(),
+            tracks: 2,
+            lines: 2,
+            notes: vec![Note::default(); 4],
+        };
+        assert!(block.note(0, 2).is_none(), "past the last track");
+        assert!(block.note(2, 0).is_none(), "past the last line");
+        assert!(block.note_mut(2, 2).is_none());
     }
 }

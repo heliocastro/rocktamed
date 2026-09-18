@@ -40,4 +40,5 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # Project
 
 - [Plan](dev/plan.md)
+- [The editor](dev/editor.md)
 - [Conventions](dev/conventions.md)
