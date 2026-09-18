@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use rocktamed::mmd::{Module, SampleData};
+use rocktamed::mmd::{Block, Module, SampleData};
 use rocktamed::replay::Player;
 
 const RATE: u32 = 22_050;
@@ -28,6 +28,45 @@ struct Totals {
     commands: BTreeMap<u8, usize>,
     /// Modules that did not come back out of `save` as the bytes that went in.
     unstable: Vec<String>,
+    /// Modules that did not survive having a block appended.
+    ungrown: Vec<String>,
+}
+
+/// Append a block, save, read back, and check that nothing that was there before moved.
+fn grows(module: &Module) -> Result<(), String> {
+    let mut grown = module.clone();
+    let mut block = Block::new(4, 8);
+    block.note_mut(3, 2).unwrap().note = 25;
+    grown.blocks.push(block);
+    let added = grown.blocks.len() - 1;
+    if let Some(sequence) = grown.song.sequences.first_mut() {
+        sequence.blocks.push(added as u16);
+    }
+
+    let bytes = grown.save().map_err(|e| e.to_string())?;
+    let out = Module::parse(&bytes).map_err(|e| e.to_string())?;
+    if out.blocks.len() != grown.blocks.len() {
+        return Err(format!(
+            "{} blocks came back, not {}",
+            out.blocks.len(),
+            grown.blocks.len()
+        ));
+    }
+    if out.blocks[added].note(3, 2).map(|n| n.note) != Some(25) {
+        return Err("the appended block did not come back".into());
+    }
+    for (i, (was, now)) in module.blocks.iter().zip(&out.blocks).enumerate() {
+        if was.notes != now.notes || was.lines != now.lines || was.tracks != now.tracks {
+            return Err(format!("block {i} changed"));
+        }
+    }
+    if out.song.default_tempo != module.song.default_tempo
+        || out.samples.len() != module.samples.len()
+        || out.name != module.name
+    {
+        return Err("the song header did not survive".into());
+    }
+    Ok(())
 }
 
 fn main() {
@@ -63,6 +102,12 @@ fn main() {
             Ok(out) if out == raw => {}
             Ok(_) => totals.unstable.push(format!("{name}: bytes moved")),
             Err(e) => totals.unstable.push(format!("{name}: {e}")),
+        }
+
+        // And the structural half of the writer: growing the file must not disturb what was
+        // already in it. Every module in the corpus gets a block appended and read back.
+        if let Err(e) = grows(&module) {
+            totals.ungrown.push(format!("{name}: {e}"));
         }
 
         *totals
@@ -114,5 +159,12 @@ fn main() {
     println!("{} modules did not survive a save", totals.unstable.len());
     for what in &totals.unstable {
         println!("  save: {what}");
+    }
+    println!(
+        "{} modules did not survive gaining a block",
+        totals.ungrown.len()
+    );
+    for what in &totals.ungrown {
+        println!("  grow: {what}");
     }
 }

@@ -51,27 +51,44 @@ pushes what was there into the high one, so `0` then `C` gives `0C`. The cursor 
 note or a delete steps. Typing an instrument number also makes it the one new notes get, and so
 does clicking an instrument in the list.
 
+## Blocks
+
+**add block** makes an empty block as wide as the song, 64 lines long, and puts it at the end of
+the play order — a block nothing plays is a block the user cannot hear. The line count beside the
+block heading resizes the current block.
+
+Shortening a block drops the cells past its new end, and that is the one edit here that loses
+music without an undo behind it: structural changes are not in the cell history. Growing the block
+again gives back empty lines, not the ones that were there.
+
 ## Saving
 
 `Ctrl+S`, or the button. The file is written through a temporary that is renamed over the target,
 so an interrupted write cannot leave half a module behind, and the first save of a session copies
 the file it is about to overwrite to `<name>.med.bak`.
 
-What is written is *the file that was opened, with the edited cells patched into it*. `Module::save`
-is not a serialiser: it walks the blocks, compares each cell against the bytes already in the
-image, and rewrites only the ones that differ. Everything this reader does not model — instrument
-extensions, the palette, the block command pages, the editor state OctaMED left in the header —
-stays exactly as it was, because none of it is ever rebuilt. A module saved without edits comes
-back byte for byte, which is checked over the whole corpus by `cargo run --example survey`.
+What is written is *the file that was opened, with everything that changed written back into it*.
+Nothing is rebuilt that did not change: a cell is rewritten only when it differs from the bytes
+already there, and a structure that outgrew its place — a block that gained lines, a block table
+that gained an entry, a play sequence that got longer — is appended to the end of the file and the
+pointer to it patched, rather than the file being laid out afresh.
 
-The cost of that is what it cannot do: nothing whose size is recorded elsewhere can change. Block
-dimensions, the instrument list, the play sequence and every name are fixed, and a module built in
-memory rather than read from a file (`Module::empty`) saves as nothing at all. Adding a block is
-the day a real writer has to exist.
+That is what keeps everything this reader does not model — instrument extensions, the palette, the
+block page tables, the editor state OctaMED left in the header — exactly as it was: none of it is
+ever regenerated, and the appended copies do not move it. A module saved without edits comes back
+byte for byte, and every module in the corpus survives having a block appended to it; both are
+checked by `cargo run --example survey`.
 
-One refusal is deliberate. `MMD0` gives a command four bits, and a command above `0x0F` typed into
-an `MMD0` module cannot be stored; saving fails naming the block, line and track rather than
-truncating it, since a silently narrowed command is a changed song.
+The cost is that the file grows by whatever was replaced. Nothing compacts it, and the bytes a
+relocated structure left behind stay where they are, unreferenced.
+
+What still cannot change: instruments and their audio, block and sequence names, the song name and
+the annotation. Those are read, not written.
+
+Two refusals are deliberate, because a silently narrowed value is a changed song. `MMD0` gives a
+command four bits, so a command above `0x0F` in an `MMD0` module fails the save naming the block,
+line and track. And `MMD0`'s play sequence is 256 entries of one byte each, so a block number
+above 255 — or a 257th entry — fails rather than wrapping.
 
 ## Undo
 
@@ -91,8 +108,7 @@ module in memory, and the module in memory is the thing the editor already owns.
 
 ## What is not here
 
-Anything structural, which does need the writer: resizing or adding a block, the instrument list,
-the play sequence, names.
+Undo for structural edits, and any editing of the instrument list, the sequence list or any name.
 
 Editing while playing changes the module on screen, not the one being played: the transport hands
 the player its own clone when playback starts. Stopping and starting again picks up the edits.

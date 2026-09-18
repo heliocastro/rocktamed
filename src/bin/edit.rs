@@ -117,6 +117,9 @@ struct Editor {
     applied: usize,
     /// What `applied` was at the last save, if there has been one that is still reachable.
     saved: Option<usize>,
+    /// A block was added or resized since the last save. Structural changes are not in the undo
+    /// history — it records cells — so they need a flag of their own.
+    structural: bool,
     /// What the last save said, shown in the toolbar.
     status: String,
     #[cfg(feature = "audio")]
@@ -141,6 +144,7 @@ impl Editor {
             history: Vec::new(),
             applied: 0,
             saved: Some(0),
+            structural: false,
             status: String::new(),
             #[cfg(feature = "audio")]
             transport: transport::Transport::default(),
@@ -193,7 +197,45 @@ impl Editor {
 
     /// The module differs from the file it would be saved to.
     fn dirty(&self) -> bool {
-        self.saved != Some(self.applied)
+        self.structural || self.saved != Some(self.applied)
+    }
+
+    /// Add an empty block, as wide as the song, and put it at the end of the play order so it is
+    /// reachable. A block nothing plays is a block the user cannot hear.
+    fn add_block(&mut self) {
+        let tracks = self.module.song.num_tracks.max(1);
+        self.module.blocks.push(Block::new(tracks, 64));
+        let at = (self.module.blocks.len() - 1) as u16;
+        if let Some(sequence) = self.module.song.sequences.first_mut() {
+            sequence.blocks.push(at);
+        }
+        self.block = at as usize;
+        self.cursor = Cursor {
+            line: 0,
+            track: 0,
+            field: Field::Note,
+        };
+        self.follow = false;
+        self.structural = true;
+        self.status = format!("added block {at}");
+    }
+
+    /// Change how many lines the current block has. Shortening it drops the cells past the end,
+    /// which is the one edit here that loses music and is not undoable.
+    fn resize_block(&mut self, lines: u16) {
+        let Some(block) = self.module.blocks.get_mut(self.block) else {
+            return;
+        };
+        let lines = lines.clamp(1, 3200);
+        if lines == block.lines {
+            return;
+        }
+        block.lines = lines;
+        block
+            .notes
+            .resize(block.tracks as usize * lines as usize, Note::default());
+        self.cursor.line = self.cursor.line.min(lines as usize - 1);
+        self.structural = true;
     }
 
     /// Write into the cell under the cursor, recording what it held. Returns false when there is
@@ -280,6 +322,7 @@ impl Editor {
         {
             Ok(()) => {
                 self.saved = Some(self.applied);
+                self.structural = false;
                 self.status = format!("saved {}", self.path);
             }
             Err(e) => self.status = format!("cannot save: {e}"),
@@ -581,6 +624,7 @@ impl eframe::App for Editor {
             self.key(key, modifiers);
         }
 
+        let mut add = false;
         egui::Panel::left("song")
             .default_size(260.0)
             .show(root, |ui| {
@@ -632,6 +676,8 @@ impl eframe::App for Editor {
                         }
                     });
 
+                add = ui.button("add block").clicked();
+
                 ui.separator();
                 ui.heading("Instruments");
                 egui::ScrollArea::vertical()
@@ -655,6 +701,10 @@ impl eframe::App for Editor {
                         }
                     });
             });
+
+        if add {
+            self.add_block();
+        }
 
         #[cfg(feature = "audio")]
         {
@@ -729,14 +779,26 @@ impl eframe::App for Editor {
             });
         });
 
+        let mut resize = None;
         egui::CentralPanel::default_margins().show(root, |ui| {
             let Some(block) = self.module.blocks.get(self.block) else {
                 ui.label("this module has no blocks");
                 return;
             };
+            let (tracks, mut lines) = (block.tracks, block.lines);
             ui.horizontal(|ui| {
                 ui.heading(format!("Block {:02}", self.block));
-                ui.label(format!("{} tracks × {} lines", block.tracks, block.lines));
+                ui.label(format!("{tracks} tracks ×"));
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut lines)
+                            .range(1..=3200)
+                            .suffix(" lines"),
+                    )
+                    .changed()
+                {
+                    resize = Some(lines);
+                }
                 ui.separator();
                 // Measured, not assumed: the number is here so the 60 fps target is checkable.
                 let dt = ui.ctx().input(|i| i.stable_dt);
@@ -750,6 +812,9 @@ impl eframe::App for Editor {
                 self.cursor = cursor;
             }
         });
+        if let Some(lines) = resize {
+            self.resize_block(lines);
+        }
     }
 }
 
@@ -1087,6 +1152,50 @@ mod tests {
         assert!(
             editor.dirty(),
             "two edits again, but not the two that were saved"
+        );
+    }
+
+    #[test]
+    fn a_new_block_lands_in_the_play_order_and_is_selected() {
+        let mut editor = editor();
+        editor.module.song.num_tracks = 4;
+        editor.module.song.sequences.push(Default::default());
+        editor.add_block();
+
+        assert_eq!(editor.module.blocks.len(), 2);
+        assert_eq!(editor.block, 1, "and the editor is looking at it");
+        assert_eq!(
+            editor.module.song.sequences[0].blocks,
+            vec![1],
+            "a block nothing plays cannot be heard"
+        );
+        assert!(
+            editor.dirty(),
+            "structural changes are not in the undo history"
+        );
+    }
+
+    #[test]
+    fn shortening_a_block_drops_the_cells_past_the_end() {
+        let mut editor = editor();
+        editor.cursor.line = 12;
+        editor.module.blocks[0].note_mut(12, 0).unwrap().note = 30;
+        editor.resize_block(8);
+
+        let block = &editor.module.blocks[0];
+        assert_eq!(block.lines, 8);
+        assert_eq!(block.notes.len(), 8 * 4);
+        assert_eq!(
+            editor.cursor.line, 7,
+            "the cursor came back inside the block"
+        );
+
+        editor.resize_block(16);
+        assert_eq!(editor.module.blocks[0].notes.len(), 16 * 4);
+        assert_eq!(
+            editor.module.blocks[0].note(12, 0).unwrap(),
+            Note::default(),
+            "growing it back does not bring the music back"
         );
     }
 
