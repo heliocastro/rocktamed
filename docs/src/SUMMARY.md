@@ -36,6 +36,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [19 — The tempo constants](re/19-tempo-constants.md)
 - [20 — Revalidating the format](re/20-format-revalidation.md)
 - [21 — The last unread branches](re/21-remaining-branches.md)
+- [22 — Running the original under emulation](re/22-emulation.md)
 
 # Project
 

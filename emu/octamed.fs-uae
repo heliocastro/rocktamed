@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Helio Castro <dev@heliocastro.info>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# OctaMED SoundStudio under FS-UAE, driven entirely from DH0:S/Startup-Sequence.
+# Paths are relative to this file; the two that are not in this repository are passed on the
+# command line by emu/run.sh:
+#
+#   --hard_drive_1=<the OctaMED SoundStudio distribution>
+#   --hard_drive_2=<a directory of .med modules>
+
+[config]
+
+# An A1200 is the smallest machine that runs SoundStudio comfortably: 68020, AGA, and enough
+# chip RAM for the mixing player. No Kickstart is configured, so FS-UAE falls back to its
+# built-in AROS ROM, which is why this needs no copyrighted ROM image to run.
+amiga_model = A1200
+chip_memory = 2048
+fast_memory = 8192
+
+# DH0 is the boot volume: this repository's Startup-Sequence and nothing else. The distribution
+# is mounted read-only, because it is reference material and the Amiga must not write to it.
+hard_drive_0 = dh0
+hard_drive_0_label = Boot
+hard_drive_1_label = OctaMED
+hard_drive_1_read_only = 1
+hard_drive_2_label = Modules
+hard_drive_2_read_only = 1
+
+# Deterministic timing matters more than a smooth picture: the point is what the replay does per
+# frame, not how it looks.
+video_sync = off
+floppy_drive_volume = 0
+
+fullscreen = 0
+window_width = 800
+window_height = 600

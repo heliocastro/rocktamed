@@ -1,3 +1,10 @@
 /target
 /docs/book
 __pycache__/
+
+# What the Amiga writes into the emulator's boot volume at run time.
+emu/dh0/S/Startup-Sequence
+emu/dh0/STARTED
+emu/dh0/EXITED
+emu/dh0/fs-uae.out
+emu/dh0/*.uaem
