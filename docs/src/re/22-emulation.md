@@ -47,15 +47,27 @@ appears on the host immediately, so the Startup-Sequence can report progress wit
 
 ```
 ; emu/dh0/S/Startup-Sequence
-Assign LIBS: DH1:libs ADD
-Assign FONTS: DH1:Fonts ADD
+FailAt 100
 Echo >DH0:STARTED "startup-sequence ran"
-DH1:OctaMED DH2:Zoom In.med
+DH1:OctaMED "DH2:Zoom In.med"
 Echo >DH0:EXITED "octamed returned"
 ```
 
 Passing the module on OctaMED's command line is the whole trick: no file requester has to be
-driven, so loading a specific module needs no input at all.
+driven, so loading a specific module needs no input at all. The quotes are not decoration —
+AmigaDOS splits arguments on spaces, and plenty of these files have spaces in their names.
+
+**The AROS ROM has almost no `C:` commands.** A probe Startup-Sequence asking for `Version`,
+`Assign`, `Which` and `List` got `object not found` from every one of them; `Echo` and `FailAt`
+work because the ROM shell has them built in. An earlier version of this script began with
+`Assign LIBS: DH1:libs ADD`, which silently did nothing — and OctaMED started anyway, so it finds
+what it needs without the assign. `FailAt 100` is there so a missing command cannot abort the
+script.
+
+That also rules out the obvious way to drive the program. OctaMED has a large ARexx port —
+`Help/App.guide` documents `PL_PLAYSONG`, `PL_GETPLAYSTATE` and a hundred more — but ARexx needs
+`rexxsyslib.library` and `RexxMast`, and this AROS has neither, so playback cannot be triggered
+from the Amiga side.
 
 ```
 emu/run.sh --dist /path/to/Soundstudio --module "Zoom In.med" --shot boot.png
@@ -119,7 +131,10 @@ requester and then `Shift-Alt-Space`.
 Both are per-application, granted in System Settings → Privacy & Security:
 
 - **Screen Recording**, for `--shot`. Without it `screencapture` fails with
-  `could not create image from display`.
+  `could not create image from display`. `--shot` takes the whole screen rather than a rectangle
+  around the emulator: `screencapture -R` uses a coordinate space that is not the main display's
+  once there is more than one display, and finding the window instead needs the very permission
+  the screenshot does not.
 - **Accessibility**, for `--play`. Without it every keystroke fails with
   `osascript is not allowed to send keystrokes. (1002)`, and the requester cannot be dismissed.
 

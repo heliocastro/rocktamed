@@ -5,8 +5,9 @@
 ; AROS boots this and nothing else. OctaMED is started with a module on its command line, which
 ; is what makes the run reproducible: no file requester, no mouse, no keyboard needed to get a
 ; module loaded. MODULE is written here by emu/run.sh before the emulator starts.
-Assign LIBS: DH1:libs ADD
-Assign FONTS: DH1:Fonts ADD
+; FailAt keeps the script going past a command AROS does not have, which is most of them: the
+; built-in ROM shell has Echo and little else, so there is nothing here but Echo and the program.
+FailAt 100
 Echo >DH0:STARTED "startup-sequence ran"
 DH1:OctaMED MODULE
 Echo >DH0:EXITED "octamed returned"

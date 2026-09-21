@@ -59,8 +59,9 @@ modules=${modules:-$here/../tracks}
 # get one loaded. An empty MODULE leaves OctaMED with no song, which is what the boot test wants.
 argument=""
 if [ -n "$module" ]; then
-    [ -f "$modules/$module" ] || { echo "no module $modules/$module" >&2; exit 2; }
-    argument="DH2:$module"
+    [ -f "$modules/$module" ] || [ "${allow_missing:-0}" = 1 ] || { echo "no module $modules/$module" >&2; exit 2; }
+    # AmigaDOS splits on spaces like any shell, and plenty of these files have spaces in them.
+    argument="\"DH2:$module\""
 fi
 
 command=(fs-uae "$here/octamed.fs-uae"
@@ -87,6 +88,9 @@ sleep "$boot"
 if [ -n "$shot" ]; then
     osascript -e 'tell application "System Events" to set frontmost of process "fs-uae" to true' || true
     sleep 1
+    # The whole screen, not a rectangle around the window: screencapture's -R is in a coordinate
+    # space that is not the main display's on a multi-display desktop, and asking the window
+    # server where the window is needs the Accessibility permission a screenshot does not.
     screencapture -x -o "$shot"
 fi
 
