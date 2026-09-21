@@ -15,7 +15,6 @@ boot=25
 seconds=20
 record=""
 shot=""
-play=0
 dry=0
 
 usage() {
@@ -24,10 +23,9 @@ usage: emu/run.sh --dist DIR [options]
 
   --dist DIR       the OctaMED SoundStudio distribution (the directory holding ./OctaMED)
   --modules DIR    directory of .med files, mounted as DH2: (default: ./tracks)
-  --module NAME    module inside --modules to load, as OctaMED's command line argument
+  --module NAME    module inside --modules to play, as OctaMEDPlayer's command line argument
   --boot N         seconds to wait for AROS to boot and OctaMED to start (default 25)
   --seconds N      seconds to play/record once started (default 20)
-  --play           dismiss the startup requester and press play (needs Accessibility)
   --record FILE    record the emulator's audio to FILE (needs BlackHole as the default output)
   --shot FILE      screenshot the screen after boot (needs Screen Recording)
   --dry-run        print what would run, touch nothing
@@ -43,7 +41,6 @@ while [ $# -gt 0 ]; do
         --seconds) seconds="$2"; shift 2 ;;
         --record) record="$2"; shift 2 ;;
         --shot) shot="$2"; shift 2 ;;
-        --play) play=1; shift ;;
         --dry-run) dry=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -55,6 +52,16 @@ done
 modules=${modules:-$here/../tracks}
 [ -d "$modules" ] || { echo "no module directory $modules" >&2; exit 2; }
 
+# OctaMEDPlayer rather than the editor: it plays from the command line, so the run needs no input
+# at all. It ships inside the distribution as an LHA archive, and is unpacked into the boot volume
+# here rather than being kept in this repository, which has no licence to carry it.
+archive="$dist/OctaMEDPlayer/OctaMEDPlayer.lha"
+[ -f "$archive" ] || { echo "no OctaMEDPlayer archive in $dist" >&2; exit 2; }
+if [ ! -f "$here/dh0/OctaMEDPlayer" ]; then
+    command -v lha > /dev/null || { echo "lha is needed to unpack OctaMEDPlayer: brew install lha" >&2; exit 2; }
+    (cd "$here/dh0" && lha -xq "$archive" OctaMEDPlayer)
+fi
+
 # OctaMED is started with the module on its command line, so no requester has to be driven to
 # get one loaded. An empty MODULE leaves OctaMED with no song, which is what the boot test wants.
 argument=""
@@ -62,6 +69,25 @@ if [ -n "$module" ]; then
     [ -f "$modules/$module" ] || [ "${allow_missing:-0}" = 1 ] || { echo "no module $modules/$module" >&2; exit 2; }
     # AmigaDOS splits on spaces like any shell, and plenty of these files have spaces in them.
     argument="\"DH2:$module\""
+fi
+
+# FS-UAE plays through Apple's OpenAL, which follows the system default output device and has
+# no device option of its own, so recording means making BlackHole the default for the duration.
+# The old device is put back on the way out, including when the run fails.
+restore=""
+if [ -n "$record" ] && command -v SwitchAudioSource > /dev/null; then
+    restore=$(SwitchAudioSource -c -t output)
+    SwitchAudioSource -t output -s "BlackHole 2ch" > /dev/null
+elif [ -n "$record" ]; then
+    current=$(system_profiler SPAudioDataType 2>/dev/null |
+        grep -B 20 "Default Output Device: Yes" | grep -E "^ {8}[A-Za-z].*:$" | tail -1 |
+        sed 's/[[:space:]]*//; s/:$//')
+    case "$current" in
+        BlackHole*) ;;
+        *) echo "default output is \"$current\", not BlackHole: FS-UAE will play somewhere else." >&2
+           echo "install switchaudio-osx, or change it by hand in Sound settings." >&2
+           exit 3 ;;
+    esac
 fi
 
 command=(fs-uae "$here/octamed.fs-uae"
@@ -80,7 +106,29 @@ rm -f "$here/dh0/STARTED" "$here/dh0/EXITED" "$here"/dh0/*.uaem
 
 "${command[@]}" > "$here/dh0/fs-uae.out" 2>&1 &
 emulator=$!
-trap 'kill $emulator 2>/dev/null || true' EXIT
+cleanup() {
+    kill $emulator 2>/dev/null || true
+    [ -n "$restore" ] && SwitchAudioSource -t output -s "$restore" > /dev/null 2>&1
+    return 0
+}
+trap cleanup EXIT
+
+# The recording covers the boot as well as the music: the player starts as soon as AROS reaches
+# it, and there is no way to ask when that was. The silence at the head is where the boot went,
+# and trimming it is how a comparison finds the first note.
+recorder=""
+if [ -n "$record" ]; then
+    device=$(ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 |
+        awk '/AVFoundation audio devices/,0' | grep -i blackhole | head -1 |
+        sed -E 's/.*\[([0-9]+)\].*/\1/') || true   # ffmpeg exits non-zero after listing devices
+    [ -n "$device" ] || { echo "no BlackHole input device; see docs/src/re/22-emulation.md" >&2; exit 3; }
+    # 48 kHz because that is what FS-UAE asks OpenAL for, and resampling twice would put a
+    # filter of our own on top of the one we are trying to measure.
+    # -nostdin: a backgrounded ffmpeg that reads the shell's stdin sees EOF and quits at once.
+    ffmpeg -hide_banner -nostdin -loglevel error -f avfoundation -i ":$device" \
+        -t "$((boot + seconds))" -ac 2 -ar 48000 -c:a pcm_s16le -y "$record" &
+    recorder=$!
+fi
 
 sleep "$boot"
 [ -f "$here/dh0/STARTED" ] || echo "warning: the Startup-Sequence left no STARTED marker" >&2
@@ -94,27 +142,9 @@ if [ -n "$shot" ]; then
     screencapture -x -o "$shot"
 fi
 
-if [ "$play" = 1 ]; then
-    # Proceed through the distribution's copyright requester, then Shift-Alt-Space, which is
-    # "Play song" (Help/PCKS.guide, node key_ot).
-    osascript -e 'tell application "System Events" to set frontmost of process "fs-uae" to true'
-    sleep 1
-    osascript -e 'tell application "System Events" to key code 36'
-    sleep 1
-    osascript -e 'tell application "System Events" to key code 49 using {shift down, option down}'
-fi
-
-if [ -n "$record" ]; then
-    device=$(ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 |
-        awk '/AVFoundation audio devices/,0' | grep -i blackhole | head -1 |
-        sed -E 's/.*\[([0-9]+)\].*/\1/')
-    [ -n "$device" ] || { echo "no BlackHole input device; see docs/src/re/22-emulation.md" >&2; exit 3; }
-    ffmpeg -hide_banner -loglevel error -f avfoundation -i ":$device" \
-        -t "$seconds" -ac 2 -ar 44100 -c:a pcm_s16le -y "$record"
+if [ -n "$recorder" ]; then
+    wait $recorder
 else
     sleep "$seconds"
 fi
 
-if [ "$play" = 1 ]; then
-    osascript -e 'tell application "System Events" to key code 49' || true
-fi

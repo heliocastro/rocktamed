@@ -49,13 +49,13 @@ appears on the host immediately, so the Startup-Sequence can report progress wit
 ; emu/dh0/S/Startup-Sequence
 FailAt 100
 Echo >DH0:STARTED "startup-sequence ran"
-DH1:OctaMED "DH2:Zoom In.med"
+DH0:OctaMEDPlayer "DH2:octamed_test.med"
 Echo >DH0:EXITED "octamed returned"
 ```
 
-Passing the module on OctaMED's command line is the whole trick: no file requester has to be
-driven, so loading a specific module needs no input at all. The quotes are not decoration —
-AmigaDOS splits arguments on spaces, and plenty of these files have spaces in their names.
+Passing the module on the command line is the whole trick: no file requester has to be driven, so
+loading a specific module needs no input at all. The quotes are not decoration — AmigaDOS splits
+arguments on spaces, and plenty of these files have spaces in their names.
 
 **The AROS ROM has almost no `C:` commands.** A probe Startup-Sequence asking for `Version`,
 `Assign`, `Which` and `List` got `object not found` from every one of them; `Echo` and `FailAt`
@@ -76,6 +76,37 @@ emu/run.sh --dist /path/to/Soundstudio --dry-run     # prints the fs-uae command
 
 `run.sh` writes the Startup-Sequence from its `.in` template, clears the markers, starts FS-UAE
 with the two outside paths as command-line overrides, and tears the emulator down on exit.
+
+## Not the editor: the player
+
+The editor was the obvious thing to run, and it is a dead end for an unattended comparison.
+
+It starts fine — the Main Control window, the instrument list, `Chip: 1911304 Fast: 1152`,
+`- Stopped -` — but the CU Amiga release opens a copyright requester over it with a single
+`Proceed` button, and nothing plays until that is dismissed. `Return`, `Escape`, keypad `Enter`
+and `P` all leave it sitting there; it wants a click on the gadget.
+
+**Keystrokes reach the Amiga. Mouse clicks do not reach FS-UAE at all.** Both halves of that were
+tested rather than assumed:
+
+- Typing `Echo >DH0:TYPED hello` into a bare AROS shell and pressing Return made `TYPED` appear on
+  the host. The keyboard path works end to end.
+- `F12` opens FS-UAE's own menu, so synthetic keys reach the emulator as well as the Amiga.
+- A click at the `Proceed` gadget's screen position, tried through both System Events and
+  `cliclick`, left the Amiga pointer parked in the corner where it started. Turning the input grab
+  off (`keyboard_input_grab = 0`, `automatic_input_grab = 0`) and switching on `mouse_integration`
+  changed nothing: the pointer never moved.
+
+So the editor cannot be driven unattended on this setup, and the answer is not to drive it.
+**`OctaMEDPlayer` plays from the command line** — `OctaMEDPlayer <song>` loads the song and starts
+playing immediately, per its own guide — with no window, no requester and nothing to click. It
+ships inside the distribution as `OctaMEDPlayer/OctaMEDPlayer.lha`, which `emu/run.sh` unpacks
+into the boot volume with the host's `lha`; it is not kept in this repository, which has no licence
+to carry it.
+
+That is also the better thing to be comparing against. It is the same author's replay of the same
+formats — the guide lists `MMD0` through `MMD3`, mixing mode included — without an editor's worth
+of user interface between the module and Paula.
 
 ## What it does
 
@@ -123,8 +154,24 @@ side:
 ffmpeg -f avfoundation -i ":<index of BlackHole>" -t 20 -ac 2 -ar 44100 -c:a pcm_s16le out.wav
 ```
 
-`emu/run.sh --record out.wav` does the lookup and the recording; `--play` sends `Return` to the
-requester and then `Shift-Alt-Space`.
+`emu/run.sh --record out.wav` does the whole chain: it saves the current output device, switches
+to BlackHole, records, and switches back on the way out — including when the run fails.
+`switchaudio-osx` supplies the switching (`brew install switchaudio-osx`); without it the script
+refuses to record rather than quietly capturing silence from the wrong device.
+
+Three details that each cost a silent take:
+
+- **`-nostdin`.** A backgrounded `ffmpeg` that inherits the shell's stdin sees EOF and exits
+  immediately.
+- **`|| true` after the device lookup.** `ffmpeg -list_devices` exits non-zero *after* printing the
+  list, and under `set -o pipefail` that killed the script before it recorded anything.
+- **Record from the emulator's launch, not from the end of the boot.** The player starts as soon
+  as AROS reaches it and there is no way to ask when that was, so the recording covers the boot
+  too. The silence at the head is where the boot went, and trimming it is how a comparison finds
+  the first note.
+
+A capture of `octamed_test.med` comes out at `mean_volume: -13.8 dB`, `max_volume: -1.3 dB`: real
+music, from the original player, on the host's disk.
 
 ## Permissions this needs on macOS
 
@@ -135,18 +182,21 @@ Both are per-application, granted in System Settings → Privacy & Security:
   around the emulator: `screencapture -R` uses a coordinate space that is not the main display's
   once there is more than one display, and finding the window instead needs the very permission
   the screenshot does not.
-- **Accessibility**, for `--play`. Without it every keystroke fails with
-  `osascript is not allowed to send keystrokes. (1002)`, and the requester cannot be dismissed.
+- **Accessibility**, for anything that types into the emulator. Without it every keystroke fails
+  with `osascript is not allowed to send keystrokes. (1002)`. The permission belongs to the
+  application that spawns the shell — here `/Applications/Claude.app`, not Terminal.
 
-Neither is needed to boot the emulator and see the Startup-Sequence markers appear.
+Neither is needed for a capture: `run.sh` drives the emulator entirely through the
+Startup-Sequence, and only `--shot` wants Screen Recording.
 
 ## Status
 
-Verified by running it: the emulator boots AROS from the bundled ROM, mounts the distribution and
-the module directory, and OctaMED SoundStudio starts with a module named on its command line. That
-is the harness.
+The harness works end to end: FS-UAE boots AROS from the bundled ROM, mounts the distribution and
+a module directory, OctaMEDPlayer loads a module named on its command line and plays it, and the
+audio lands on the host as a WAV file. One command, no interaction:
 
-Not yet done: the comparison itself. It needs the requester dismissed and `Shift-Alt-Space` sent,
-which waits on Accessibility, and a recording, which waits on `coreaudiod` picking up BlackHole.
-Until a capture exists there is nothing to compare, and nothing here should be read as saying the
-replay agrees with the original.
+```
+emu/run.sh --dist /path/to/Soundstudio --module octamed_test.med --record amiga.wav
+```
+
+What that turned up is being worked through: the first comparison is in this log's next entry.

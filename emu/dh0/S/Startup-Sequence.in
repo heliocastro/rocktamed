@@ -2,12 +2,13 @@
 ;
 ; SPDX-License-Identifier: GPL-3.0-or-later
 ;
-; AROS boots this and nothing else. OctaMED is started with a module on its command line, which
-; is what makes the run reproducible: no file requester, no mouse, no keyboard needed to get a
-; module loaded. MODULE is written here by emu/run.sh before the emulator starts.
+; AROS boots this and nothing else. What runs is OctaMEDPlayer, not the editor: given a song on
+; its command line it loads it and starts playing at once, with no window, no requester and
+; nothing to click, which is what makes the run reproducible. emu/run.sh unpacks the player out
+; of the distribution's own archive and writes MODULE here before the emulator starts.
 ; FailAt keeps the script going past a command AROS does not have, which is most of them: the
 ; built-in ROM shell has Echo and little else, so there is nothing here but Echo and the program.
 FailAt 100
 Echo >DH0:STARTED "startup-sequence ran"
-DH1:OctaMED MODULE
+DH0:OctaMEDPlayer MODULE
 Echo >DH0:EXITED "octamed returned"
