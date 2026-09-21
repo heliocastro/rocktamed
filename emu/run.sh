@@ -122,10 +122,17 @@ if [ -n "$record" ]; then
         awk '/AVFoundation audio devices/,0' | grep -i blackhole | head -1 |
         sed -E 's/.*\[([0-9]+)\].*/\1/') || true   # ffmpeg exits non-zero after listing devices
     [ -n "$device" ] || { echo "no BlackHole input device; see docs/src/re/22-emulation.md" >&2; exit 3; }
-    # 48 kHz because that is what FS-UAE asks OpenAL for, and resampling twice would put a
+    # 48 kHz because that is what BlackHole and FS-UAE both run at; resampling twice would put a
     # filter of our own on top of the one we are trying to measure.
+    #
     # -nostdin: a backgrounded ffmpeg that reads the shell's stdin sees EOF and quits at once.
-    ffmpeg -hide_banner -nostdin -loglevel error -f avfoundation -i ":$device" \
+    #
+    # -use_wallclock_as_timestamps with aresample=async=1: without them this capture silently
+    # drops about a fifth of its frames, and a recording that is 0.8x as long as what it recorded
+    # makes every tempo measured through it 25% wrong. A ten-second tone played into the device
+    # comes back as 9.94 s with these and 7.96 s without.
+    ffmpeg -hide_banner -nostdin -loglevel error -use_wallclock_as_timestamps 1 \
+        -f avfoundation -i ":$device" -af "aresample=async=1:first_pts=0" \
         -t "$((boot + seconds))" -ac 2 -ar 48000 -c:a pcm_s16le -y "$record" &
     recorder=$!
 fi

@@ -199,4 +199,4 @@ audio lands on the host as a WAV file. One command, no interaction:
 emu/run.sh --dist /path/to/Soundstudio --module octamed_test.med --record amiga.wav
 ```
 
-What that turned up is being worked through: the first comparison is in this log's next entry.
+What that turned up is in [23 — Timing, measured against the original](23-timing.md).
