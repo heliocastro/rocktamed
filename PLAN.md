@@ -274,15 +274,18 @@ It is split three ways, and the split is load-bearing:
 
 Phase 5 is closed, and with it every phase but the verification Phase 3 still owes. Ranked.
 
-1. **Verification against the original under emulation.** The honest gap, and now the largest one:
-   679 modules render and sound plausible, and not one has been compared against what OctaMED
-   itself produces. Every correction so far has come from reading the binaries or from the corpus;
-   nothing has come from listening to both.
-2. **The five out-of-scope constants**, if verification shows they matter: the mixer's volume
-   tables and pan word ([14](docs/src/re/14-mixing-loop.md)), the echo buffer length
-   ([15](docs/src/re/15-echo.md)), and the factor of four in the BPM tempo path
-   ([19](docs/src/re/19-tempo-constants.md)). Fit them by ear first; unpack the editor only if
-   fitting fails.
+1. **Verification against the original under emulation.** Started, and already paying. OctaMED's
+   own player runs unattended under FS-UAE and its audio is captured to a WAV
+   ([22](docs/src/re/22-emulation.md)); the timing has been measured against it and the BPM tempo
+   path agrees to 0.7% ([23](docs/src/re/23-timing.md)). What does not agree is the sound of
+   `octamed_test.med`: the original has dynamics where our render is flat, and a voice that stops
+   there keeps running here. That is the next thing to chase, and the harness is what will
+   confirm the fix.
+2. **The out-of-scope constants**, if verification shows they matter: the mixer's volume tables
+   and pan word ([14](docs/src/re/14-mixing-loop.md)) and the echo buffer length
+   ([15](docs/src/re/15-echo.md)). The factor of four in the BPM tempo path
+   ([19](docs/src/re/19-tempo-constants.md)) has left this list: it was fitted by ear, and the
+   original now confirms it to 0.7%.
 3. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
    and `0x6` ([10](docs/src/re/10-synth.md)): decoded, not implemented, and unused by all 94
    instruments in the corpus, so there is nothing to check an implementation against.

@@ -7,4 +7,6 @@ emu/dh0/S/Startup-Sequence
 emu/dh0/STARTED
 emu/dh0/EXITED
 emu/dh0/fs-uae.out
+emu/dh0/TYPED
 emu/dh0/*.uaem
+emu/dh0/OctaMEDPlayer

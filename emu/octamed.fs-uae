@@ -27,10 +27,24 @@ hard_drive_1_read_only = 1
 hard_drive_2_label = Modules
 hard_drive_2_read_only = 1
 
-# Deterministic timing matters more than a smooth picture: the point is what the replay does per
-# frame, not how it looks.
-video_sync = off
+# The emulator must run at the Amiga's speed, not as fast as it can: a recording is only evidence
+# about timing if its time base is the Amiga's. With video_sync off, a click track that should
+# take 960 ms per block (tempo 6 at the PAL vblank, 50 Hz) came out at 772 ms — 1.24x fast — and
+# every tempo measured through it was wrong by that factor.
+video_sync = auto
 floppy_drive_volume = 0
+
+# FS-UAE forwards host keys to the Amiga only while it has grabbed input, which it normally does
+# when the window is clicked. Synthetic mouse events do not reach it, so the grab is made
+# unconditional instead: keyboard_input_grab = 0 means "send keys to the Amiga without grabbing".
+keyboard_input_grab = 0
+automatic_input_grab = 0
+initial_input_grab = 1
+
+# With no grab, the Amiga pointer has to follow the host pointer directly, or a synthetic click
+# lands wherever the Amiga pointer happened to be. This is what makes the one unavoidable click
+# — the distribution's copyright requester — scriptable.
+mouse_integration = 1
 
 fullscreen = 0
 window_width = 800

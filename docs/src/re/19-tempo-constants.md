@@ -73,6 +73,8 @@ vblank rate, produces the same line rate and is left alone.
 
 ## Not yet done
 
-- The factor of four in the BPM path.
+- The factor of four in the BPM path. **Since confirmed by measurement against the original**
+  under emulation — the rate comes out 0.7% from this formula; see
+  [23](23-timing.md).
 - The echo buffer length, which [15](15-echo.md) also looked for at the wrong base. Its four
   longwords are genuinely zero at `0xBA` as well, so that one stands.
