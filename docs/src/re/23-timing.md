@@ -60,6 +60,17 @@ The lesson is worth more than the numbers: a capture chain is an instrument, and
 that has not been calibrated against something known is not evidence. The ProTracker-speed click
 track is that known thing, and it is cheap to re-run whenever the chain changes.
 
+Both halves of this are now a tool rather than a pile of scratch scripts:
+
+```
+cargo run --example compare -- --period recording.wav 8    # calibration, and any click track
+cargo run --example compare -- amiga.wav ours.wav          # alignment and correlation
+```
+
+It reports the vblank click track at 985 ms against the 960 it must be, and the tempo-146 one at
+105.0 ms per line against the 102.7 our formula predicts — the same answers this entry was written
+from, within the 3% the click detection is good for.
+
 ## What the original does
 
 With the recorder fixed, `octamed_test.med`'s own settings — tempo 146, six ticks per line,
