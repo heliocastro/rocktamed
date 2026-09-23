@@ -30,6 +30,8 @@ struct Totals {
     unstable: Vec<String>,
     /// Modules that did not survive having a block appended.
     ungrown: Vec<String>,
+    /// Modules whose player had already stopped within the rendered window.
+    stopped: Vec<String>,
 }
 
 /// Append a block, save, read back, and check that nothing that was there before moved.
@@ -134,9 +136,16 @@ fn main() {
         }
 
         let mut out = vec![0.0f32; RATE as usize * SECONDS * 2];
-        Player::new(module, RATE).render(&mut out);
+        let mut player = Player::new(module, RATE);
+        player.render(&mut out);
         if out.iter().all(|s| *s == 0.0) {
-            totals.silent.push(name);
+            totals.silent.push(name.clone());
+        }
+        // A song that has stopped this early is nearly always a command being mishandled rather
+        // than a song that is really four seconds long: treating 0F00 as a stop rather than as
+        // "next sequence entry" put 121 modules in here.
+        if player.is_stopped() {
+            totals.stopped.push(name);
         }
     }
 
@@ -159,6 +168,10 @@ fn main() {
     println!("{} modules did not survive a save", totals.unstable.len());
     for what in &totals.unstable {
         println!("  save: {what}");
+    }
+    println!("{} stopped within {SECONDS}s", totals.stopped.len());
+    for name in totals.stopped.iter().take(10) {
+        println!("  stopped: {name}");
     }
     println!(
         "{} modules did not survive gaining a block",

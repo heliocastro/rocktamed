@@ -739,7 +739,11 @@ impl Player {
             }
             // §4.2 tempo and note-timing family.
             0x0F => match arg {
-                0x00 => self.advance = Advance::Stop,
+                // Not a stop: "jump to the next playing sequence entry" (Help/PCKS.guide,
+                // node c_no), which is what raising 0x756(a6) asks the player to do
+                // (docs/src/re/05-row-commands.md). Treating it as a stop ended 121 of the 679
+                // corpus modules early.
+                0x00 => self.advance = Advance::Break(0),
                 0x01..=0xF0 => self.set_tempo(arg as u16),
                 0xF2 | 0xF4 | 0xF5 => self.channels[track].deferred = true,
                 0xFE => {
@@ -1938,6 +1942,48 @@ mod tests {
         p.set_tempo(6);
         assert_eq!(p.ticks_per_line, 6);
         assert!((p.sample_rate / p.frames_per_tick - 50.0).abs() < 0.001);
+    }
+
+    /// `0F00` moves to the next entry of the play sequence. It is not `0FFE`, which stops the
+    /// song — an earlier version of this player treated them alike, which ended 121 of the 679
+    /// corpus modules at their first `0F00`.
+    #[test]
+    fn command_0f00_advances_instead_of_stopping() {
+        let mut module = Module::parse(&synthetic_mmd0()).expect("parse");
+        // Two entries in the order, so there is somewhere to advance to.
+        module.song.sequences[0].blocks = vec![0, 0];
+        module.blocks[0].notes[0] = Note {
+            command: 0x0F,
+            data: 0x00,
+            ..Note::default()
+        };
+        let mut player = Player::new(module, 44_100);
+        // A line of the fixture lasts about 120 ms; one line is all this needs, and a second
+        // one would meet the same command again on the next entry.
+        let mut buffer = vec![0.0f32; 2 * 44_100 * 13 / 100];
+        player.render(&mut buffer);
+        assert_eq!(
+            player.playhead().order,
+            1,
+            "it moved on to the second entry"
+        );
+        assert!(!player.is_stopped(), "and the song did not stop");
+    }
+
+    /// `0FFE` is the one that stops.
+    #[test]
+    fn command_0ffe_stops_the_song() {
+        let mut module = Module::parse(&synthetic_mmd0()).expect("parse");
+        module.song.sequences[0].blocks = vec![0, 0];
+        module.blocks[0].notes[0] = Note {
+            command: 0x0F,
+            data: 0xFE,
+            ..Note::default()
+        };
+        let mut player = Player::new(module, 44_100);
+        let mut buffer = vec![0.0f32; 2 * 44_100 / 4];
+        player.render(&mut buffer);
+        assert!(player.is_stopped());
     }
 
     /// MMD2 and MMD3 order their play sequences with a section table, and a section may name any

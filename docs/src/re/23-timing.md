@@ -98,19 +98,47 @@ Two other things fell out of the same click tracks, both confirming what the par
 
 ## What does not agree yet
 
-Timing is not the whole of playback, and `octamed_test.med` does not sound the same.
+Timing is not the whole of playback, and `octamed_test.med` does not come out the same. The
+comparison says:
 
-Against the original's recording, our render's envelope correlates at **0.06** — nothing. The
-per-second levels say why: the original's playback has dynamics, with loud and quiet stretches,
-while ours sits at one level from start to finish. A spectrogram of the same passage shows the
-same thing from the other side: the original has clear note onsets over a quiet background, ours
-has the onsets buried under a continuous broadband bed.
+```
+aligned on the first sound: best correlation 0.054 at -0.830s
+median level ratio 1.54x over 20 seconds where both sound
+ours falls silent after 20s while the recording keeps playing
+```
 
-So something keeps sounding in our replay that stops in the original. The module is a simple one —
-`MMD1`, four 8-bit instruments, and only two commands in the whole song, `0C` once and `0F` six
-times — and the `0F`s are all `0FFF`, which `Help/PCKS.guide` documents as *stop the note on this
-track*. The handler for it is in the replay and the mixer does gate a stopped channel, so the next
-step is to find out which voice is still running and why, not to guess.
+Three separate things are in that, and only the last of them is a defect in the replay:
 
-That is the next entry's work. What this one establishes is that the timing is right and that the
-harness can tell the difference — which is exactly what an unverified replay needed.
+- **Ours stops at the end of the song; the original loops.** OctaMEDPlayer plays the song round
+  again, our renderer fills the rest of its thirty seconds with silence, and ten seconds of
+  silence against ten seconds of music is most of what dragged the correlation to 0.05.
+- **A constant level difference of about 1.5x**, which is a question of output gain, not of notes.
+- **Correlation of 0.28 over the nineteen seconds where both are playing**, with per-window values
+  between 0.0 and 0.6 and best-lag estimates that jump by half a second between windows. This
+  module puts a note on every other line of one track for its whole length, so the envelope
+  repeats every 200 ms and the correlation surface has a row of near-equal peaks: the lag estimate
+  aliases between them. Envelope correlation is a weak instrument on a module this repetitive, and
+  the honest reading is that it neither confirms nor contradicts.
+
+An earlier version of this entry said the original had dynamics where ours was flat, and that
+something must be sounding here that stops there. **That was wrong**, and it was wrong because the
+comparison printed three brightness characters per second instead of numbers. The levels above
+track each other in shape — both sit near their peak, both dip in the same place at 13–19 s — and
+differ by that constant factor. The tool prints numbers now.
+
+## What the chase did turn up
+
+Reading `Help/PCKS.guide` to work out what this module's commands should do found a real bug, one
+that has nothing to do with the recording:
+
+> `0F` Level `$00`: Jump to the next playing sequence entry.
+
+This player treated `0F00` as **stop the song**, which is `0FFE`. [05](05-row-commands.md) had it
+right from the binary — argument zero raises a flag at `0x756(a6)`, it does not take the
+song-stopping path that `0xFE` does — and the implementation did not follow.
+
+Across the corpus, 121 of the 679 modules carry a `0F00` somewhere, 703 cells in all, and **25 of
+them stopped inside the first four seconds**. With `0F00` advancing to the next sequence entry,
+one does, and that one is a genuinely short test module. `examples/survey` counts modules whose
+player has stopped inside the rendered window now, which is the check that would have caught this
+without an emulator at all.

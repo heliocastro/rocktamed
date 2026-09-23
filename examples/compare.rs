@@ -124,22 +124,50 @@ fn compare(left: &str, right: &str) {
     );
     println!("{}", verdict(best));
 
-    // The same thing said in a way a human can look at: one character per second of level.
-    for (name, samples, rate, from) in [(left, &a, ra, oa), (right, &b, rb, ob)] {
-        let start = from * rate / ENVELOPE_HZ;
-        let profile: String = samples[start.min(samples.len())..]
+    // Levels per second, as numbers. An earlier version of this printed three brightness
+    // characters, and reading "flat" off it led to a conclusion the numbers did not support: the
+    // two levels track each other in shape and differ by a constant factor.
+    let rms = |samples: &[f32], rate: usize, from: usize| -> Vec<f32> {
+        samples[(from * rate / ENVELOPE_HZ).min(samples.len())..]
             .chunks(rate)
-            .map(|second| {
-                let rms = (second.iter().map(|s| s * s).sum::<f32>() / second.len() as f32).sqrt();
-                match rms {
-                    r if r > 0.15 => '#',
-                    r if r > 0.05 => '+',
-                    r if r > 0.008 => '.',
-                    _ => ' ',
-                }
-            })
-            .collect();
-        println!("{profile}  {name}");
+            .map(|s| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt())
+            .collect()
+    };
+    let (la, lb) = (rms(&a, ra, oa), rms(&b, rb, ob));
+    println!("\nlevel per second (rms):");
+    println!("  {left}");
+    println!(
+        "   {}",
+        la.iter()
+            .map(|v| format!("{v:.3}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    println!("  {right}");
+    println!(
+        "   {}",
+        lb.iter()
+            .map(|v| format!("{v:.3}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let mut ratios: Vec<f32> = la
+        .iter()
+        .zip(&lb)
+        .filter(|(x, y)| **x > 0.005 && **y > 0.005)
+        .map(|(x, y)| x / y)
+        .collect();
+    if !ratios.is_empty() {
+        ratios.sort_by(|x, y| x.partial_cmp(y).expect("no NaN"));
+        println!(
+            "  median level ratio {:.2}x over {} seconds where both sound",
+            ratios[ratios.len() / 2],
+            ratios.len()
+        );
+    }
+    let quiet = lb.iter().skip(1).take_while(|v| **v > 0.005).count() + 1;
+    if quiet < la.len() {
+        println!("  {right} falls silent after {quiet}s while {left} keeps playing");
     }
 }
 
