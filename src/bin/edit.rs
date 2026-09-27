@@ -266,6 +266,22 @@ impl Editor {
         if self.keyboard.connected().is_some() {
             use std::sync::atomic::Ordering::Relaxed;
             let live = &self.transport.live;
+            let mut transpose = live.transpose.load(Relaxed);
+            if ui
+                .add(
+                    egui::DragValue::new(&mut transpose)
+                        .range(-48..=48)
+                        .prefix("transpose ")
+                        .suffix(" st"),
+                )
+                .on_hover_text(
+                    "Semitones added to every key. A SoundFont preset plays at its own pitch \
+                     on its root key, which differs from preset to preset.",
+                )
+                .changed()
+            {
+                live.transpose.store(transpose, Relaxed);
+            }
             let received = live.received.load(Relaxed);
             ui.label(if received == 0 {
                 "no notes yet".to_string()

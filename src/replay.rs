@@ -23,7 +23,7 @@ pub const PAL_CLOCK: f64 = 3_546_895.0;
 pub const JAM_VOICES: usize = 8;
 
 /// Semitones a live note on a MIDI instrument is raised by. See [`Player::jam_on`].
-const JAM_MIDI_LIFT: i16 = 12;
+const JAM_MIDI_LIFT: i16 = 24;
 
 /// Tick rate used for tempos 1-10.
 const VBLANK_HZ: f64 = 50.0;
@@ -881,7 +881,8 @@ impl Player {
     /// Play `note` (a MED note number, 1 is C-1) on instrument `slot` (1-based) now, for the
     /// MIDI key `key`, until [`Player::jam_off`] for the same key. `velocity` (1-127) scales the
     /// instrument's volume, and for a MIDI instrument that is the velocity sent, through the same
-    /// arithmetic as a note in the song. A MIDI instrument plays `note` an octave up.
+    /// arithmetic as a note in the song. A MIDI instrument plays `note` two octaves up, so that
+    /// C-3, which the editor puts on key 48, sends key 48.
     pub fn jam_on(&mut self, key: u8, note: u8, slot: u8, velocity: u8) {
         if slot == 0 || note == 0 {
             return;
@@ -901,8 +902,8 @@ impl Player {
             (instrument.volume.min(MAX_VOLUME) as u16 * velocity.min(127) as u16 / 127) as u8;
         if instrument.is_midi() {
             // MED sends a note as its number less one, C-3 as key 24. The editor puts C-3 on key
-            // 48, and a SoundFont sounded right with middle C sending 48, so a MIDI instrument
-            // plays a live note an octave up: the key sent is the key pressed less an octave.
+            // 48, so a MIDI instrument plays a live note two octaves up: the key sent is the key
+            // pressed, as any MIDI keyboard would have it.
             let transposed = note as i16
                 + JAM_MIDI_LIFT
                 + instrument.transpose as i16
@@ -2667,8 +2668,8 @@ pub(crate) mod tests {
         // Volume 64 at velocity 64 is 32; times the full scale of 256, >> 7, less one: 63.
         assert_eq!(
             sent,
-            vec![vec![0xC2, 4], vec![0x92, 48, 63], vec![0x92, 48, 0]],
-            "middle C sends key 48"
+            vec![vec![0xC2, 4], vec![0x92, 60, 63], vec![0x92, 60, 0]],
+            "the key pressed is the key sent"
         );
     }
 

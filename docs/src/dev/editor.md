@@ -154,10 +154,15 @@ The toolbar's *MIDI in* picker lists the MIDI inputs, and reads the list again e
 opens, so a keyboard plugged in later shows up. Once an input is picked, its keys play the
 current instrument, the one typed notes get. Key 48, the C under middle C, plays C of the
 current octave, so C-3 at the default octave 3, and the number keys move it as they do for the
-piano keys. That was set on a keyboard, by ear, after three tries that were an octave or more off.
-Velocity scales the instrument's volume. A MIDI instrument plays a live note an octave higher than
-a sample would, so middle C sends key 48: MED sends a note as its number less one (C-3 as key
-24), and 48 is where a SoundFont sounded right. The velocity sent is
+piano keys. Velocity scales the instrument's volume. A MIDI instrument sends the key pressed, as
+any MIDI keyboard does. MED sends a note as its number less one (C-3 as key 24), so a live note on
+one is lifted two octaves to get there.
+
+*transpose*, next to the input, adds semitones to every key. It is there because where a
+SoundFont sounds right is the preset's business: a preset plays its recording at its own pitch
+on its root key, and in GeneticFailure.sf2 SONAR has that on 72, "Samples" on 48 and "Bass Dragon
+Choir" on 78. Three rounds of moving the mapping by an octave to suit one preset were three
+rounds of getting it wrong for the next one. The velocity sent is
 worked out from the scaled volume by the same arithmetic as for a note in the song, so a
 SoundFont plays the key the way the song would. The
 keyboard is read on every MIDI channel.

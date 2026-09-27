@@ -14,7 +14,7 @@
 //! side waits. While a keyboard is connected the stream stays open with the song stopped
 //! ([`Transport::listen`]), because a live note needs something to play it.
 
-use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI8, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -25,7 +25,7 @@ use rocktamed::replay::{Player, Playhead};
 const IDLE: u64 = u64::MAX;
 
 /// The MIDI key that plays C of the editor's octave: the C under middle C, so key 48 plays C-3 at
-/// the default octave. Set on a keyboard, by the user, after three tries that were off.
+/// the default octave.
 const OCTAVE_KEY: i16 = 48;
 
 /// Live notes the ring holds between two callbacks. A callback is a few milliseconds; nobody
@@ -41,6 +41,10 @@ pub struct Live {
     pub slot: AtomicU8,
     /// C of the editor's octave, as a MED note: what [`OCTAVE_KEY`] plays.
     pub octave_c: AtomicU8,
+    /// Semitones added to every key. A SoundFont preset sounds at its own pitch on its root key,
+    /// which is anywhere — GeneticFailure's SONAR has it on 72, its "Samples" on 48 — so where a
+    /// keyboard sounds right is the user's to set, not ours.
+    pub transpose: AtomicI8,
     /// Notes received and the last key, for the toolbar: whether the keyboard gets through at
     /// all is the first thing to know when nothing sounds.
     pub received: AtomicUsize,
@@ -55,6 +59,7 @@ impl Default for Live {
             read: AtomicUsize::new(0),
             slot: AtomicU8::new(1),
             octave_c: AtomicU8::new(25),
+            transpose: AtomicI8::new(0),
             received: AtomicUsize::new(0),
             last_key: AtomicU8::new(0),
         }
@@ -107,7 +112,8 @@ impl Live {
     pub fn note_on(&self, key: u8, velocity: u8) {
         self.received.fetch_add(1, Ordering::Relaxed);
         self.last_key.store(key, Ordering::Relaxed);
-        let note = key as i16 - OCTAVE_KEY + self.octave_c.load(Ordering::Relaxed) as i16;
+        let note = key as i16 + self.transpose.load(Ordering::Relaxed) as i16 - OCTAVE_KEY
+            + self.octave_c.load(Ordering::Relaxed) as i16;
         if !(1..=127).contains(&note) {
             return;
         }
@@ -337,6 +343,18 @@ mod tests {
         assert_eq!(n, LIVE);
         live.note_off(60);
         assert_eq!(live.pop().map(|k| k.on), Some(false));
+    }
+
+    #[test]
+    fn transpose_moves_every_key() {
+        let live = Live::default();
+        live.transpose.store(24, Ordering::Relaxed);
+        live.note_on(48, 100);
+        assert_eq!(
+            live.pop().map(|k| (k.key, k.note)),
+            Some((48, 49)),
+            "C-3 up two octaves"
+        );
     }
 
     /// Keys below what the octave can reach are not notes.
