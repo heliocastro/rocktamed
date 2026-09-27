@@ -168,8 +168,14 @@ fn compare(left: &str, right: &str) {
     // Either side falling silent while the other still sounds is worth saying out loud: it is
     // a song that stopped, or a capture that broke, and either one makes the correlation above
     // meaningless from that second on.
+    //
+    // Three seconds of it, not one: music has quiet seconds, and a single one near zero is a
+    // rest, not a stop.
+    const RUN: usize = 3;
     for (name, own, other) in [(left, &la, &lb), (right, &lb, &la)] {
-        let gap = (1..own.len().min(other.len())).find(|&i| own[i] <= 0.005 && other[i] > 0.005);
+        let n = own.len().min(other.len());
+        let gap = (1..n.saturating_sub(RUN - 1))
+            .find(|&i| (i..i + RUN).all(|k| own[k] <= 0.005 && other[k] > 0.005));
         if let Some(second) = gap {
             println!("  {name} falls silent at {second}s while the other still sounds");
         }

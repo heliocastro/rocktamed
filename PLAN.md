@@ -259,7 +259,8 @@ backend below out of the replay core, and it keeps the core faithful: what it pr
 
 **Steps, each one shippable and checked on its own:**
 
-1. **Emit the stream and verify it byte for byte against the original.** FS-UAE can put the
+1. **Emit the stream and verify it byte for byte against the original.** *Done:* 372 bytes out of
+   372 identical, loop point included ([25](docs/src/re/25-midi-capture.md)). FS-UAE can put the
    Amiga's serial port on a TCP socket (`serial_port = tcp://…`), so the harness from
    [22](docs/src/re/22-emulation.md) can record exactly what `Player_midi` sends while
    OctaMEDPlayer plays. The test modules have to be built — the corpus has none — by setting MIDI
@@ -360,8 +361,11 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    `octamed_test.med`: the original has dynamics where our render is flat, and a voice that stops
    there keeps running here. That is the next thing to chase, and the harness is what will
    confirm the fix.
-2. **The out-of-scope constants**, if verification shows they matter: the mixer's volume tables
-   and pan word ([14](docs/src/re/14-mixing-loop.md)) and the echo buffer length
+2. **The mixer's gain, now shown to matter.** Across 25 mix-mode modules the original's level
+   relative to ours runs from 0.25× to 2.66×, following `voladj` and the channel count, neither of
+   which this player applies ([26](docs/src/re/26-batch.md)). Read `Player_mix`'s volume setup
+   rather than fit it. Still parked: the pan word ([14](docs/src/re/14-mixing-loop.md)) and the echo
+   buffer length
    ([15](docs/src/re/15-echo.md)). The factor of four in the BPM tempo path
    ([19](docs/src/re/19-tempo-constants.md)) has left this list: it was fitted by ear, and the
    original now confirms it to 0.7%.
@@ -372,9 +376,10 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    name and the annotation, and undo for structural edits. Notes, block sizes, new blocks and the
    play order are all written now ([The editor](docs/src/dev/editor.md)); what is left is the
    part of the file `save` still only reads.
-5. **Phase 6, external instruments** — see the phase above; step 1 (emit the MIDI stream and check
-   it byte for byte against the original over FS-UAE's serial socket) comes first; `save` writes the
-   instrument table now, so MIDI test modules can be built.
+5. **Phase 6, external instruments** — step 1 is done: the MIDI stream matches the original byte
+   for byte. Next is step 2, Standard MIDI File export, then SoundFont playback. The MIDI pass's
+   `0x10` and `0x31`–`0x3F` are still unimplemented, and program changes, bends and pressure want
+   captured modules of their own.
 
 ## Test material
 

@@ -201,6 +201,23 @@ impl Instrument {
     }
 }
 
+/// The parts of an instrument's `InstrExt` entry, from the extension block, that change what the
+/// player sends. The entry's size varies between files — the extension block records it — and a
+/// field only exists if the entry is long enough to hold it, which is what the `Option`s carry.
+///
+/// `Player_midi` reads these at initialisation (`0x1CAA`–`0x1CD0`, docs/src/re/24-midi-note-on.md)
+/// and they override the song header: an entry long enough to carry `long_midi_preset` replaces the
+/// header's preset byte **even when it is zero**.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InstrumentExt {
+    /// Byte 2: never release this instrument's MIDI notes. Present when the entry is over 2 bytes.
+    pub suppress_midi_off: Option<bool>,
+    /// Byte 5, `instr_flags`. Present when the entry is over 8 bytes.
+    pub flags: Option<u8>,
+    /// Bytes 6–7. Present when the entry is over 8 bytes.
+    pub long_midi_preset: Option<u16>,
+}
+
 /// One play sequence: an ordered list of block numbers.
 ///
 /// `MMD0`/`MMD1` have exactly one, unnamed. `MMD2`/`MMD3` have any number of named ones, which the
@@ -392,6 +409,8 @@ pub struct Module {
     pub blocks: Vec<Block>,
     /// Parallel to `song.instruments`; `None` for an empty slot or a MIDI-only instrument.
     pub samples: Vec<Option<Sample>>,
+    /// Parallel to `song.instruments`, from the extension block; empty when there is none.
+    pub instrument_ext: Vec<InstrumentExt>,
     pub name: Option<String>,
     pub annotation: Option<String>,
     /// The file exactly as it was read. Saving patches this rather than rebuilding it; see
@@ -410,6 +429,7 @@ impl Module {
             samples: Vec::new(),
             name: None,
             annotation: None,
+            instrument_ext: Vec::new(),
             image: Vec::new(),
         }
     }
@@ -431,6 +451,7 @@ impl Module {
         let blocks = Self::parse_blocks(&c, format, blockarr_at, num_blocks)?;
         let samples = Self::parse_samples(&c, smplarr_at, num_samples)?;
         let (name, annotation) = Self::parse_expdata(&c, expdata_at)?;
+        let instrument_ext = Self::parse_instrument_ext(&c, expdata_at)?;
 
         Ok(Module {
             format,
@@ -439,6 +460,7 @@ impl Module {
             samples,
             name,
             annotation,
+            instrument_ext,
             image: data.to_vec(),
         })
     }
@@ -880,6 +902,33 @@ impl Module {
             .first()
             .map(|s| s.blocks.clone())
             .unwrap_or_default()
+    }
+
+    /// `MMD0exp` +4 `exp_smp`, +8 `s_ext_entries`, +10 `s_ext_entrsz`: one entry per instrument, of
+    /// a size the file declares.
+    fn parse_instrument_ext(c: &Cursor, at: Option<usize>) -> Result<Vec<InstrumentExt>> {
+        let Some(at) = at else {
+            return Ok(Vec::new());
+        };
+        const W: &str = "instrument extension";
+        let Some(table) = c.ptr(W, at + 4)? else {
+            return Ok(Vec::new());
+        };
+        let count = c.u16(W, at + 8)? as usize;
+        let size = c.u16(W, at + 10)? as usize;
+        (0..count)
+            .map(|i| {
+                let e = table + i * size;
+                Ok(InstrumentExt {
+                    suppress_midi_off: (size > 2)
+                        .then(|| c.u8(W, e + 2))
+                        .transpose()?
+                        .map(|b| b != 0),
+                    flags: (size > 8).then(|| c.u8(W, e + 5)).transpose()?,
+                    long_midi_preset: (size > 8).then(|| c.u16(W, e + 6)).transpose()?,
+                })
+            })
+            .collect()
     }
 
     /// `MMD0exp`: the extension block that carries the song name and the annotation text.

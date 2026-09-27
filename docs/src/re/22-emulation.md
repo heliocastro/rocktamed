@@ -185,6 +185,12 @@ Two more that surfaced later, after a `coreaudiod` restart, and both are handled
 A capture of `octamed_test.med` comes out at `mean_volume: -13.8 dB`, `max_volume: -1.3 dB`: real
 music, from the original player, on the host's disk.
 
+## Capturing what it sends
+
+`emu/run.sh --midi out.bin` records every byte the Amiga sends out of its serial port, which is
+where `Player_midi` puts MIDI. FS-UAE listens on a TCP socket for it; the details, and what else
+arrives on that port, are in [25](25-midi-capture.md).
+
 ## Permissions this needs on macOS
 
 Both are per-application, granted in System Settings → Privacy & Security:
