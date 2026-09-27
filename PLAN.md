@@ -368,13 +368,13 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
 3. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
    and `0x6` ([10](docs/src/re/10-synth.md)): decoded, not implemented, and unused by all 94
    instruments in the corpus, so there is nothing to check an implementation against.
-4. **The rest of the editing**: instruments and their audio, block and sequence names, the song
+4. **The rest of the editing**: instruments' audio (their settings are written now), block and sequence names, the song
    name and the annotation, and undo for structural edits. Notes, block sizes, new blocks and the
    play order are all written now ([The editor](docs/src/dev/editor.md)); what is left is the
    part of the file `save` still only reads.
 5. **Phase 6, external instruments** — see the phase above; step 1 (emit the MIDI stream and check
-   it byte for byte against the original over FS-UAE's serial socket) comes first, and it needs
-   `save` to write the instrument table, which is item 4's first piece.
+   it byte for byte against the original over FS-UAE's serial socket) comes first; `save` writes the
+   instrument table now, so MIDI test modules can be built.
 
 ## Test material
 

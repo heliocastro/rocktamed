@@ -168,6 +168,22 @@ pub struct Instrument {
 }
 
 impl Instrument {
+    /// The eight bytes [`Instrument::parse`] reads, in the same order.
+    fn encode(self) -> [u8; 8] {
+        let [ls0, ls1] = self.loop_start.to_be_bytes();
+        let [ll0, ll1] = self.loop_len.to_be_bytes();
+        [
+            ls0,
+            ls1,
+            ll0,
+            ll1,
+            self.midi_channel,
+            self.midi_preset,
+            self.volume,
+            self.transpose as u8,
+        ]
+    }
+
     fn parse(c: &Cursor, at: usize) -> Result<Self> {
         const W: &str = "instrument settings";
         Ok(Instrument {
@@ -616,6 +632,7 @@ impl Module {
         };
         let song = out.u32(8)? as usize;
 
+        self.save_instruments(&mut out, song)?;
         self.save_blocks(&mut out, song)?;
         self.save_order(&mut out, song)?;
 
@@ -627,6 +644,30 @@ impl Module {
             out.put_u32(4, len)?;
         }
         Ok(out.bytes)
+    }
+
+    /// Write the instrument settings back. They are a fixed table of 63 eight-byte entries at the
+    /// start of the song header, so nothing ever moves: an entry is rewritten in place, and only
+    /// when it differs from what the file already holds.
+    fn save_instruments(&self, out: &mut Image, song: usize) -> Result<()> {
+        for (i, instrument) in self
+            .song
+            .instruments
+            .iter()
+            .take(NUM_INSTRUMENTS)
+            .enumerate()
+        {
+            let at = song + i * 8;
+            let bytes = instrument.encode();
+            let old = out.bytes.get(at..at + 8).ok_or(Error::Truncated {
+                what: "instrument settings",
+                offset: at,
+            })?;
+            if old != bytes {
+                out.bytes[at..at + 8].copy_from_slice(&bytes);
+            }
+        }
+        Ok(())
     }
 
     /// Write the blocks back, appending the ones that no longer fit where they were.
@@ -1319,5 +1360,42 @@ mod writer_tests {
         let mut module = Module::parse(&synthetic_mmd0()).unwrap();
         module.blocks.push(Block::new(300, 1));
         assert!(matches!(module.save(), Err(Error::TooBig { .. })));
+    }
+}
+
+#[cfg(test)]
+mod instrument_tests {
+    use super::tests::synthetic_mmd0;
+    use super::*;
+
+    #[test]
+    fn an_instrument_encodes_to_what_it_was_read_from() {
+        let raw = synthetic_mmd0();
+        let c = Cursor { data: &raw };
+        let song = u32::from_be_bytes(raw[8..12].try_into().unwrap()) as usize;
+        let parsed = Instrument::parse(&c, song).unwrap();
+        assert_eq!(&parsed.encode()[..], &raw[song..song + 8]);
+        assert_eq!(parsed.transpose, -2, "the sign survives the byte");
+    }
+
+    /// The settings a MIDI instrument needs are exactly the ones Phase 6 has to be able to write.
+    #[test]
+    fn instrument_settings_are_saved() {
+        let mut module = Module::parse(&synthetic_mmd0()).unwrap();
+        module.song.instruments[3] = Instrument {
+            loop_start: 0x1234,
+            loop_len: 0x0042,
+            midi_channel: 3,
+            midi_preset: 12,
+            volume: 50,
+            transpose: -7,
+        };
+        let out = Module::parse(&module.save().unwrap()).unwrap();
+        assert_eq!(out.song.instruments[3], module.song.instruments[3]);
+        assert!(out.song.instruments[3].is_midi());
+        assert_eq!(
+            out.song.instruments[0], module.song.instruments[0],
+            "the rest untouched"
+        );
     }
 }
