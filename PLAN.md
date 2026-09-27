@@ -268,10 +268,11 @@ backend below out of the replay core, and it keeps the core faithful: what it pr
    table, the first of the "still only read" parts it would learn. This step alone replaces a
    documented guess with a byte-exact check, which is the strongest verification anything in this
    project has had.
-2. **Standard MIDI file export.** `rocktamed-render song.med out.mid`. A few dozen lines of the
-   standard library, and it makes every MIDI module playable by any sequencer, SoundFont player or
-   DAW on the host with no code of ours in the audio path at all. Cheapest possible proof that the
-   stream is useful.
+2. **Standard MIDI file export — done.** `rocktamed-render song.med out.mid [seconds]` writes a
+   format 0 file (`midi::smf`): one track, 500 ticks a quarter at 120 BPM so a tick is a
+   millisecond, and every note still held when the render stops released there. It makes every
+   MIDI module playable by any sequencer, SoundFont player or DAW on the host with no code of ours
+   in the audio path at all.
 3. **SoundFont (`.sf2`) playback, behind a `sf2` feature, with
    [RustySynth](https://github.com/sinshu/rustysynth).** Pure Rust, MIT, no dependencies beyond
    the standard library, built for both offline and real-time use — a `MidiSink` that forwards
@@ -375,8 +376,9 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    name and the annotation, and undo for structural edits. Notes, block sizes, new blocks and the
    play order are all written now ([The editor](docs/src/dev/editor.md)); what is left is the
    part of the file `save` still only reads.
-5. **Phase 6, external instruments** — step 1 is done: the MIDI stream matches the original byte
-   for byte. Next is step 2, Standard MIDI File export, then SoundFont playback. The MIDI pass's
+5. **Phase 6, external instruments** — steps 1 and 2 are done: the MIDI stream matches the original
+   byte for byte, and `rocktamed-render` writes it as a Standard MIDI File. Next is step 3,
+   SoundFont playback. The MIDI pass's
    `0x10` and `0x31`–`0x3F` are still unimplemented, and program changes, bends and pressure want
    captured modules of their own.
 

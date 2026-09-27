@@ -64,6 +64,73 @@ pub fn wire<'a>(messages: impl IntoIterator<Item = (u64, &'a [u8])>) -> Vec<u8> 
     out
 }
 
+/// Ticks per quarter note in the files [`smf`] writes. With the tempo it sets (half a second per
+/// quarter) one tick is one millisecond, which is finer than any player tick (20 ms at 50 Hz).
+const DIVISION: u16 = 500;
+
+/// The messages as a Standard MIDI File, format 0: one track, every channel in it.
+///
+/// `rate` is the output rate the frames were counted at, `end` the frame the render stopped at.
+/// A note still held at `end` — the render ran out before the song did — is released there, so
+/// the file never leaves a note hanging on whatever plays it.
+pub fn smf(events: &[(u64, Vec<u8>)], rate: u32, end: u64) -> Vec<u8> {
+    let tick = |frame: u64| (frame as u128 * 1000 / rate.max(1) as u128) as u32;
+    let mut track = Vec::new();
+    // Tempo: 500 000 µs per quarter.
+    track.extend_from_slice(&[0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20]);
+    let mut held = [[false; 128]; 16];
+    let mut last = 0;
+    let mut put = |track: &mut Vec<u8>, frame: u64, message: &[u8]| {
+        let now = tick(frame);
+        variable(track, now - last);
+        last = now;
+        track.extend_from_slice(message);
+    };
+    for (frame, message) in events {
+        if let [status, key, velocity] = message[..] {
+            let channel = (status & 0x0F) as usize;
+            match status & 0xF0 {
+                0x90 => held[channel][key as usize & 0x7F] = velocity != 0,
+                0x80 => held[channel][key as usize & 0x7F] = false,
+                _ => {}
+            }
+        }
+        put(&mut track, *frame, message);
+    }
+    for (channel, keys) in held.iter().enumerate() {
+        for (key, _) in keys.iter().enumerate().filter(|(_, on)| **on) {
+            put(&mut track, end, &[0x90 | channel as u8, key as u8, 0]);
+        }
+    }
+    put(&mut track, end, &[0xFF, 0x2F, 0x00]);
+
+    let mut out = b"MThd\0\0\0\x06\0\0\0\x01".to_vec();
+    out.extend_from_slice(&DIVISION.to_be_bytes());
+    out.extend_from_slice(b"MTrk");
+    out.extend_from_slice(&(track.len() as u32).to_be_bytes());
+    out.extend_from_slice(&track);
+    out
+}
+
+/// A delta time as a MIDI variable-length quantity: seven bits a byte, high bit set on all but
+/// the last.
+fn variable(out: &mut Vec<u8>, value: u32) {
+    let mut groups = [0u8; 5];
+    let mut n = 0;
+    let mut rest = value;
+    loop {
+        groups[n] = (rest & 0x7F) as u8;
+        n += 1;
+        rest >>= 7;
+        if rest == 0 {
+            break;
+        }
+    }
+    for i in (0..n).rev() {
+        out.push(groups[i] | if i > 0 { 0x80 } else { 0 });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +171,42 @@ mod tests {
         assert_eq!(
             wire(messages),
             vec![0x90, 0x20, 0x7F, 0x90, 0x20, 0x00, 0x20, 0x7F]
+        );
+    }
+
+    #[test]
+    fn variable_length_quantities_match_the_spec_examples() {
+        for (value, bytes) in [
+            (0, vec![0x00]),
+            (0x7F, vec![0x7F]),
+            (0x80, vec![0x81, 0x00]),
+            (0x2000, vec![0xC0, 0x00]),
+            (0x0FFF_FFFF, vec![0xFF, 0xFF, 0xFF, 0x7F]),
+        ] {
+            let mut out = Vec::new();
+            variable(&mut out, value);
+            assert_eq!(out, bytes, "{value:#x}");
+        }
+    }
+
+    /// One note held past the end of the render: the file carries it, and a release at the end.
+    #[test]
+    fn a_file_has_its_notes_and_releases_what_is_still_held() {
+        let events = vec![(0, vec![0xC1, 5]), (44_100, vec![0x91, 60, 100])];
+        let file = smf(&events, 44_100, 88_200);
+        assert_eq!(&file[..14], b"MThd\0\0\0\x06\0\0\0\x01\x01\xF4");
+        assert_eq!(&file[14..18], b"MTrk");
+        let len = u32::from_be_bytes(file[18..22].try_into().unwrap()) as usize;
+        assert_eq!(file.len(), 22 + len);
+        assert_eq!(
+            &file[22..],
+            &[
+                0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, // tempo
+                0x00, 0xC1, 5, // program change at 0
+                0x87, 0x68, 0x91, 60, 100, // one second later: 1000 ticks
+                0x87, 0x68, 0x91, 60, 0, // released at the end, one more second on
+                0x00, 0xFF, 0x2F, 0x00, // end of track
+            ][..]
         );
     }
 }
