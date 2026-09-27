@@ -368,13 +368,15 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
 2. **The mixer is done as far as these recordings can tell.** Gain, pan law and 16-bit volume are
    read and in ([27](docs/src/re/27-mixer-gain.md)): across 25 modules the level spread against the
    original went from ×1.75 to ×1.27, the clipping went away, and mono, stereo, free-pan and
-   16-bit modules all sit at the same constant. Still parked: the echo buffer length
-   ([15](docs/src/re/15-echo.md)). The factor of four in the BPM tempo path
+   16-bit modules all sit at the same constant, echo aside (item 3). The factor of four in the BPM tempo path
    ([19](docs/src/re/19-tempo-constants.md)) has left this list: it was fitted by ear, and the
    original now confirms it to 0.7%.
-3. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
-   and `0x6` ([10](docs/src/re/10-synth.md)): decoded, not implemented, and unused by all 94
-   instruments in the corpus, so there is nothing to check an implementation against.
+3. **The echo is decoded and waiting for a recording.** Its length, depth, the cross echo and
+   the stereo separation are all read now ([15](docs/src/re/15-echo.md)). An implementation did
+   not agree with the recordings of the original, so it is held back until a crafted song,
+   recorded, settles it. 372 of the 701 `MMD2`/`MMD3` modules use echo. The synthetic
+   instrument's volume envelope (volume program `4`–`6`) is implemented from the disassembly, and
+   no corpus instrument uses it.
 4. **The editing is complete as far as the file goes.** Notes, block sizes, new blocks, the
    play order, instrument settings and names, imported samples (WAV, AIFF, IFF 8SVX/16SV, raw),
    block and sequence names, the song name and annotation, and whole new songs are all written,
@@ -383,9 +385,10 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    not.
 5. **Phase 6, external instruments** — steps 1 to 3 are done: the MIDI stream matches the original
    byte for byte, `rocktamed-render` writes it as a Standard MIDI File, and SoundFonts play it
-   in render and the editor. Next is step 4, CLAP hosting. The MIDI pass's
-   `0x10` and `0x31`–`0x3F` are still unimplemented, and program changes, bends and pressure want
-   captured modules of their own. MIDI input is in: with `midi-input`, a keyboard plays the
+   in render and the editor. Next is step 4, CLAP hosting. The MIDI pass is complete: `31`–`3F` send the
+   song's controllers, matching the original byte for byte, and `10` sends MIDI dumps
+   ([28](docs/src/re/28-midi-cmd3x.md)). Program changes, bends and pressure still want captured
+   modules of their own. MIDI input is in: with `midi-input`, a keyboard plays the
    current instrument in the editor, song running or not ([The editor](docs/src/dev/editor.md)).
    With *rec* on it enters them into the block at the cursor.
 
