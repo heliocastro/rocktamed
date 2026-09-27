@@ -6,6 +6,7 @@
 //!
 //!     cargo run --bin rocktamed-render -- song.med out.wav [seconds] [--loop]
 //!     cargo run --features flac --bin rocktamed-render -- song.med out.flac [seconds]
+//!     cargo run --bin rocktamed-render -- song.med out.mid [seconds]
 //!
 //! The output format follows the extension. WAV needs nothing but the standard library; FLAC is
 //! behind the optional `flac` feature. `--loop` plays the song round again at its end, as the
@@ -13,7 +14,7 @@
 
 use std::process::ExitCode;
 
-use rocktamed::{mmd::Module, replay::Player, wav};
+use rocktamed::{midi, mmd::Module, replay::Player, wav};
 
 const RATE: u32 = 44_100;
 
@@ -22,7 +23,7 @@ fn main() -> ExitCode {
     let looping = args.iter().any(|a| a == "--loop");
     args.retain(|a| a != "--loop");
     let [input, output, rest @ ..] = args.as_slice() else {
-        eprintln!("usage: rocktamed-render <module> <out.wav> [seconds] [--loop]");
+        eprintln!("usage: rocktamed-render <module> <out.wav|out.flac|out.mid> [seconds] [--loop]");
         return ExitCode::FAILURE;
     };
     let seconds: f32 = rest.first().and_then(|s| s.parse().ok()).unwrap_or(30.0);
@@ -45,9 +46,22 @@ fn main() -> ExitCode {
     let mut player = Player::new(module, RATE);
     player.set_looping(looping);
     let mut samples = vec![0.0f32; (RATE as f32 * seconds) as usize * 2];
-    player.render(&mut samples);
-
-    let encoded = match encode(output, &samples) {
+    let encoded = if output.to_ascii_lowercase().ends_with(".mid") {
+        let mut recorder = midi::Recorder::default();
+        player.render_midi(&mut samples, &mut recorder);
+        if recorder.events.is_empty() {
+            eprintln!("{input}: no MIDI instruments play in the first {seconds}s");
+        }
+        Ok(midi::smf(
+            &recorder.events,
+            RATE,
+            (samples.len() / 2) as u64,
+        ))
+    } else {
+        player.render(&mut samples);
+        encode(output, &samples)
+    };
+    let encoded = match encoded {
         Ok(bytes) => bytes,
         Err(e) => {
             eprintln!("{output}: {e}");
@@ -75,7 +89,7 @@ fn encode(output: &str, samples: &[f32]) -> Result<Vec<u8>, String> {
         #[cfg(not(feature = "flac"))]
         "flac" => Err("built without FLAC support: rebuild with --features flac".into()),
         other => Err(format!(
-            "unknown output format {other:?}; use .wav or .flac"
+            "unknown output format {other:?}; use .wav, .flac or .mid"
         )),
     }
 }
