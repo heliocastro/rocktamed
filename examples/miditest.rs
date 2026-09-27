@@ -39,11 +39,13 @@ fn main() {
         Module::parse(&std::fs::read(output).unwrap()).unwrap(),
         44_100,
     );
+    // The original player loops the song, and a capture of it runs for as long as it was left to.
+    player.set_looping(true);
     let mut recorder = Recorder::default();
     let mut buffer = vec![0.0f32; 2 * 44_100 * seconds as usize];
     player.render_midi(&mut buffer, &mut recorder);
 
-    let bytes = midi::wire(recorder.events.iter().map(|(_, m)| m.as_slice()));
+    let bytes = midi::wire(recorder.events.iter().map(|(f, m)| (*f, m.as_slice())));
     println!(
         "{output}: slot {slot} on channel {channel}, preset {preset}; {} messages, {} bytes on the wire in {seconds}s",
         recorder.events.len(),

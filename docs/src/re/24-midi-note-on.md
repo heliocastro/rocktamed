@@ -123,12 +123,9 @@ set.
 ## In the implementation
 
 `src/midi.rs` defines the sink and the running-status wire encoding from
-[18](18-midi-pass.md); `Player::render_midi` hands it each message with its output frame. What is
-not carried over yet:
-
-- The long presets and the release-suppress flag that `InstrExt` can hold (`0x1CC4`, `0x1CAA`):
-  the parser does not read `InstrExt` at all.
-- The queue's exact flush point within a tick. The order it produces — releases and programs
-  before note-ons — is kept; the frame is the tick's.
-- Whether a `0C` on the same line as a note lands before the velocity is computed. The player loads
-  the instrument's default volume, as the Paula path does. The capture settles it.
+[18](18-midi-pass.md); `Player::render_midi` hands it each message with its output frame. The
+capture in [25](25-midi-capture.md) then checked all of it against the original byte for byte, and
+corrected three things this entry got wrong or left out: `InstrExt`'s long preset replaces the
+header preset outright, running status lasts only one tick, and a note on an empty slot is ignored
+before any release. Still open: whether a `0C` on the same line as a note lands before the velocity
+is computed — the captured module has none.

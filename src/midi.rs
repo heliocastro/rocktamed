@@ -37,11 +37,20 @@ impl MidiSink for Recorder {
 /// byte that repeats the previous one is dropped (running status), and anything from `0xF0` up is
 /// always sent (the transmit routine at `0x234A`, docs/src/re/18-midi-pass.md).
 ///
+/// Running status lasts one tick. The player clears its record of the last status at the start of
+/// every tick (`0x099E`), so the first message of each tick carries its status byte even when it
+/// repeats the last one sent. The messages of one tick are the ones sharing a frame.
+///
 /// This is what a capture of the original's serial port has to be compared against.
-pub fn wire<'a>(messages: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
+pub fn wire<'a>(messages: impl IntoIterator<Item = (u64, &'a [u8])>) -> Vec<u8> {
     let mut out = Vec::new();
     let mut last = 0u8;
-    for message in messages {
+    let mut tick = None;
+    for (frame, message) in messages {
+        if tick != Some(frame) {
+            tick = Some(frame);
+            last = 0;
+        }
         for &byte in message {
             if (0x80..=0xEF).contains(&byte) {
                 if byte == last {
@@ -61,7 +70,11 @@ mod tests {
 
     #[test]
     fn a_repeated_status_byte_is_dropped_on_the_wire() {
-        let notes: [&[u8]; 3] = [&[0x92, 60, 100], &[0x92, 64, 100], &[0x93, 67, 100]];
+        let notes: [(u64, &[u8]); 3] = [
+            (0, &[0x92, 60, 100]),
+            (0, &[0x92, 64, 100]),
+            (0, &[0x93, 67, 100]),
+        ];
         assert_eq!(
             wire(notes),
             vec![0x92, 60, 100, 64, 100, 0x93, 67, 100],
@@ -73,7 +86,24 @@ mod tests {
     /// note-on has to carry its status again.
     #[test]
     fn a_different_status_between_breaks_the_run() {
-        let messages: [&[u8]; 3] = [&[0x90, 60, 1], &[0xC0, 4], &[0x90, 62, 1]];
+        let messages: [(u64, &[u8]); 3] =
+            [(0, &[0x90, 60, 1]), (0, &[0xC0, 4]), (0, &[0x90, 62, 1])];
         assert_eq!(wire(messages), vec![0x90, 60, 1, 0xC0, 4, 0x90, 62, 1]);
+    }
+
+    /// The pattern captured from the original: a note, then on the next line a release and a new
+    /// note. The release starts a new tick, so it repeats the status; the note after it in the same
+    /// tick does not.
+    #[test]
+    fn running_status_starts_again_every_tick() {
+        let messages: [(u64, &[u8]); 3] = [
+            (0, &[0x90, 0x20, 0x7F]),
+            (500, &[0x90, 0x20, 0]),
+            (500, &[0x90, 0x20, 0x7F]),
+        ];
+        assert_eq!(
+            wire(messages),
+            vec![0x90, 0x20, 0x7F, 0x90, 0x20, 0x00, 0x20, 0x7F]
+        );
     }
 }

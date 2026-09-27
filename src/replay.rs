@@ -551,8 +551,18 @@ pub struct Player {
     /// The program each instrument sends when it plays, `0xC16(a6)`: its MIDI preset, 1-based,
     /// zero for none, and overwritten by command `0x1C`.
     presets: Vec<u16>,
+    /// Each instrument's MIDI channel byte as `Player_midi` holds it after initialisation: the
+    /// header's channel with bit 7 (no release) and bit 6 (programs in hundreds) set from the
+    /// instrument's extension entry (`0x1CAA`, `0x1CC8`).
+    midi_bytes: Vec<u8>,
     /// The last program sent on each MIDI channel, so an unchanged one is not sent again.
     programs: [u16; 16],
+    /// Per MIDI channel: the pitch bend the slide commands move (`0x3A6(a6)`), and the controller
+    /// number command `00` sends on (`0x346(a6)`), which `05` selects. Nothing in the overlay
+    /// initialises either, so both start from cleared memory — which the serial capture confirms
+    /// for the controller: the original's first `00` went out as `B0 00`.
+    bends: [u16; 16],
+    controllers: [u8; 16],
     /// MIDI messages made during the current `render` call, flushed to the sink at its end.
     midi_out: Vec<(u64, [u8; 3], u8)>,
     /// Note-ons made during the current tick. `Player_midi` queues them at `0x158(a6)` and sends
@@ -609,7 +619,10 @@ impl Player {
             stopped: false,
             looping: false,
             presets: Vec::new(),
+            midi_bytes: Vec::new(),
             programs: [0; 16],
+            bends: [0; 16],
+            controllers: [0; 16],
             // Reserved up front so the audio thread does not allocate for any realistic line.
             // ponytail: grows past 256 messages in one render call; a fixed ring if that ever
             // shows up in a profile.
@@ -618,12 +631,35 @@ impl Player {
             frames_done: 0,
             now: 0,
         };
-        player.presets = player
-            .module
-            .song
-            .instruments
-            .iter()
-            .map(|i| i.midi_preset as u16)
+        // The preset table as `0x1CB6` fills it: the header byte, sign-extended by `ext.w`, and
+        // replaced outright by the extension entry's long preset wherever the entry is long
+        // enough to have one — zero included. Ignoring that sent a program change the original
+        // never sends, the first thing the serial capture showed (docs/src/re/25-midi-capture.md).
+        let ext = |i: usize| {
+            player
+                .module
+                .instrument_ext
+                .get(i)
+                .copied()
+                .unwrap_or_default()
+        };
+        player.presets = (0..player.module.song.instruments.len())
+            .map(|i| {
+                let header = player.module.song.instruments[i].midi_preset as i8 as i16 as u16;
+                ext(i).long_midi_preset.unwrap_or(header)
+            })
+            .collect();
+        player.midi_bytes = (0..player.module.song.instruments.len())
+            .map(|i| {
+                let mut byte = player.module.song.instruments[i].midi_channel;
+                if ext(i).suppress_midi_off == Some(true) {
+                    byte |= 0x80;
+                }
+                if ext(i).flags.is_some_and(|f| f & 0x02 != 0) {
+                    byte |= 0x40;
+                }
+                byte
+            })
             .collect();
         player.set_tempo(tempo);
         player
@@ -694,7 +730,11 @@ impl Player {
         let scale = (track_volume * song.master_volume as u32) >> 4;
         let velocity = ((self.channels[track].volume as u32 * scale) >> 7).saturating_sub(1) as u8;
 
-        let raw = instrument.midi_channel;
+        let raw = self
+            .midi_bytes
+            .get(slot)
+            .copied()
+            .unwrap_or(instrument.midi_channel);
         let channel = (raw & 0x1F).saturating_sub(1) & 0x0F;
         // Bit 7 of the channel byte is "suppress note-off": the note is sent and never released.
         let mut held = if raw & 0x80 != 0 { 0 } else { key };
@@ -995,6 +1035,73 @@ impl Player {
     }
 
     /// Spec §5. Runs on every tick, including tick 0.
+    /// The MIDI pass, `Player_midi`'s third switch at `0x1552`: the same command numbers as the
+    /// per-tick pass, meaning MIDI messages, on the channel the track's held note was sent on.
+    fn midi_tick_command(&mut self, track: usize, note: Note) {
+        let arg = note.data;
+        let tick0 = self.tick == 0;
+        let ch = self.channels[track].midi_channel;
+        let chi = ch as usize;
+        // `0x16AC`: a control change on tick 0, and nothing for an argument with bit 7 set.
+        let control = |player: &mut Self, controller: u8, value: u8| {
+            if tick0 && value & 0x80 == 0 {
+                player.send_midi(&[0xB0 | ch, controller, value]);
+            }
+        };
+        // `0x15F8`: store the bend and send it as two seven-bit halves, low first.
+        let bend = |player: &mut Self, value: u16| {
+            player.bends[chi] = value;
+            player.send_midi(&[0xE0 | ch, (value & 0x7F) as u8, ((value >> 7) & 0x7F) as u8]);
+        };
+        match note.command {
+            // `0x16F4`: the argument, on whichever controller `05` last chose for the channel.
+            0x00 if arg != 0 => {
+                let controller = self.controllers[chi];
+                control(self, controller, arg & 0x7F);
+            }
+            // `0x15D6`, `0x1622`: slide the bend by the argument times eight, every tick, up to
+            // 0x3FFF or down to zero. An argument of zero centres it instead, on tick 0 only.
+            0x01 | 0x02 if arg == 0 => {
+                if tick0 {
+                    bend(self, 0x2000);
+                }
+            }
+            0x01 => {
+                let value = (self.bends[chi] + ((arg as u16) << 3)).min(0x3FFF);
+                bend(self, value);
+            }
+            0x02 => {
+                let value = self.bends[chi].saturating_sub((arg as u16) << 3);
+                bend(self, value);
+            }
+            // `0x164C`: an absolute bend, the argument offset by 0x80, on tick 0.
+            0x03 | 0x13 if tick0 => bend(self, (arg.wrapping_add(0x80) as u16) << 6),
+            0x04 => control(self, 1, arg),
+            // `0x16C8`: choose the controller `00` sends on.
+            0x05 => self.controllers[chi] = arg & 0x7F,
+            // `0x1680`: polyphonic key pressure on the held note, if it is a real one.
+            0x0A if tick0 => {
+                let held = self.channels[track].midi_held;
+                if (1..0x80).contains(&held) {
+                    self.send_midi(&[0xA0 | ch, held, arg & 0x7F]);
+                }
+            }
+            // `0x1666`: channel pressure.
+            0x0D if tick0 && arg & 0x80 == 0 => self.send_midi(&[0xD0 | ch, arg]),
+            0x0E => control(self, 10, arg),
+            0x17 => control(self, 7, arg),
+            // `0x16DA`: the hold pedal, on and off. Anything else in the 0F family is the
+            // ordinary per-tick handling (`0x130A`), which is where a retrigger lives.
+            0x0F if arg == 0xFA => control(self, 0x40, 0x7F),
+            0x0F if arg == 0xFB => control(self, 0x40, 0),
+            0x0F | 0x1F => self.tick_command(track, note),
+            // ponytail: 0x10 (a deferred message queue, `0x2218`) and 0x31-0x3F (controllers
+            // configured per song, `0x3C6(a6)`) send nothing yet; the table they read comes from
+            // the editor and is not parsed.
+            _ => {}
+        }
+    }
+
     fn tick_command(&mut self, track: usize, note: Note) {
         let arg = note.data;
         let (high, low) = (arg >> 4, arg & 0x0F);
@@ -1157,6 +1264,14 @@ impl Player {
         }
         let slot = self.channels[track].instrument;
         let instrument = self.instrument(slot).unwrap_or_default();
+        // An instrument with nothing to play — no sample, no MIDI channel — ignores the note
+        // outright: both players return before touching the channel (`Player_std` 0x025C,
+        // `Player_midi` 0x0288, each a plain `rts`). Whatever was sounding keeps sounding, and a
+        // held MIDI note is not released. Found by the MIDI capture, where the release it would
+        // have sent was missing (docs/src/re/25-midi-capture.md).
+        if self.sample(slot).is_none() && !instrument.is_midi() {
+            return;
+        }
         let transposed =
             note.note as i16 + instrument.transpose as i16 + self.module.song.play_transpose as i16;
 
@@ -1430,7 +1545,16 @@ impl Player {
         for track in 0..tracks {
             // A deferred note is not triggered here: only 0x0F and 0x1F fire it, on their tick.
             if let Some(note) = self.block().and_then(|b| b.note(self.line, track)) {
-                self.tick_command(track, note);
+                // `0x0FBE`: a track holding a MIDI note takes the MIDI pass instead, where the
+                // same command numbers mean MIDI messages (docs/src/re/18-midi-pass.md).
+                // Player_midi also sends tracks 4 and up there, having no Paula voice for them;
+                // this player gives those voices to the mixer instead, so only the held note
+                // decides.
+                if self.channels[track].midi_held != 0 {
+                    self.midi_tick_command(track, note);
+                } else {
+                    self.tick_command(track, note);
+                }
             }
         }
         for track in 0..self.channels.len() {
@@ -2275,6 +2399,133 @@ mod tests {
                 vec![0x92, 31, 127],
             ],
             "{sent:?}"
+        );
+    }
+
+    /// A note on an instrument with nothing to play is ignored outright: the MIDI note the track
+    /// holds is not released, and the track stays in the MIDI pass. The capture of the original
+    /// showed exactly this — `00 0F` on such a line went out as `B0 00 0F`.
+    #[test]
+    fn a_note_on_an_empty_slot_is_ignored() {
+        let mut module = midi_module();
+        let tracks = module.blocks[0].tracks as usize;
+        // Line 1: a note on slot 5, which has neither sample nor MIDI channel, with `00 0F`.
+        module.blocks[0].notes[tracks] = Note {
+            note: 16,
+            instrument: 5,
+            command: 0x00,
+            data: 0x0F,
+        };
+        let sent = midi_of(module, 0.13 * 1.5);
+        assert_eq!(
+            sent,
+            vec![vec![0xC2, 4], vec![0x92, 24, 127], vec![0xB2, 0x00, 0x0F]],
+            "no release, and the command went to the MIDI pass"
+        );
+    }
+
+    /// `05` chooses the controller `00` sends on; the fixed controllers need no choosing.
+    #[test]
+    fn the_midi_pass_sends_control_changes() {
+        let mut module = midi_module();
+        let tracks = module.blocks[0].tracks as usize;
+        module.blocks[0].notes[tracks] = Note {
+            command: 0x05,
+            data: 74,
+            ..Note::default()
+        };
+        let mut player = Player::new(module, 44_100);
+        let mut recorder = crate::midi::Recorder::default();
+        let mut buffer = vec![0.0f32; 2 * 44_100 * 13 / 100 * 3 / 2];
+        player.render_midi(&mut buffer, &mut recorder);
+        // A 00 after the 05, then CC7, CC10 and CC1 by their own commands.
+        for (command, data) in [(0x00, 0x20), (0x17, 100), (0x0E, 64), (0x04, 9)] {
+            let mut p = Player::new(midi_module(), 44_100);
+            p.controllers[2] = 74;
+            let track = 0;
+            p.channels[track].midi_held = 24;
+            p.channels[track].midi_channel = 2;
+            p.midi_tick_command(
+                track,
+                Note {
+                    command,
+                    data,
+                    ..Note::default()
+                },
+            );
+            let expected = match command {
+                0x00 => vec![0xB2, 74, 0x20],
+                0x17 => vec![0xB2, 7, 100],
+                0x0E => vec![0xB2, 10, 64],
+                _ => vec![0xB2, 1, 9],
+            };
+            let (_, bytes, len) = p.midi_out[0];
+            assert_eq!(
+                bytes[..len as usize].to_vec(),
+                expected,
+                "command {command:02X}"
+            );
+        }
+        assert_eq!(player.controllers[2], 74, "05 set channel 3's controller");
+    }
+
+    /// Bends slide by the argument times eight per tick, clamp at both ends, and an argument of
+    /// zero centres them.
+    #[test]
+    fn the_midi_pass_bends() {
+        let mut p = Player::new(midi_module(), 44_100);
+        p.channels[0].midi_held = 24;
+        p.channels[0].midi_channel = 2;
+        let send = |p: &mut Player, command: u8, data: u8| {
+            p.midi_out.clear();
+            p.midi_tick_command(
+                0,
+                Note {
+                    command,
+                    data,
+                    ..Note::default()
+                },
+            );
+            p.bends[2]
+        };
+        assert_eq!(send(&mut p, 0x01, 0), 0x2000, "centred on tick 0");
+        assert_eq!(send(&mut p, 0x01, 0x10), 0x2080);
+        assert_eq!(send(&mut p, 0x02, 0xFF), 0x2080 - 0x7F8);
+        p.bends[2] = 0x3FF0;
+        assert_eq!(send(&mut p, 0x01, 0xFF), 0x3FFF, "clamped at the top");
+        p.bends[2] = 0x0010;
+        assert_eq!(send(&mut p, 0x02, 0xFF), 0, "and at the bottom");
+        // Sent as seven-bit halves, low first.
+        send(&mut p, 0x03, 0x00);
+        let (_, bytes, _) = p.midi_out[0];
+        assert_eq!(bytes, [0xE2, 0x00, 0x40], "03 00 is the centre, 0x80 << 6");
+    }
+
+    /// An extension entry long enough to carry a long preset replaces the header's preset, even
+    /// with zero — which is why the original sent no program change for the captured module.
+    #[test]
+    fn a_long_preset_overrides_the_header_even_when_zero() {
+        let mut module = midi_module();
+        module.instrument_ext = vec![crate::mmd::InstrumentExt {
+            long_midi_preset: Some(0),
+            ..Default::default()
+        }];
+        let sent = midi_of(module.clone(), 0.13);
+        assert!(
+            sent.iter().all(|m| m[0] & 0xF0 != 0xC0),
+            "no program: {sent:?}"
+        );
+
+        module.instrument_ext[0].long_midi_preset = Some(20);
+        let sent = midi_of(module.clone(), 0.13);
+        assert_eq!(sent[0], vec![0xC2, 19]);
+
+        // And the extension's suppress flag sets bit 7 of the channel byte.
+        module.instrument_ext[0].suppress_midi_off = Some(true);
+        let sent = midi_of(module, 0.3);
+        assert!(
+            sent.iter().all(|m| m.len() < 3 || m[2] != 0),
+            "no releases: {sent:?}"
         );
     }
 

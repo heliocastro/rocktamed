@@ -15,6 +15,7 @@ boot=25
 seconds=20
 record=""
 shot=""
+midi=""
 dry=0
 
 usage() {
@@ -28,6 +29,8 @@ usage: emu/run.sh --dist DIR [options]
   --seconds N      seconds to play/record once started (default 20)
   --record FILE    record the emulator's audio to FILE (needs BlackHole as the default output)
   --shot FILE      screenshot the screen after boot (needs Screen Recording)
+  --midi FILE      record every byte the Amiga sends out of its serial port, which is where
+                   Player_midi puts MIDI (docs/src/re/18-midi-pass.md)
   --dry-run        print what would run, touch nothing
 USAGE
 }
@@ -41,6 +44,7 @@ while [ $# -gt 0 ]; do
         --seconds) seconds="$2"; shift 2 ;;
         --record) record="$2"; shift 2 ;;
         --shot) shot="$2"; shift 2 ;;
+        --midi) midi="$2"; shift 2 ;;
         --dry-run) dry=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -101,9 +105,18 @@ elif [ -n "$record" ]; then
     esac
 fi
 
+# MIDI capture: FS-UAE can put Paula's UART on a TCP socket, and it is the listening end, so the
+# emulator is told where to listen and a reader connects once it is up.
+midi_port=21573
+serial=()
+if [ -n "$midi" ]; then
+    serial=("--serial_port=tcp://127.0.0.1:$midi_port")
+fi
+
 command=(fs-uae "$here/octamed.fs-uae"
     "--hard_drive_1=$dist"
-    "--hard_drive_2=$modules")
+    "--hard_drive_2=$modules"
+    ${serial[@]+"${serial[@]}"})
 
 if [ "$dry" = 1 ]; then
     printf 'startup-sequence would load: %s\n' "${argument:-(nothing)}"
@@ -117,8 +130,26 @@ rm -f "$here/dh0/STARTED" "$here/dh0/EXITED" "$here"/dh0/*.uaem
 
 "${command[@]}" > "$here/dh0/fs-uae.out" 2>&1 &
 emulator=$!
+
+reader=""
+if [ -n "$midi" ]; then
+    # Keep trying until the emulator is listening, then keep whatever it sends.
+    (
+        # -d: never read stdin. Without it macOS's nc sees EOF on /dev/null and hangs up at
+        # once — FS-UAE logs "connection accepted" and "disconnect" together, and the capture is
+        # empty.
+        until nc -d 127.0.0.1 "$midi_port" > "$midi" 2>/dev/null; do
+            sleep 0.5
+            kill -0 "$emulator" 2>/dev/null || exit 0
+        done
+    ) &
+    reader=$!
+fi
+
 cleanup() {
     kill $emulator 2>/dev/null || true
+    [ -n "$reader" ] && kill "$reader" 2>/dev/null
+    pkill -f "nc -d 127.0.0.1 $midi_port" 2>/dev/null || true
     if [ -n "$volumes" ]; then
         read -r out_volume in_volume <<< "$volumes"
         osascript -e "set volume output volume $out_volume" -e "set volume input volume $in_volume" || true

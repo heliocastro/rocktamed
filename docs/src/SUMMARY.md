@@ -39,6 +39,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [22 — Running the original under emulation](re/22-emulation.md)
 - [23 — Timing, measured against the original](re/23-timing.md)
 - [24 — `Player_midi`'s note-on](re/24-midi-note-on.md)
+- [25 — The original's MIDI, byte for byte](re/25-midi-capture.md)
 
 # Project
 
