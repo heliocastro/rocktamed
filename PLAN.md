@@ -361,11 +361,11 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    `octamed_test.med`: the original has dynamics where our render is flat, and a voice that stops
    there keeps running here. That is the next thing to chase, and the harness is what will
    confirm the fix.
-2. **The mixer's gain, now shown to matter.** Across 25 mix-mode modules the original's level
-   relative to ours runs from 0.25× to 2.66×, following `voladj` and the channel count, neither of
-   which this player applies ([26](docs/src/re/26-batch.md)). Read `Player_mix`'s volume setup
-   rather than fit it. Still parked: the pan word ([14](docs/src/re/14-mixing-loop.md)) and the echo
-   buffer length
+2. **The free-pan law.** The mixer's gain is read and in ([27](docs/src/re/27-mixer-gain.md)): the
+   level spread against the original across 25 modules went from ×1.75 to ×1.45 and the clipping
+   went away. What is left is that free-pan modules come out at about 0.65× the level of mono and
+   stereo ones, and the byte table at `0x377E` is where that lives. Still parked: the echo buffer
+   length
    ([15](docs/src/re/15-echo.md)). The factor of four in the BPM tempo path
    ([19](docs/src/re/19-tempo-constants.md)) has left this list: it was fitted by ear, and the
    original now confirms it to 0.7%.

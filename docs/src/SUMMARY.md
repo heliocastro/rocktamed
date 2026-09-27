@@ -41,6 +41,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [24 — `Player_midi`'s note-on](re/24-midi-note-on.md)
 - [25 — The original's MIDI, byte for byte](re/25-midi-capture.md)
 - [26 — Twenty-five modules against the original](re/26-batch.md)
+- [27 — The mixer's gain](re/27-mixer-gain.md)
 
 # Project
 

@@ -246,6 +246,12 @@ pub struct Song {
     pub track_pans: Vec<i8>,
     pub master_volume: u8,
     pub num_tracks: u16,
+    /// `MMD2`/`MMD3` only, the mixer's settings: `flags3` (+528; bit 0 stereo, bit 1 free pan),
+    /// `voladj` (+532, the mix volume in percent) and `channels` (+534, how many voices the mixer
+    /// divides its output between). Zero where the format has none.
+    pub flags3: u32,
+    pub mix_volume: u16,
+    pub mix_channels: u16,
 }
 
 /// One cell of a block: what the editor shows as a single line of a single track.
@@ -499,6 +505,9 @@ impl Module {
             let sectiontable = c.ptr(W, at + 512)?;
             let trackvols = c.ptr(W, at + 516)?;
             song.num_tracks = c.u16(W, at + 520)?;
+            song.flags3 = c.u32(W, at + 528)?;
+            song.mix_volume = c.u16(W, at + 532)?;
+            song.mix_channels = c.u16(W, at + 534)?;
             let num_pseqs = c.u16(W, at + 522)?;
             let trackpans = c.ptr(W, at + 524)?;
 
