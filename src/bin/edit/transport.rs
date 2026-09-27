@@ -24,11 +24,9 @@ use rocktamed::replay::{Player, Playhead};
 /// `u64::MAX` means "not playing", which no real playhead can encode.
 const IDLE: u64 = u64::MAX;
 
-/// The MIDI key that plays C of the editor's octave: the C two octaves under middle C, so key 48
-/// plays C-4 at the default octave. Set by ear against a keyboard. It is also MED's own MIDI
-/// numbering turned round — a MIDI instrument sends a note as its number less one, C-3 as key 24 —
-/// so a live note on one sends the key pressed less an octave: middle C sends 48.
-const OCTAVE_KEY: i16 = 36;
+/// The MIDI key that plays C of the editor's octave: the C under middle C, so key 48 plays C-3 at
+/// the default octave. Set on a keyboard, by the user, after three tries that were off.
+const OCTAVE_KEY: i16 = 48;
 
 /// Live notes the ring holds between two callbacks. A callback is a few milliseconds; nobody
 /// plays 256 notes in that.
@@ -307,21 +305,21 @@ mod tests {
         let live = Live::default();
         live.slot.store(7, Ordering::Relaxed);
         live.octave_c.store(25, Ordering::Relaxed);
-        live.note_on(38, 100);
+        live.note_on(50, 100);
         live.slot.store(9, Ordering::Relaxed);
-        live.note_off(38);
+        live.note_off(50);
         assert_eq!(
             live.pop(),
             Some(Key {
                 on: true,
-                key: 38,
+                key: 50,
                 velocity: 100,
                 slot: 7,
                 note: 27
             }),
-            "D two octaves under middle C is D of the octave, on the slot current when it went down"
+            "D under middle C is D of the octave, on the slot current when it went down"
         );
-        assert_eq!(live.pop().map(|k| (k.on, k.key)), Some((false, 38)));
+        assert_eq!(live.pop().map(|k| (k.on, k.key)), Some((false, 50)));
         assert_eq!(live.pop(), None);
     }
 
@@ -346,7 +344,7 @@ mod tests {
     fn a_key_below_note_one_is_dropped() {
         let live = Live::default();
         live.octave_c.store(1, Ordering::Relaxed);
-        live.note_on(35, 100);
+        live.note_on(47, 100);
         assert_eq!(live.pop(), None);
     }
 

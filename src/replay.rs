@@ -22,6 +22,9 @@ pub const PAL_CLOCK: f64 = 3_546_895.0;
 /// never takes a voice the song is using. The original has no such thing: this is the editor's.
 pub const JAM_VOICES: usize = 8;
 
+/// Semitones a live note on a MIDI instrument is raised by. See [`Player::jam_on`].
+const JAM_MIDI_LIFT: i16 = 12;
+
 /// Tick rate used for tempos 1-10.
 const VBLANK_HZ: f64 = 50.0;
 
@@ -878,7 +881,7 @@ impl Player {
     /// Play `note` (a MED note number, 1 is C-1) on instrument `slot` (1-based) now, for the
     /// MIDI key `key`, until [`Player::jam_off`] for the same key. `velocity` (1-127) scales the
     /// instrument's volume, and for a MIDI instrument that is the velocity sent, through the same
-    /// arithmetic as a note in the song.
+    /// arithmetic as a note in the song. A MIDI instrument plays `note` an octave up.
     pub fn jam_on(&mut self, key: u8, note: u8, slot: u8, velocity: u8) {
         if slot == 0 || note == 0 {
             return;
@@ -897,8 +900,13 @@ impl Player {
         let volume =
             (instrument.volume.min(MAX_VOLUME) as u16 * velocity.min(127) as u16 / 127) as u8;
         if instrument.is_midi() {
-            let transposed =
-                note as i16 + instrument.transpose as i16 + self.module.song.play_transpose as i16;
+            // MED sends a note as its number less one, C-3 as key 24. The editor puts C-3 on key
+            // 48, and a SoundFont sounded right with middle C sending 48, so a MIDI instrument
+            // plays a live note an octave up: the key sent is the key pressed less an octave.
+            let transposed = note as i16
+                + JAM_MIDI_LIFT
+                + instrument.transpose as i16
+                + self.module.song.play_transpose as i16;
             self.channels[voice].instrument = slot;
             self.channels[voice].volume = volume;
             self.midi_note_on(voice, slot, instrument, transposed);
@@ -2651,7 +2659,7 @@ pub(crate) mod tests {
         p.render_midi(&mut out, &mut recorder);
         recorder.events.clear();
 
-        p.jam_on(60, 49, 1, 64); // middle C at the editor's default octave: C-5
+        p.jam_on(60, 37, 1, 64); // middle C at the editor's default octave: C-4
         p.render_midi(&mut out, &mut recorder);
         p.jam_off(60);
         p.render_midi(&mut out, &mut recorder);

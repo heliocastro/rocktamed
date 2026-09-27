@@ -152,11 +152,12 @@ cargo run --release --features gui,audio,sf2,midi-input --bin rocktamed-edit -- 
 
 The toolbar's *MIDI in* picker lists the MIDI inputs, and reads the list again each time it
 opens, so a keyboard plugged in later shows up. Once an input is picked, its keys play the
-current instrument, the one typed notes get. Key 36, two octaves under middle
-C, plays C of the current octave, so key 48 plays C-4 at the default octave 3, and the number keys
-move it as they do for the piano keys. That was set by ear on a keyboard, after two tries that were
-an octave and more off. Velocity scales the instrument's volume. A MIDI instrument sends its notes
-the way MED does, as the note number less one, so middle C sends key 48. The velocity sent is
+current instrument, the one typed notes get. Key 48, the C under middle C, plays C of the
+current octave, so C-3 at the default octave 3, and the number keys move it as they do for the
+piano keys. That was set on a keyboard, by ear, after three tries that were an octave or more off.
+Velocity scales the instrument's volume. A MIDI instrument plays a live note an octave higher than
+a sample would, so middle C sends key 48: MED sends a note as its number less one (C-3 as key
+24), and 48 is where a SoundFont sounded right. The velocity sent is
 worked out from the scaled volume by the same arithmetic as for a note in the song, so a
 SoundFont plays the key the way the song would. The
 keyboard is read on every MIDI channel.
