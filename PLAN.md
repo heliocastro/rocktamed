@@ -281,18 +281,16 @@ backend below out of the replay core, and it keeps the core faithful: what it pr
    each MIDI instrument's preset from it by name ([The editor](docs/src/dev/editor.md)). Not
    done: the font's level against the samples is RustySynth's default. The original has no
    SoundFont to measure it against, so it wants a gain setting rather than a derived constant.
-4. **Plugin hosting, CLAP first, behind a `clap` feature, with
-   [Clack](https://github.com/prokopyl/clack)'s `clack-host`.** CLAP is an open (MIT) plugin
-   standard with a real-time model that matches this one: events carry sample offsets, processing
-   happens in fixed blocks. Hosting is the hard part of this phase rather than the audio: plugins
-   are native libraries that can crash the host, want their own GUI window, and have to be found
-   on disk. The editor runs them in-process first; out-of-process hosting waits until a plugin
-   actually takes the editor down.
-5. **VST3, behind a `vst3` feature.** Steinberg moved the VST 3 SDK to the MIT licence with 3.8
-   in October 2025, so the licensing obstacle that used to rule it out has gone and it sits beside
-   this project's GPL without trouble. It comes after CLAP only because the Rust bindings are less
-   mature and the COM-style API is more work; the `MidiSink` in front of it is the same. **VST2 is
-   out of scope for good:** its SDK has not been licensable since 2018.
+4. **Plugin hosting — VST3 first, done in its first form.** No CLAP plugins were installed where
+   this was built, but 43 VST3 instruments were, so VST3 went first. It is behind the `vst3`
+   feature, through [vst3-host](https://github.com/HelgeSverre/rust-vst3-host) (MIT), which keeps
+   VST3's COM behind a safe API. `vst3::Synth` is a `MidiSink` shaped like the SoundFont one. It
+   plays a song's MIDI instruments in `rocktamed-render --vst3` and in the editor, which scans,
+   loads and remembers a plugin and opens its own window. Still to do: a plugin per MIDI channel
+   (the sidecar mapping below), saving a plugin's state with the song, and out-of-process hosting.
+5. **CLAP, behind a `clap` feature, with [Clack](https://github.com/prokopyl/clack)'s
+   `clack-host`** (on crates.io, 0.2). The `MidiSink` in front of it is the same. **VST2 is out of
+   scope for good:** its SDK has not been licensable since 2018.
 
 **Where the mapping lives.** A MIDI slot says "channel 3, preset 12"; something has to say "channel
 3 is this `.sf2`, bank 0" or "channel 3 is this plugin, with this state". That is not in the MMD
@@ -385,7 +383,7 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    not.
 5. **Phase 6, external instruments** — steps 1 to 3 are done: the MIDI stream matches the original
    byte for byte, `rocktamed-render` writes it as a Standard MIDI File, and SoundFonts play it
-   in render and the editor. Next is step 4, CLAP hosting. The MIDI pass is complete: `31`–`3F` send the
+   in render and the editor. VST3 instruments play too (step 4). Next is CLAP. The MIDI pass is complete: `31`–`3F` send the
    song's controllers, matching the original byte for byte, and `10` sends MIDI dumps
    ([28](docs/src/re/28-midi-cmd3x.md)). Program changes, bends and pressure still want captured
    modules of their own. MIDI input is in: with `midi-input`, a keyboard plays the

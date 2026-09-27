@@ -172,6 +172,36 @@ The same playback works offline:
 cargo run --release --features sf2 --bin rocktamed-render -- song.med out.wav 60 --sf2 font.sf2
 ```
 
+## VST3 instruments
+
+```
+cargo run --release --features gui,audio,sf2,midi-input,vst3 --bin rocktamed-edit -- song.med
+```
+
+Built with `vst3`, the instrument panel has *scan VST3*. It finds the installed VST3
+instruments through [vst3-host](https://github.com/HelgeSverre/rust-vst3-host), which keeps
+VST3's COM behind a safe API. Scanning loads every plugin to read it, so it takes a while (about
+20 seconds for 30 plugins) and runs on a thread of its own. The list then picks one, which loads
+on a thread too, at the output device's rate. Once it has loaded, it plays every MIDI instrument
+in the song and the keyboard's notes, in place of the SoundFont. *editor* opens the plugin's own
+window, which is where a plugin like Arturia's chooses its sound. The plugin is remembered in the
+settings file and loaded again at start.
+
+The plugin is kept loaded across play and stop, and silenced (all notes off, all sound off, every
+channel) each time a stream starts on it. It runs in the audio callback, behind a lock its window
+also takes. The callback only ever tries that lock. A buffer the window holds it for goes out
+without the plugin, and its messages wait for the next buffer, so a note-off is late at worst,
+never missing. Timing comes from the player's own frame count, so a skipped buffer does not put
+the plugin out of time.
+
+Not yet: a plugin per MIDI channel (one plays them all), saving the sound chosen in the plugin's
+window with the song, and running plugins in a separate process so one that crashes cannot take
+the editor down. The same playback works offline:
+
+```
+cargo run --release --features vst3 --bin rocktamed-render -- song.med out.wav 60 --vst3 "/Library/Audio/Plug-Ins/VST3/Mini V3.vst3"
+```
+
 ## Playing from a MIDI keyboard
 
 ```
