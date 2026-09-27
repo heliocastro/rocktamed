@@ -251,6 +251,16 @@ it is opened again when an instrument's settings change. The notes cross from th
 the audio thread through a fixed ring of atomics, with one writer and one reader, so neither side
 ever waits.
 
+Everything else the keyboard sends on a channel goes to the current instrument too: controllers
+(mod wheel, the knobs and faders a controller maps to attack, cutoff and so on), pitch bend,
+program changes and channel and key pressure. Like notes, they are moved onto the instrument's
+own MIDI channel whatever channel they came in on. A sampled instrument has nowhere to take
+them. A SoundFont takes them as General MIDI does, and a VST3 plugin through its own MIDI
+mapping, which is how vst3-host turns controllers and pitch bend into the plugin's parameters
+and a program change into its program list. A program chosen on the keyboard stays for as long
+as playback runs, so the instrument's next note does not send its own preset over it. It is not
+written into the song. Clock and SysEx from the keyboard are not passed on.
+
 *rec*, next to the picker, records as well: each key that goes down is entered at the cursor
 with the current instrument, and the cursor steps down by the edit step, exactly as a typed note.
 So it undoes like one. The note entered is the one that plays back what was heard: C-3 on key 48,
