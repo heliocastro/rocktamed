@@ -33,6 +33,15 @@ fn main() {
     instrument.midi_channel = channel;
     instrument.midi_preset = preset;
     instrument.volume = 64;
+    // An extension entry long enough to carry a long preset overrides the header's, even at 0,
+    // and MMD3 files usually have one: set it too, or the preset above is never sent.
+    if let Some(long) = module
+        .instrument_ext
+        .get_mut(slot as usize - 1)
+        .and_then(|e| e.long_midi_preset.as_mut())
+    {
+        *long = preset as u16;
+    }
     std::fs::write(output, module.save().expect("save")).expect("write");
 
     let mut player = Player::new(
