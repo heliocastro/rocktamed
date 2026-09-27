@@ -19,7 +19,7 @@
 //! is then picked from the font's own list, by name.
 //!
 //! Built with `midi-input`, the toolbar picks a MIDI input, and a keyboard on it plays the
-//! current instrument: middle C is C an octave below the current octave.
+//! current instrument: key 36, two octaves under middle C, is C of the current octave.
 
 use eframe::egui;
 use rocktamed::mmd::{Block, Module, Note};
