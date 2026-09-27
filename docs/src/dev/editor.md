@@ -140,9 +140,35 @@ The same playback works offline:
 cargo run --release --features sf2 --bin rocktamed-render -- song.med out.wav 60 --sf2 font.sf2
 ```
 
+## Playing from a MIDI keyboard
+
+```
+cargo run --release --features gui,audio,sf2,midi-input --bin rocktamed-edit -- song.med
+```
+
+The toolbar's *MIDI in* picker lists the MIDI inputs, and reads the list again each time it
+opens, so a keyboard plugged in later shows up. Once an input is picked, its keys play the
+current instrument, the one typed notes get. Middle C (key 60) plays C of the current octave,
+and the number keys move it as they do for the piano keys. Velocity scales the instrument's
+volume. For a MIDI instrument, the velocity sent is worked out from that volume by the same
+arithmetic as for a note in the song, so a SoundFont plays the key the way the song would. The
+keyboard is read on every MIDI channel.
+
+Live notes get voices of their own: eight past the song's tracks (`replay::JAM_VOICES`), so
+playing along never cuts off a note of the song. With the song stopped, the audio stream stays
+open while an input is connected, because a live note needs something to play it. The player
+simply renders with the song stopped. That stream plays the module as it was when opened, and
+it is opened again when an instrument's settings change. The notes cross from the MIDI thread to
+the audio thread through a fixed ring of atomics, with one writer and one reader, so neither side
+ever waits.
+
+Keys go down on the instrument current at that moment, and changing instrument while holding one
+does not move it.
+
 ## What is not here
 
-Undo for structural and instrument edits, and any editing of the sequence list or any name.
+Undo for structural and instrument edits, and any editing of the sequence list or any name. The
+MIDI keyboard plays notes, but does not record them into the block.
 
 Editing while playing changes the module on screen, not the one being played: the transport hands
 the player its own clone when playback starts. Stopping and starting again picks up the edits.

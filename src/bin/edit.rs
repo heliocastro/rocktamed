@@ -6,6 +6,7 @@
 //!
 //!     cargo run --features gui --bin rocktamed-edit -- song.med
 //!     cargo run --features gui,audio,sf2 --bin rocktamed-edit -- song.med [--sf2 font.sf2]
+//!     cargo run --features gui,audio,sf2,midi-input --bin rocktamed-edit -- song.med
 //!
 //! A tracker screen is a large grid of monospace cells redrawn every frame, which is what
 //! immediate mode is for. The grid, the block list and the instrument list between them exercise
@@ -16,6 +17,9 @@
 //! The instrument panel sets a slot's MIDI channel and preset. Built with `sf2`, a SoundFont can
 //! be loaded (from the panel or with `--sf2`) and the MIDI instruments play through it; the preset
 //! is then picked from the font's own list, by name.
+//!
+//! Built with `midi-input`, the toolbar picks a MIDI input, and a keyboard on it plays the
+//! current instrument: middle C is C of the current octave.
 
 use eframe::egui;
 use rocktamed::mmd::{Block, Module, Note};
@@ -38,6 +42,13 @@ mod transport;
 
 #[cfg(all(feature = "sf2", not(feature = "audio")))]
 compile_error!("the editor plays SoundFonts through the audio device: build with gui,audio,sf2");
+
+#[cfg(all(feature = "midi-input", not(feature = "audio")))]
+compile_error!("a MIDI keyboard plays through the audio device: build with gui,audio,midi-input");
+
+#[cfg(feature = "midi-input")]
+#[path = "edit/keyboard.rs"]
+mod keyboard;
 
 /// The highest preset the song header can hold: the byte is read sign-extended, so 128 and up
 /// need the extension block's long preset.
@@ -166,6 +177,8 @@ struct Editor {
     transport: transport::Transport,
     #[cfg(feature = "sf2")]
     font: Option<Font>,
+    #[cfg(feature = "midi-input")]
+    keyboard: keyboard::Keyboard,
 }
 
 impl Editor {
@@ -192,7 +205,97 @@ impl Editor {
             transport: transport::Transport::default(),
             #[cfg(feature = "sf2")]
             font: None,
+            #[cfg(feature = "midi-input")]
+            keyboard: {
+                let mut keyboard = keyboard::Keyboard::default();
+                keyboard.refresh();
+                keyboard
+            },
         }
+    }
+
+    /// Everything the instrument panel can change that the keyboard would play differently.
+    #[cfg(feature = "audio")]
+    fn instrument_state(
+        &self,
+    ) -> (
+        Vec<rocktamed::mmd::Instrument>,
+        Vec<rocktamed::mmd::InstrumentExt>,
+        [Option<u8>; 16],
+    ) {
+        #[cfg(feature = "sf2")]
+        let banks = self.transport.banks;
+        #[cfg(not(feature = "sf2"))]
+        let banks = [None; 16];
+        (
+            self.module.song.instruments.clone(),
+            self.module.instrument_ext.clone(),
+            banks,
+        )
+    }
+
+    /// The MIDI input picker, for the toolbar. The list is read again each time it is opened,
+    /// since keyboards are plugged in and out.
+    #[cfg(feature = "midi-input")]
+    fn midi_picker(&mut self, ui: &mut egui::Ui) {
+        let current = self.keyboard.connected().unwrap_or("none").to_string();
+        let mut picked = None;
+        let response = egui::ComboBox::from_id_salt("midi input")
+            .selected_text(format!("MIDI in: {current}"))
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(self.keyboard.connected().is_none(), "none")
+                    .clicked()
+                {
+                    picked = Some(None);
+                }
+                for port in self.keyboard.ports() {
+                    if ui
+                        .selectable_label(current == *port, port.as_str())
+                        .clicked()
+                    {
+                        picked = Some(Some(port.clone()));
+                    }
+                }
+            });
+        if response.response.clicked() {
+            self.keyboard.refresh();
+        }
+        match picked {
+            Some(Some(port)) => {
+                match self
+                    .keyboard
+                    .connect(&port, std::sync::Arc::clone(&self.transport.live))
+                {
+                    Ok(()) => self.status = format!("MIDI in: {port}"),
+                    Err(e) => self.status = format!("cannot open {port}: {e}"),
+                }
+                self.idle();
+            }
+            Some(None) => {
+                self.keyboard.disconnect();
+                self.idle();
+            }
+            None => {}
+        }
+    }
+
+    /// With the song not playing, keep a stream open for the keyboard, playing the module as it
+    /// is now — or close it when no keyboard is connected. Called whenever either changes.
+    #[cfg(feature = "audio")]
+    fn idle(&mut self) {
+        if self.transport.is_playing() {
+            return;
+        }
+        #[cfg(feature = "midi-input")]
+        if self.keyboard.connected().is_some() {
+            if let Err(e) = self.transport.listen(self.module.clone()) {
+                self.status = format!("cannot open audio: {e}");
+            }
+            return;
+        }
+        self.transport.stop();
     }
 
     #[cfg(feature = "sf2")]
@@ -206,6 +309,7 @@ impl Editor {
                     path: path.to_string(),
                     presets,
                 });
+                self.idle();
             }
             Err(e) => self.status = format!("cannot load {path}: {e}"),
         }
@@ -813,6 +917,16 @@ impl eframe::App for Editor {
         for (key, modifiers) in keys {
             self.key(key, modifiers);
         }
+        // What a key on the MIDI keyboard plays, read by its thread when the key goes down.
+        #[cfg(feature = "audio")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let live = &self.transport.live;
+            live.slot.store(self.instrument, Relaxed);
+            if let Some(c) = note_number(self.octave, 0) {
+                live.middle_c.store(c, Relaxed);
+            }
+        }
 
         let mut add = false;
         egui::Panel::left("song")
@@ -891,7 +1005,14 @@ impl eframe::App for Editor {
                         };
                     });
                 }
+                #[cfg(feature = "audio")]
+                let before = self.instrument_state();
                 self.instrument_panel(ui);
+                // The keyboard plays a copy of the module; give it the new settings.
+                #[cfg(feature = "audio")]
+                if self.instrument_state() != before {
+                    self.idle();
+                }
                 let song = &self.module.song;
 
                 ui.separator();
@@ -953,11 +1074,14 @@ impl eframe::App for Editor {
                     {
                         if playing {
                             self.transport.stop();
+                            self.idle();
                         } else if let Err(e) = self.transport.play(self.module.clone()) {
                             eprintln!("cannot play: {e}");
                         }
                     }
                     ui.checkbox(&mut self.follow, "follow");
+                    #[cfg(feature = "midi-input")]
+                    self.midi_picker(ui);
                     if let Some(head) = self.transport.playhead() {
                         ui.label(format!(
                             "order {:02} block {:?} line {:02X} tick {}",
