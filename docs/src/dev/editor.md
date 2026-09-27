@@ -82,8 +82,10 @@ checked by `cargo run --example survey`.
 The cost is that the file grows by whatever was replaced. Nothing compacts it, and the bytes a
 relocated structure left behind stay where they are, unreferenced.
 
-What still cannot change: instruments and their audio, block and sequence names, the song name and
-the annotation. Those are read, not written.
+Instrument *settings* are written: loop start and length, MIDI channel and preset, volume and
+transpose. They are a fixed table of 63 eight-byte entries at the head of the song header, so they
+are patched in place like cells and never move. What still cannot change: the instruments' audio,
+block and sequence names, the song name and the annotation. Those are read, not written.
 
 Two refusals are deliberate, because a silently narrowed value is a changed song. `MMD0` gives a
 command four bits, so a command above `0x0F` in an `MMD0` module fails the save naming the block,
