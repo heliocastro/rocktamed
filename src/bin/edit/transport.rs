@@ -27,7 +27,7 @@ const IDLE: u64 = u64::MAX;
 /// The MIDI key that plays C-3. Fixed: a keyboard has octave buttons of its own, and tying it to
 /// the editor's octave (which a digit typed in the note column changes) moved it out from under
 /// the player.
-const C3_KEY: i16 = 48;
+pub const C3_KEY: i16 = 48;
 
 /// Live notes the ring holds between two callbacks. A callback is a few milliseconds; nobody
 /// plays 256 notes in that.
