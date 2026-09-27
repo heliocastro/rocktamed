@@ -79,6 +79,8 @@ pub enum Error {
     /// Something grew past what the format has room to count: an `MMD0` play sequence is 256
     /// entries of one byte each, and a block header counts its tracks in a byte.
     TooBig { what: &'static str },
+    /// A changed structure of a kind the writer cannot produce.
+    Unsupported { what: &'static str },
 }
 
 impl fmt::Display for Error {
@@ -89,6 +91,7 @@ impl fmt::Display for Error {
                 write!(f, "{what} at offset {offset:#x} runs past end of file")
             }
             Error::TooBig { what } => write!(f, "too many {what} for this module's format"),
+            Error::Unsupported { what } => write!(f, "cannot write {what}"),
             Error::Unwritable { block, line, track } => write!(
                 f,
                 "block {block} line {line} track {track} does not fit this module's format"
@@ -317,7 +320,7 @@ impl Block {
 /// Synthetic and hybrid instruments are kept as raw bytes for now: they need the synth interpreter,
 /// which is Phase 2 work, and decoding them here would be guessing.
 // ponytail: raw passthrough for synth/hybrid/multi-octave; decode once Phase 2 pins the semantics.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SampleData {
     /// Signed 8-bit PCM.
     Pcm8(Vec<i8>),
@@ -331,7 +334,7 @@ pub enum SampleData {
     Hybrid(Vec<u8>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sample {
     /// The raw `type` word from the instrument header, kept for Phase 2 cross-checking.
     pub raw_type: i16,
@@ -343,6 +346,30 @@ impl Sample {
     // Bits of the `type` word, for the non-negative (sampled) case.
     const T_16BIT: i16 = 0x10;
     const T_STEREO: i16 = 0x20;
+
+    /// A mono 16-bit sample, as an imported WAV becomes.
+    pub fn pcm16(data: Vec<i16>) -> Self {
+        Sample {
+            raw_type: Self::T_16BIT,
+            stereo: false,
+            data: SampleData::Pcm16(data),
+        }
+    }
+
+    /// The instrument structure as it goes in the file: length in bytes, type, then the data,
+    /// big-endian. Only plain 8- and 16-bit samples can be written, being the only ones the editor
+    /// can make; the rest are kept where they are in the file, never rewritten.
+    fn encode(&self) -> Option<Vec<u8>> {
+        let body: Vec<u8> = match &self.data {
+            SampleData::Pcm8(d) => d.iter().map(|&b| b as u8).collect(),
+            SampleData::Pcm16(d) => d.iter().flat_map(|v| v.to_be_bytes()).collect(),
+            _ => return None,
+        };
+        let mut out = (body.len() as u32).to_be_bytes().to_vec();
+        out.extend(self.raw_type.to_be_bytes());
+        out.extend(body);
+        Some(out)
+    }
 
     /// A synthetic instrument's `length` covers only its fixed part — the two 128-byte sequence
     /// tables, ending exactly where the waveform pointer array begins. The pointers and the
@@ -418,6 +445,9 @@ pub struct Module {
     /// Parallel to `song.instruments`, from the extension block; empty when there is none.
     pub instrument_ext: Vec<InstrumentExt>,
     pub name: Option<String>,
+    /// Parallel to `song.instruments`, from the extension block's `InstrInfo` table: 40 bytes of
+    /// name per slot. Empty when the file has none; a slot past its end has no name.
+    pub instrument_names: Vec<String>,
     pub annotation: Option<String>,
     /// The file exactly as it was read. Saving patches this rather than rebuilding it; see
     /// [`Module::save`].
@@ -436,8 +466,70 @@ impl Module {
             name: None,
             annotation: None,
             instrument_ext: Vec::new(),
+            instrument_names: Vec::new(),
             image: Vec::new(),
         }
+    }
+
+    /// A new, empty song: `MMD2`, one block of four tracks by 64 lines, played once, at 125 BPM
+    /// with four lines to the beat and six ticks to the line, no instruments.
+    ///
+    /// It is a file like any other — built here, then parsed — so that everything the editor
+    /// does to it afterwards is the patching [`Module::save`] already does to a module read from
+    /// disk. `MMD2` rather than `MMD0` because it holds full-range commands and numbered play
+    /// sequences; OctaMED SoundStudio reads it.
+    pub fn new_song() -> Self {
+        const TRACKS: usize = 4;
+        const LINES: usize = 64;
+        let song = 52;
+        let block = song + SONG_STRUCT_LEN;
+        let blocktab = block + 8 + TRACKS * LINES * 4;
+        let playseq = blocktab + 4;
+        let pseqtab = playseq + 44;
+        let sections = pseqtab + 4;
+        let trackvols = sections + 2;
+        let trackpans = trackvols + TRACKS;
+        let end = trackpans + TRACKS;
+
+        let mut f = vec![0u8; end];
+        let put16 =
+            |f: &mut Vec<u8>, at: usize, v: u16| f[at..at + 2].copy_from_slice(&v.to_be_bytes());
+        let put32 =
+            |f: &mut Vec<u8>, at: usize, v: u32| f[at..at + 4].copy_from_slice(&v.to_be_bytes());
+        f[0..4].copy_from_slice(b"MMD2");
+        put32(&mut f, 4, end as u32);
+        put32(&mut f, 8, song as u32);
+        put32(&mut f, 16, blocktab as u32);
+
+        // Every slot at full volume, so a sample loaded into one is heard.
+        for i in 0..NUM_INSTRUMENTS {
+            f[song + i * 8 + 3] = 1; // loop length one word: no loop
+            f[song + i * 8 + 6] = 64;
+        }
+        put16(&mut f, song + 504, 1); // blocks
+        put16(&mut f, song + 506, 1); // sections
+        put32(&mut f, song + 508, pseqtab as u32);
+        put32(&mut f, song + 512, sections as u32);
+        put32(&mut f, song + 516, trackvols as u32);
+        put16(&mut f, song + 520, TRACKS as u16);
+        put16(&mut f, song + 522, 1); // play sequences
+        put32(&mut f, song + 524, trackpans as u32);
+        put16(&mut f, song + 532, 100); // voladj
+        put16(&mut f, song + 534, TRACKS as u16); // mix channels
+        let tail = song + 764;
+        put16(&mut f, tail, 125); // tempo, in BPM
+        f[tail + 4] = 0x20 | 3; // flags2: BPM mode, four lines to the beat
+        f[tail + 5] = 6; // ticks per line
+        f[tail + 22] = 64; // master volume
+
+        put16(&mut f, block, TRACKS as u16);
+        put16(&mut f, block + 2, LINES as u16 - 1);
+        put32(&mut f, blocktab, block as u32);
+        put16(&mut f, playseq + 40, 1);
+        put32(&mut f, pseqtab, playseq as u32);
+        f[trackvols..trackvols + TRACKS].fill(64);
+
+        Module::parse(&f).expect("the new-song template parses")
     }
 
     /// Parse a whole module image.
@@ -458,6 +550,7 @@ impl Module {
         let samples = Self::parse_samples(&c, smplarr_at, num_samples)?;
         let (name, annotation) = Self::parse_expdata(&c, expdata_at)?;
         let instrument_ext = Self::parse_instrument_ext(&c, expdata_at)?;
+        let instrument_names = Self::parse_instrument_names(&c, expdata_at)?;
 
         Ok(Module {
             format,
@@ -467,6 +560,7 @@ impl Module {
             name,
             annotation,
             instrument_ext,
+            instrument_names,
             image: data.to_vec(),
         })
     }
@@ -650,8 +744,8 @@ impl Module {
     // ponytail: append-and-repoint. A laying-out writer only pays off if file size starts to
     // matter, and it would have to model every structure to avoid dropping one.
     ///
-    /// What it still cannot change: instruments and their audio, block and sequence names, the
-    /// song name and annotation. Those are read, not written.
+    /// What it still cannot change: block and sequence names, and the annotation. Those are read, not written. Samples are written only when new or replaced,
+    /// and only plain 8- and 16-bit ones.
     pub fn save(&self) -> Result<Vec<u8>> {
         if self.image.is_empty() {
             // A module made in memory has no image to patch, and building one from nothing is
@@ -664,8 +758,11 @@ impl Module {
         let song = out.u32(8)? as usize;
 
         self.save_instruments(&mut out, song)?;
+        self.save_samples(&mut out, song)?;
         self.save_blocks(&mut out, song)?;
         self.save_order(&mut out, song)?;
+        self.save_name(&mut out)?;
+        self.save_instrument_names(&mut out)?;
 
         // The length field is only touched when the file actually grew: a module whose header
         // carried a wrong or zero length keeps carrying it, because correcting it would be a
@@ -721,6 +818,183 @@ impl Module {
                 if out.u16(at)? != preset {
                     out.put_u16(at, preset)?;
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Write back the samples that differ from the file's: each appended whole, and its slot in
+    /// the sample table repointed. The table is appended afresh when it is too short for a new
+    /// slot, or missing, which a new song's is.
+    fn save_samples(&self, out: &mut Image, song: usize) -> Result<()> {
+        let table = out.u32(24)? as usize;
+        let count = out.u8(song + 787)? as usize;
+        let was = Self::parse_samples(
+            &Cursor { data: &out.bytes },
+            (table != 0).then_some(table),
+            count as u8,
+        )?;
+        let mut pointers: Vec<u32> = (0..count)
+            .map(|i| {
+                if table == 0 {
+                    Ok(0)
+                } else {
+                    out.u32(table + i * 4)
+                }
+            })
+            .collect::<Result<_>>()?;
+        let used = self
+            .samples
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |i| i + 1)
+            .min(NUM_INSTRUMENTS);
+        let mut grown = false;
+        for (i, sample) in self.samples.iter().enumerate().take(used) {
+            let Some(sample) = sample else {
+                continue;
+            };
+            if was.get(i).and_then(Option::as_ref) == Some(sample) {
+                continue;
+            }
+            let bytes = sample.encode().ok_or(Error::Unsupported {
+                what: "a sample other than plain 8- or 16-bit PCM",
+            })?;
+            let at = out.append(&bytes) as u32;
+            if i >= pointers.len() {
+                pointers.resize(i + 1, 0);
+                grown = true;
+            }
+            if grown || table == 0 {
+                pointers[i] = at;
+            } else {
+                out.put_u32(table + i * 4, at)?;
+            }
+        }
+        if grown || (table == 0 && pointers.iter().any(|p| *p != 0)) {
+            let at = out.append(
+                &pointers
+                    .iter()
+                    .flat_map(|p| p.to_be_bytes())
+                    .collect::<Vec<_>>(),
+            );
+            out.put_u32(24, at as u32)?;
+            out.put_u8(song + 787, pointers.len() as u8)?;
+        }
+        Ok(())
+    }
+
+    /// Write the song name back if it changed: appended, and pointed at from the extension
+    /// block, which is appended too when the file has none.
+    /// `MMD0exp` +20 `iinfo`, +24 `i_ext_entries`, +26 `i_ext_entrsz`: an `InstrInfo` per slot,
+    /// whose first 40 bytes are the name.
+    fn parse_instrument_names(c: &Cursor, at: Option<usize>) -> Result<Vec<String>> {
+        let Some(at) = at else {
+            return Ok(Vec::new());
+        };
+        const W: &str = "instrument info";
+        let Some(table) = c.ptr(W, at + 20)? else {
+            return Ok(Vec::new());
+        };
+        let count = c.u16(W, at + 24)? as usize;
+        let size = c.u16(W, at + 26)? as usize;
+        (0..count)
+            .map(|i| c.latin1("instrument name", table + i * size, size.min(40)))
+            .collect()
+    }
+
+    /// The extension block, appended empty if the file has none: `MMD0exp` is 84 bytes, rounded
+    /// up here.
+    fn expdata(out: &mut Image) -> Result<usize> {
+        let at = out.u32(32)? as usize;
+        if at != 0 {
+            return Ok(at);
+        }
+        let at = out.append(&[0; 88]);
+        out.put_u32(32, at as u32)?;
+        Ok(at)
+    }
+
+    /// Write the instrument names back if any changed: the whole `InstrInfo` table appended, each
+    /// entry keeping whatever the old one carried past its name.
+    fn save_instrument_names(&self, out: &mut Image) -> Result<()> {
+        let at = out.u32(32)? as usize;
+        let old =
+            Self::parse_instrument_names(&Cursor { data: &out.bytes }, (at != 0).then_some(at))?;
+        let trim = |names: &[String]| {
+            names.len() - names.iter().rev().take_while(|n| n.is_empty()).count()
+        };
+        let wanted = &self.instrument_names[..trim(&self.instrument_names)];
+        if wanted == &old[..trim(&old)] {
+            return Ok(());
+        }
+        let expdata = Self::expdata(out)?;
+        let (table, count, size) = if at == 0 {
+            (0, 0, 0)
+        } else {
+            (
+                out.u32(expdata + 20)? as usize,
+                out.u16(expdata + 24)? as usize,
+                out.u16(expdata + 26)? as usize,
+            )
+        };
+        let stride = size.max(40);
+        let entries = count.max(wanted.len());
+        let mut bytes = vec![0u8; entries * stride];
+        if table != 0 {
+            for i in 0..count {
+                let from = table + i * size;
+                if let Some(old) = out.bytes.get(from..from + size) {
+                    bytes[i * stride..i * stride + size].copy_from_slice(old);
+                }
+            }
+        }
+        for i in 0..entries {
+            let name = wanted.get(i).map_or("", String::as_str);
+            let field = &mut bytes[i * stride..i * stride + 40];
+            field.fill(0);
+            for (slot, c) in field.iter_mut().zip(name.chars().take(39)) {
+                *slot = u8::try_from(c as u32).unwrap_or(b'?');
+            }
+        }
+        let table = out.append(&bytes);
+        out.put_u32(expdata + 20, table as u32)?;
+        out.put_u16(
+            expdata + 24,
+            u16::try_from(entries).map_err(|_| Error::TooBig {
+                what: "instrument names",
+            })?,
+        )?;
+        out.put_u16(expdata + 26, stride as u16)?;
+        Ok(())
+    }
+
+    fn save_name(&self, out: &mut Image) -> Result<()> {
+        let at = out.u32(32)? as usize;
+        let current = if at == 0 {
+            None
+        } else {
+            Self::parse_expdata(&Cursor { data: &out.bytes }, Some(at))?.0
+        };
+        let wanted = self.name.as_deref().filter(|n| !n.is_empty());
+        if current.as_deref().filter(|n| !n.is_empty()) == wanted {
+            return Ok(());
+        }
+        let expdata = Self::expdata(out)?;
+        match wanted {
+            Some(name) => {
+                let mut bytes: Vec<u8> = name
+                    .chars()
+                    .map(|c| u8::try_from(c as u32).unwrap_or(b'?'))
+                    .collect();
+                bytes.push(0);
+                let at = out.append(&bytes);
+                out.put_u32(expdata + 44, at as u32)?;
+                out.put_u32(expdata + 48, bytes.len() as u32)?;
+            }
+            None => {
+                out.put_u32(expdata + 44, 0)?;
+                out.put_u32(expdata + 48, 0)?;
             }
         }
         Ok(())
@@ -1510,5 +1784,99 @@ mod instrument_tests {
         assert_eq!(out.instrument_ext[0].long_midi_preset, Some(300));
         assert_eq!(out.instrument_ext[1].long_midi_preset, Some(0));
         assert_eq!(saved.len(), module.image.len(), "patched in place");
+    }
+}
+
+#[cfg(test)]
+mod new_song_tests {
+    use super::tests::synthetic_mmd0;
+    use super::*;
+
+    fn reparse(module: &Module) -> Module {
+        Module::parse(&module.save().expect("saves")).expect("reads back")
+    }
+
+    #[test]
+    fn a_new_song_is_an_empty_mmd2_that_plays() {
+        let song = Module::new_song();
+        assert_eq!(song.format, Format::Mmd2);
+        assert_eq!(song.blocks.len(), 1);
+        assert_eq!((song.blocks[0].tracks, song.blocks[0].lines), (4, 64));
+        assert_eq!(song.song.sequences[0].blocks, vec![0]);
+        assert_eq!(song.song.sections, vec![0]);
+        assert_eq!(song.song.num_tracks, 4);
+        assert_eq!(song.song.default_tempo, 125);
+        assert!(song.samples.is_empty());
+        assert_eq!(
+            song.save().unwrap(),
+            song.image,
+            "untouched, it saves as itself"
+        );
+    }
+
+    #[test]
+    fn a_song_name_is_saved_even_with_no_extension_block() {
+        let mut song = Module::new_song();
+        song.name = Some("Première".into());
+        let out = reparse(&song);
+        assert_eq!(out.name.as_deref(), Some("Première"), "Latin-1 survives");
+        let mut renamed = out.clone();
+        renamed.name = Some("second".into());
+        assert_eq!(reparse(&renamed).name.as_deref(), Some("second"));
+        renamed.name = None;
+        assert_eq!(reparse(&renamed).name, None);
+    }
+
+    #[test]
+    fn a_new_sample_is_saved_into_a_new_sample_table() {
+        let mut song = Module::new_song();
+        song.samples.resize(3, None);
+        song.samples[2] = Some(Sample::pcm16(vec![0, 1000, -1000, i16::MAX]));
+        let out = reparse(&song);
+        assert_eq!(out.samples.len(), 3);
+        assert_eq!(out.samples[2], song.samples[2]);
+        assert!(out.samples[0].is_none());
+        assert_eq!(
+            out.save().unwrap(),
+            out.image,
+            "and once saved, it stays put"
+        );
+    }
+
+    #[test]
+    fn a_sample_added_to_a_module_keeps_the_ones_it_had() {
+        let mut module = Module::parse(&synthetic_mmd0()).unwrap();
+        let first = module.samples[0].clone();
+        module.samples.push(Some(Sample::pcm16(vec![7; 8])));
+        let out = reparse(&module);
+        assert_eq!(out.samples[0], first);
+        assert_eq!(out.samples[1], module.samples[1]);
+    }
+
+    #[test]
+    fn instrument_names_are_saved_and_read_back() {
+        let mut song = Module::new_song();
+        song.instrument_names = vec!["kick".into(), String::new(), "Große Trommel".into()];
+        let out = reparse(&song);
+        assert_eq!(&out.instrument_names[..3], &song.instrument_names[..]);
+        let mut renamed = out.clone();
+        renamed.instrument_names[1] = "snare".into();
+        let again = reparse(&renamed);
+        assert_eq!(
+            again.instrument_names[..3],
+            ["kick", "snare", "Große Trommel"]
+        );
+        assert_eq!(
+            again.save().unwrap(),
+            again.image,
+            "unchanged, it stays put"
+        );
+    }
+
+    #[test]
+    fn a_long_name_is_cut_to_what_the_field_holds() {
+        let mut song = Module::new_song();
+        song.instrument_names = vec!["x".repeat(60)];
+        assert_eq!(reparse(&song).instrument_names[0], "x".repeat(39));
     }
 }

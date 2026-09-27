@@ -375,10 +375,11 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
 3. **The volume-as-envelope commands** in the synthetic instrument's volume program, `0x4`, `0x5`
    and `0x6` ([10](docs/src/re/10-synth.md)): decoded, not implemented, and unused by all 94
    instruments in the corpus, so there is nothing to check an implementation against.
-4. **The rest of the editing**: instruments' audio (their settings are written now), block and sequence names, the song
-   name and the annotation, and undo for structural edits. Notes, block sizes, new blocks and the
-   play order are all written now ([The editor](docs/src/dev/editor.md)); what is left is the
-   part of the file `save` still only reads.
+4. **The rest of the editing**: block and sequence names, the annotation, and undo for
+   structural edits. Notes, block sizes, new blocks, the play order, instrument settings and
+   names, imported samples (WAV, AIFF, IFF 8SVX/16SV, raw), the song name and whole new songs
+   are written now ([The editor](docs/src/dev/editor.md)). What is left is the part of the file
+   `save` still only reads. Import never resamples, as OctaMED does not.
 5. **Phase 6, external instruments** — steps 1 to 3 are done: the MIDI stream matches the original
    byte for byte, `rocktamed-render` writes it as a Standard MIDI File, and SoundFonts play it
    in render and the editor. Next is step 4, CLAP hosting. The MIDI pass's

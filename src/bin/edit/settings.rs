@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: 2026 Helio Castro <dev@heliocastro.info>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What the editor remembers between runs: the last songs opened and the MIDI input.
+//!
+//! One line per setting, `key value`, in a file in the platform's configuration directory. A
+//! missing or unreadable file is no settings, and a line this version does not know is skipped,
+//! so neither can stop the editor starting.
+
+use std::path::PathBuf;
+
+/// How many songs the recent list keeps.
+pub const RECENT: usize = 5;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// Most recent first.
+    pub recent: Vec<String>,
+    pub midi_input: Option<String>,
+}
+
+impl Settings {
+    pub fn parse(text: &str) -> Self {
+        let mut settings = Settings::default();
+        for line in text.lines() {
+            match line.split_once(' ') {
+                Some(("recent", path)) if settings.recent.len() < RECENT => {
+                    settings.recent.push(path.to_string())
+                }
+                Some(("midi-input", name)) => settings.midi_input = Some(name.to_string()),
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    pub fn format(&self) -> String {
+        let mut out = String::new();
+        for path in &self.recent {
+            out += &format!("recent {path}\n");
+        }
+        if let Some(name) = &self.midi_input {
+            out += &format!("midi-input {name}\n");
+        }
+        out
+    }
+
+    /// Put `path` at the top of the recent list, once, and drop what falls off the end.
+    pub fn opened(&mut self, path: &str) {
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.to_string());
+        self.recent.truncate(RECENT);
+    }
+
+    pub fn load(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path)
+            .map(|text| Self::parse(&text))
+            .unwrap_or_default()
+    }
+
+    pub fn store(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, self.format())
+    }
+}
+
+/// Where the settings live: `~/Library/Application Support` on macOS, `%APPDATA%` on Windows,
+/// `$XDG_CONFIG_HOME` or `~/.config` elsewhere.
+pub fn path() -> Option<PathBuf> {
+    let env = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let base = if cfg!(target_os = "macos") {
+        env("HOME").map(|h| h.join("Library/Application Support"))
+    } else if cfg!(windows) {
+        env("APPDATA")
+    } else {
+        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config")))
+    }?;
+    Some(base.join("rocktamed").join("settings"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_the_file() {
+        let mut settings = Settings::default();
+        settings.opened("/a/one.med");
+        settings.opened("/b/with space.med");
+        settings.midi_input = Some("KeyLab mkII 49 MIDI".into());
+        assert_eq!(Settings::parse(&settings.format()), settings);
+    }
+
+    #[test]
+    fn the_recent_list_keeps_five_newest_first_without_repeats() {
+        let mut settings = Settings::default();
+        for i in 0..7 {
+            settings.opened(&format!("/{i}.med"));
+        }
+        settings.opened("/4.med");
+        assert_eq!(
+            settings.recent,
+            ["/4.med", "/6.med", "/5.med", "/3.med", "/2.med"]
+        );
+    }
+
+    #[test]
+    fn unknown_lines_and_garbage_are_skipped() {
+        let settings = Settings::parse("colour blue\n\nrecent /x.med\nnonsense");
+        assert_eq!(settings.recent, ["/x.med"]);
+        assert_eq!(settings.midi_input, None);
+    }
+}

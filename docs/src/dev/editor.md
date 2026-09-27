@@ -10,9 +10,20 @@ SPDX-License-Identifier: GPL-3.0-or-later
 cargo run --features gui,audio --bin rocktamed-edit -- song.med
 ```
 
-The module is optional: without one the editor starts empty, and *open…* in the toolbar loads
-one from a file dialog. It keeps the SoundFont and the MIDI input, and if there are unsaved edits
-it asks once, on the status line, before dropping them.
+The module is optional: without one the editor starts a new song. The toolbar has *new*,
+*open…*, *recent* (the last five songs opened or saved) and *save as…*. A new song has no file
+until it is saved, so its first *save* asks where to put it. Opening or starting a song keeps the
+SoundFont and the MIDI input, and with unsaved edits it asks once, on the status line, before
+dropping them. The song's name is the field at the top of the left panel, saved with the song.
+
+A new song is `MMD2`: one block of four tracks by 64 lines, at 125 BPM with four lines to the
+beat and six ticks to the line (`Module::new_song`). It is built as a file and parsed, so it saves
+like any module read from disk.
+
+The editor keeps what it remembers in a `settings` file: the recent songs and the MIDI input,
+which it connects again at start if the device is there. The file is in
+`~/Library/Application Support/rocktamed/` on macOS, `%APPDATA%\rocktamed\` on Windows, and
+`$XDG_CONFIG_HOME/rocktamed/` or `~/.config/rocktamed/` elsewhere.
 
 Built with `gui` alone the editor opens and edits; playback needs `audio` as well, and the toolbar
 says so when it is missing.
@@ -88,8 +99,13 @@ relocated structure left behind stay where they are, unreferenced.
 
 Instrument *settings* are written: loop start and length, MIDI channel and preset, volume and
 transpose. They are a fixed table of 63 eight-byte entries at the head of the song header, so they
-are patched in place like cells and never move. What still cannot change: the instruments' audio,
-block and sequence names, the song name and the annotation. Those are read, not written.
+are patched in place like cells and never move. The song name is written too,
+appended and pointed at from the extension block, which is added if the file has none. So are
+new samples: each appended whole, with the sample table appended afresh when it is too short or
+missing. So are instrument names, in the
+extension block's `InstrInfo` table, appended whole when one changes. What still cannot change:
+block and sequence names, and the annotation.
+Those are read, not written.
 
 Two refusals are deliberate, because a silently narrowed value is a changed song. `MMD0` gives a
 command four bits, so a command above `0x0F` in an `MMD0` module fails the save naming the block,
@@ -185,6 +201,34 @@ ever waits.
 
 Keys go down on the instrument current at that moment, and changing instrument while holding one
 does not move it.
+
+## New instruments
+
+Samples load the way OctaMED SoundStudio's instrument loader loads them, in the formats its ARexx
+reference names (`IN_SAVE` in `Help/App.guide`): raw, IFF 8SVX, AIFF and WAVE. MAUD is left
+out, because it belonged to one Amiga sound card and nothing writes it now. `rocktamed::import`
+reads:
+
+| Format | What it takes |
+| --- | --- |
+| WAV | PCM at 8, 16, 24 and 32 bits, 32- and 64-bit float, extensible headers, the first `smpl` loop |
+| AIFF, AIFC | PCM at 8 to 32 bits; AIFC uncompressed (`NONE`, `twos`, `sowt`) |
+| IFF 8SVX, 16SV | 8- and 16-bit, the `VHDR` loop and the `NAME`; the first octave of a multi-octave sound; not Fibonacci-compressed |
+| anything else | raw signed 8-bit, as OctaMED takes it |
+
+The format is found from the file's first bytes, not its name. Everything comes in mono, with a
+multichannel file mixed down. An 8-bit source stays 8-bit and anything wider becomes a 16-bit
+instrument, so modern 16-, 24-bit and float samples keep their depth, down to 16 bits. The
+sample rate is never converted, as in OctaMED, so a sample plays at its recorded pitch only on the
+note whose Amiga period matches its rate. The instrument is named after the file, or after the
+name an 8SVX gives itself. A loop the file marks becomes the instrument's loop, unless it is too
+long for the loop fields to hold.
+
+*+ sample…* above the instrument list loads into the first free slot, and *load sample…* in the
+instrument panel into the current one, replacing what it had. Either way the slot becomes the
+current instrument, at full volume and with no transpose. *+ MIDI* makes the first free slot a
+MIDI instrument on channel 1, for the instrument panel to set up. The panel also edits the
+current instrument's name, up to 39 characters, which the list shows and the save writes.
 
 ## What is not here
 
