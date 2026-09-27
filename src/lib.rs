@@ -14,4 +14,6 @@ pub mod mmd;
 pub mod replay;
 #[cfg(feature = "sf2")]
 pub mod sf2;
+#[cfg(feature = "vst3")]
+pub mod vst3;
 pub mod wav;

@@ -38,6 +38,7 @@ Rules any agent (or human) working in this repository must follow.
 | File dialog in the editor | `rfd` | MIT |
 | SoundFont playback (optional) | `rustysynth` | MIT |
 | MIDI input (optional) | `midir` | MIT |
+| VST3 hosting (optional) | `vst3-host` | MIT |
 | Documentation | `mdbook` | MPL-2.0 |
 | VCS | `git` | GPL-2.0 |
 

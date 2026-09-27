@@ -43,6 +43,9 @@ mod transport;
 #[cfg(all(feature = "sf2", not(feature = "audio")))]
 compile_error!("the editor plays SoundFonts through the audio device: build with gui,audio,sf2");
 
+#[cfg(all(feature = "vst3", not(feature = "audio")))]
+compile_error!("a VST3 instrument plays through the audio device: build with gui,audio,vst3");
+
 #[cfg(all(feature = "midi-input", not(feature = "audio")))]
 compile_error!("a MIDI keyboard plays through the audio device: build with gui,audio,midi-input");
 
@@ -57,6 +60,25 @@ mod settings;
 /// need the extension block's long preset.
 const HEADER_PRESETS: u16 = 127;
 
+/// The VST3 side of the editor: the instruments found, the one loaded, and its window. Scanning
+/// and loading each take seconds, so both run on a thread of their own and are collected here.
+#[cfg(feature = "vst3")]
+#[derive(Default)]
+struct Plugins {
+    found: Vec<rocktamed::vst3::Found>,
+    scanning: Option<std::sync::mpsc::Receiver<Vec<rocktamed::vst3::Found>>>,
+    /// A plugin to load, and whether a frame showing that has been drawn yet. Loading blocks for a
+    /// second or so and has to happen on the main thread (see `load_plugin`), so it waits one
+    /// frame for the status line to say why the window is about to stop.
+    loading: Option<(String, bool)>,
+    /// The loaded plugin itself, for its window, kept apart from the synth so the UI never takes
+    /// the lock the audio thread renders under.
+    handle: Option<std::sync::Arc<std::sync::Mutex<rocktamed::vst3::Plugin>>>,
+    /// The loaded plugin's path and name.
+    loaded: Option<(String, String)>,
+    window: Option<rocktamed::vst3::PluginWindow>,
+}
+
 /// A loaded SoundFont, with its presets listed once rather than every frame.
 #[cfg(feature = "sf2")]
 struct Font {
@@ -66,6 +88,24 @@ struct Font {
 
 fn main() -> eframe::Result {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // The editor runs itself this way to scan for plugins in a process of its own: see
+    // rocktamed::vst3::scan_isolated.
+    #[cfg(feature = "vst3")]
+    if args.first().map(String::as_str) == Some("--scan-vst3") {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        for info in rocktamed::vst3::instruments() {
+            let found = rocktamed::vst3::Found {
+                name: info.name,
+                vendor: info.vendor,
+                path: info.path.to_string_lossy().into_owned(),
+            };
+            // Flushed a line at a time, so what was found survives a plugin crashing the scan.
+            let _ = writeln!(out, "{}", found.line());
+            let _ = out.flush();
+        }
+        std::process::exit(0);
+    }
     let font = match args.iter().position(|a| a == "--sf2") {
         Some(at) if at + 1 < args.len() => {
             let font = args.remove(at + 1);
@@ -225,6 +265,8 @@ struct Editor {
     font: Option<Font>,
     #[cfg(feature = "midi-input")]
     keyboard: keyboard::Keyboard,
+    #[cfg(feature = "vst3")]
+    plugins: Plugins,
 }
 
 impl Editor {
@@ -256,6 +298,8 @@ impl Editor {
             transport: transport::Transport::default(),
             #[cfg(feature = "sf2")]
             font: None,
+            #[cfg(feature = "vst3")]
+            plugins: Plugins::default(),
             #[cfg(feature = "midi-input")]
             keyboard: {
                 let mut keyboard = keyboard::Keyboard::default();
@@ -478,6 +522,198 @@ impl Editor {
             cell.instrument = instrument;
         });
         self.step_cursor(self.step as isize, 0);
+    }
+
+    /// Where the last scan's list is kept, beside the settings: scanning takes a while, and the
+    /// installed plugins seldom change.
+    #[cfg(feature = "vst3")]
+    fn plugin_cache(&self) -> Option<std::path::PathBuf> {
+        Some(self.settings_path.as_ref()?.with_file_name("vst3-cache"))
+    }
+
+    /// Scan for instruments in a process of its own (see `rocktamed::vst3::scan_isolated`).
+    #[cfg(feature = "vst3")]
+    fn scan_plugins(&mut self) {
+        match std::env::current_exe() {
+            Ok(program) => {
+                let (send, receive) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = send.send(rocktamed::vst3::scan_isolated(&program));
+                });
+                self.plugins.scanning = Some(receive);
+            }
+            Err(e) => self.status = format!("cannot scan: {e}"),
+        }
+    }
+
+    /// Load the VST3 instrument at `path`, at the output device's rate, on the next frame.
+    ///
+    /// On the main thread, as VST3 requires of everything but processing. It was loaded on a
+    /// thread of its own at first, and Arturia's ARP 2600 V3 then flooded the main run loop with
+    /// timers and callbacks until the editor never drew another frame: JUCE plugins take the
+    /// thread that initialises them for their message thread.
+    #[cfg(feature = "vst3")]
+    fn load_plugin(&mut self, path: String) {
+        self.status = format!("loading {path}…");
+        self.plugins.loading = Some((path, false));
+    }
+
+    #[cfg(feature = "vst3")]
+    fn unload_plugin(&mut self) {
+        if let Some(mut window) = self.plugins.window.take() {
+            window.close();
+        }
+        self.transport.plugin = None;
+        self.plugins.handle = None;
+        self.plugins.loaded = None;
+        self.settings.vst3 = None;
+        self.remember();
+        self.idle();
+    }
+
+    /// Collect what the scanning and loading threads have finished, and keep the plugin's
+    /// window alive. Called every frame.
+    #[cfg(feature = "vst3")]
+    fn poll_plugins(&mut self, ctx: &egui::Context) {
+        if let Some(found) = self
+            .plugins
+            .scanning
+            .as_ref()
+            .and_then(|r| r.try_recv().ok())
+        {
+            self.status = format!("{} VST3 instruments", found.len());
+            if let Some(cache) = self.plugin_cache() {
+                let text: String = found.iter().map(|f| f.line() + "\n").collect();
+                if let Err(e) = std::fs::create_dir_all(cache.parent().unwrap_or(Path::new(".")))
+                    .and_then(|()| std::fs::write(&cache, text))
+                {
+                    eprintln!("cannot keep the plugin list in {}: {e}", cache.display());
+                }
+            }
+            self.plugins.found = found;
+            self.plugins.scanning = None;
+        }
+        let due = match &mut self.plugins.loading {
+            Some((path, drawn)) if *drawn => Some(path.clone()),
+            Some((_, drawn)) => {
+                *drawn = true;
+                None
+            }
+            None => None,
+        };
+        if let Some(path) = due {
+            self.plugins.loading = None;
+            let result = transport::device_rate()
+                .ok_or_else(|| "no audio device to load a plugin for".to_string())
+                .and_then(|rate| rocktamed::vst3::Synth::load(&path, rate));
+            match result {
+                Ok(synth) => {
+                    if let Some(mut window) = self.plugins.window.take() {
+                        window.close();
+                    }
+                    let name = Path::new(&path)
+                        .file_stem()
+                        .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+                    self.status = format!("{name} plays the MIDI instruments");
+                    self.plugins.handle = Some(synth.plugin());
+                    self.transport.plugin = Some(std::sync::Arc::new(std::sync::Mutex::new(synth)));
+                    self.plugins.loaded = Some((path.clone(), name));
+                    self.settings.vst3 = Some(path);
+                    self.remember();
+                    self.idle();
+                }
+                Err(e) => self.status = format!("cannot load {path}: {e}"),
+            }
+        }
+        if let Some(window) = &self.plugins.window {
+            let _ = window.service_platform_events();
+            if window.closed_by_user() {
+                self.plugins.window = None;
+            }
+        }
+        if self.plugins.scanning.is_some()
+            || self.plugins.loading.is_some()
+            || self.plugins.window.is_some()
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
+    }
+
+    /// Scan, pick and open a VST3 instrument.
+    #[cfg(feature = "vst3")]
+    fn plugin_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if self.plugins.scanning.is_some() {
+                ui.spinner();
+                ui.label("scanning VST3…");
+            } else if self.plugins.found.is_empty() {
+                if ui
+                    .button("scan VST3")
+                    .on_hover_text("find the installed VST3 instruments; takes a while")
+                    .clicked()
+                {
+                    self.scan_plugins();
+                }
+            } else {
+                let current = self
+                    .plugins
+                    .loaded
+                    .as_ref()
+                    .map_or("no VST3".to_string(), |(_, name)| name.clone());
+                let mut picked = None;
+                egui::ComboBox::from_id_salt("vst3")
+                    .width(180.0)
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(self.plugins.loaded.is_none(), "none")
+                            .clicked()
+                        {
+                            picked = Some(None);
+                        }
+                        for info in &self.plugins.found {
+                            let path = info.path.clone();
+                            let on = self
+                                .plugins
+                                .loaded
+                                .as_ref()
+                                .is_some_and(|(p, _)| *p == path);
+                            let label = format!("{} — {}", info.name, info.vendor);
+                            if ui.selectable_label(on, label).clicked() {
+                                picked = Some(Some(path));
+                            }
+                        }
+                    });
+                match picked {
+                    Some(Some(path)) => self.load_plugin(path),
+                    Some(None) => self.unload_plugin(),
+                    None => {}
+                }
+                if ui
+                    .small_button("rescan")
+                    .on_hover_text("scan again, for plugins installed since the list was made")
+                    .clicked()
+                {
+                    self.scan_plugins();
+                }
+            }
+            if self.plugins.loading.is_some() {
+                ui.spinner();
+            }
+            if let Some(plugin) = self.plugins.handle.clone() {
+                if ui
+                    .button("editor")
+                    .on_hover_text("open the plugin's own window, to choose its sound")
+                    .clicked()
+                {
+                    let mut window = rocktamed::vst3::PluginWindow::new(plugin);
+                    match window.open() {
+                        Ok(()) => self.plugins.window = Some(window),
+                        Err(e) => self.status = format!("cannot open the editor: {e}"),
+                    }
+                }
+            }
+        });
     }
 
     /// The first slot with neither a sample nor a MIDI channel, 0-based.
@@ -993,6 +1229,21 @@ impl Editor {
             self.settings.opened(&path);
             self.remember();
         }
+        #[cfg(feature = "vst3")]
+        {
+            self.plugins.found = self
+                .plugin_cache()
+                .and_then(|cache| std::fs::read_to_string(cache).ok())
+                .map(|text| {
+                    text.lines()
+                        .filter_map(rocktamed::vst3::Found::parse)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(path) = self.settings.vst3.clone() {
+                self.load_plugin(path);
+            }
+        }
         #[cfg(feature = "midi-input")]
         if let Some(name) = self.settings.midi_input.clone() {
             if self.keyboard.ports().contains(&name) {
@@ -1429,6 +1680,8 @@ impl eframe::App for Editor {
                 self.record_key(key);
             }
         }
+        #[cfg(feature = "vst3")]
+        self.poll_plugins(root.ctx());
         if let Some(title) = self.retitle.take() {
             root.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Title(title));
@@ -1572,6 +1825,8 @@ impl eframe::App for Editor {
                         };
                     });
                 }
+                #[cfg(feature = "vst3")]
+                self.plugin_panel(ui);
                 #[cfg(feature = "audio")]
                 let before = self.instrument_state();
                 self.instrument_panel(ui);

@@ -18,6 +18,8 @@ pub struct Settings {
     /// Most recent first.
     pub recent: Vec<String>,
     pub midi_input: Option<String>,
+    /// The VST3 instrument last loaded, by path.
+    pub vst3: Option<String>,
 }
 
 impl Settings {
@@ -29,6 +31,7 @@ impl Settings {
                     settings.recent.push(path.to_string())
                 }
                 Some(("midi-input", name)) => settings.midi_input = Some(name.to_string()),
+                Some(("vst3", path)) => settings.vst3 = Some(path.to_string()),
                 _ => {}
             }
         }
@@ -42,6 +45,9 @@ impl Settings {
         }
         if let Some(name) = &self.midi_input {
             out += &format!("midi-input {name}\n");
+        }
+        if let Some(path) = &self.vst3 {
+            out += &format!("vst3 {path}\n");
         }
         out
     }
@@ -95,6 +101,7 @@ mod tests {
         settings.opened("/a/one.med");
         settings.opened("/b/with space.med");
         settings.midi_input = Some("KeyLab mkII 49 MIDI".into());
+        settings.vst3 = Some("/Library/Audio/Plug-Ins/VST3/Mini V3.vst3".into());
         assert_eq!(Settings::parse(&settings.format()), settings);
     }
 

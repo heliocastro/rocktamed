@@ -850,6 +850,11 @@ impl Player {
         player
     }
 
+    /// Output frames rendered so far: the count every MIDI message's frame is in.
+    pub fn frames_rendered(&self) -> u64 {
+        self.frames_done
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.stopped
     }

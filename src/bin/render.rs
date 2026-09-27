@@ -8,10 +8,12 @@
 //!     cargo run --features flac --bin rocktamed-render -- song.med out.flac [seconds]
 //!     cargo run --bin rocktamed-render -- song.med out.mid [seconds]
 //!     cargo run --features sf2 --bin rocktamed-render -- song.med out.wav [seconds] --sf2 font.sf2
+//!     cargo run --features vst3 --bin rocktamed-render -- song.med out.wav [seconds] --vst3 synth.vst3
 //!
 //! The output format follows the extension. WAV needs nothing but the standard library; FLAC is
 //! behind the optional `flac` feature. `--loop` plays the song round again at its end, as the
-//! original player does, which is what a render compared against a recording of it wants.
+//! original player does, which is what a render compared against a recording of it wants. `--sf2`
+//! plays the song's MIDI instruments with a SoundFont, and `--vst3` with a VST3 instrument plugin.
 
 use std::process::ExitCode;
 
@@ -23,21 +25,25 @@ fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let looping = args.iter().any(|a| a == "--loop");
     args.retain(|a| a != "--loop");
-    let font = match args.iter().position(|a| a == "--sf2") {
+    let mut option = |name: &str| match args.iter().position(|a| a == name) {
         Some(at) if at + 1 < args.len() => {
             let path = args.remove(at + 1);
             args.remove(at);
-            Some(path)
+            Ok(Some(path))
         }
-        Some(_) => {
-            eprintln!("--sf2 wants a SoundFont file");
+        Some(_) => Err(format!("{name} wants a file")),
+        None => Ok(None),
+    };
+    let (font, plugin) = match (option("--sf2"), option("--vst3")) {
+        (Ok(font), Ok(plugin)) => (font, plugin),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("{e}");
             return ExitCode::FAILURE;
         }
-        None => None,
     };
     let [input, output, rest @ ..] = args.as_slice() else {
         eprintln!(
-            "usage: rocktamed-render <module> <out.wav|out.flac|out.mid> [seconds] [--loop] [--sf2 font.sf2]"
+            "usage: rocktamed-render <module> <out.wav|out.flac|out.mid> [seconds] [--loop] [--sf2 font.sf2 | --vst3 synth.vst3]"
         );
         return ExitCode::FAILURE;
     };
@@ -72,6 +78,11 @@ fn main() -> ExitCode {
             RATE,
             (samples.len() / 2) as u64,
         ))
+    } else if let Some(plugin) = &plugin {
+        match with_plugin(plugin, &mut player, &mut samples) {
+            Ok(()) => encode(output, &samples),
+            Err(e) => Err(format!("{plugin}: {e}")),
+        }
     } else if let Some(font) = &font {
         match with_font(font, &mut player, &mut samples) {
             Ok(()) => encode(output, &samples),
@@ -109,6 +120,17 @@ fn with_font(path: &str, player: &mut Player, out: &mut [f32]) -> Result<(), Str
 #[cfg(not(feature = "sf2"))]
 fn with_font(_: &str, _: &mut Player, _: &mut [f32]) -> Result<(), String> {
     Err("built without SoundFont support: rebuild with --features sf2".into())
+}
+
+#[cfg(feature = "vst3")]
+fn with_plugin(path: &str, player: &mut Player, out: &mut [f32]) -> Result<(), String> {
+    rocktamed::vst3::Synth::load(path, RATE)?.render(player, out);
+    Ok(())
+}
+
+#[cfg(not(feature = "vst3"))]
+fn with_plugin(_: &str, _: &mut Player, _: &mut [f32]) -> Result<(), String> {
+    Err("built without VST3 support: rebuild with --features vst3".into())
 }
 
 /// Pick the format from the file extension.

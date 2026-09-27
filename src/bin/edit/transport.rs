@@ -167,6 +167,17 @@ pub struct Transport {
     pub font: Option<Arc<rocktamed::sf2::SoundFont>>,
     #[cfg(feature = "sf2")]
     pub banks: [Option<u8>; 16],
+    /// A VST3 instrument the MIDI instruments play through, kept loaded across streams: loading
+    /// one takes seconds. When there is one it plays instead of the SoundFont.
+    #[cfg(feature = "vst3")]
+    pub plugin: Option<Arc<std::sync::Mutex<rocktamed::vst3::Synth>>>,
+}
+
+/// The default output device's rate, which a plugin has to be loaded at.
+#[cfg(feature = "vst3")]
+pub fn device_rate() -> Option<u32> {
+    let device = cpal::default_host().default_output_device()?;
+    Some(device.default_output_config().ok()?.sample_rate())
 }
 
 impl Transport {
@@ -205,6 +216,15 @@ impl Transport {
             player.stop();
         }
         let live = Arc::clone(&self.live);
+        #[cfg(feature = "vst3")]
+        let plugin = self.plugin.clone();
+        #[cfg(feature = "vst3")]
+        if let Some(plugin) = &plugin {
+            // The old stream is gone, so nothing else holds the lock.
+            if let Ok(mut synth) = plugin.lock() {
+                synth.reset();
+            }
+        }
         #[cfg(feature = "sf2")]
         let mut synth = match &self.font {
             Some(font) => {
@@ -234,13 +254,25 @@ impl Transport {
                 while done < frames {
                     let run = (frames - done).min(scratch.len() / 2);
                     let stereo = &mut scratch[..run * 2];
-                    #[cfg(feature = "sf2")]
-                    match &mut synth {
-                        Some(synth) => synth.render(&mut player, stereo),
-                        None => player.render(stereo),
+                    #[cfg(feature = "vst3")]
+                    let plugin_rendered = match plugin.as_ref().map(|p| p.try_lock()) {
+                        Some(Ok(mut plugin)) => {
+                            plugin.render(&mut player, stereo);
+                            true
+                        }
+                        _ => false,
+                    };
+                    #[cfg(not(feature = "vst3"))]
+                    let plugin_rendered = false;
+                    if !plugin_rendered {
+                        #[cfg(feature = "sf2")]
+                        match &mut synth {
+                            Some(synth) => synth.render(&mut player, stereo),
+                            None => player.render(stereo),
+                        }
+                        #[cfg(not(feature = "sf2"))]
+                        player.render(stereo);
                     }
-                    #[cfg(not(feature = "sf2"))]
-                    player.render(stereo);
                     let block = &mut out[done * channels..(done + run) * channels];
                     for (frame, pair) in block.chunks_mut(channels).zip(stereo.as_chunks::<2>().0) {
                         match frame {
