@@ -22,6 +22,9 @@ pub const PAL_CLOCK: f64 = 3_546_895.0;
 /// never takes a voice the song is using. The original has no such thing: this is the editor's.
 pub const JAM_VOICES: usize = 8;
 
+/// Semitones a live note on a MIDI instrument is raised by. See [`Player::jam_on`].
+const JAM_MIDI_LIFT: i16 = 36;
+
 /// Tick rate used for tempos 1-10.
 const VBLANK_HZ: f64 = 50.0;
 
@@ -878,7 +881,8 @@ impl Player {
     /// Play `note` (a MED note number, 1 is C-1) on instrument `slot` (1-based) now, for the
     /// MIDI key `key`, until [`Player::jam_off`] for the same key. `velocity` (1-127) scales the
     /// instrument's volume, and for a MIDI instrument that is the velocity sent, through the same
-    /// arithmetic as a note in the song.
+    /// arithmetic as a note in the song. A MIDI instrument plays `note` three octaves up, so that
+    /// C-3, where the editor puts middle C, goes out as key 60 and not as MED's key 24.
     pub fn jam_on(&mut self, key: u8, note: u8, slot: u8, velocity: u8) {
         if slot == 0 || note == 0 {
             return;
@@ -897,8 +901,13 @@ impl Player {
         let volume =
             (instrument.volume.min(MAX_VOLUME) as u16 * velocity.min(127) as u16 / 127) as u8;
         if instrument.is_midi() {
-            let transposed =
-                note as i16 + instrument.transpose as i16 + self.module.song.play_transpose as i16;
+            // MED names MIDI notes three octaves below the key they send: C-3 goes out as key
+            // 24. The editor maps middle C to C-3, so without the lift a keyboard would play three
+            // octaves under the key pressed; with it, the key pressed is the key sent.
+            let transposed = note as i16
+                + JAM_MIDI_LIFT
+                + instrument.transpose as i16
+                + self.module.song.play_transpose as i16;
             self.channels[voice].instrument = slot;
             self.channels[voice].volume = volume;
             self.midi_note_on(voice, slot, instrument, transposed);
@@ -2651,7 +2660,7 @@ pub(crate) mod tests {
         p.render_midi(&mut out, &mut recorder);
         recorder.events.clear();
 
-        p.jam_on(60, 25, 1, 64);
+        p.jam_on(60, 25, 1, 64); // middle C at the editor's default octave
         p.render_midi(&mut out, &mut recorder);
         p.jam_off(60);
         p.render_midi(&mut out, &mut recorder);
@@ -2659,7 +2668,8 @@ pub(crate) mod tests {
         // Volume 64 at velocity 64 is 32; times the full scale of 256, >> 7, less one: 63.
         assert_eq!(
             sent,
-            vec![vec![0xC2, 4], vec![0x92, 24, 63], vec![0x92, 24, 0]]
+            vec![vec![0xC2, 4], vec![0x92, 60, 63], vec![0x92, 60, 0]],
+            "the key pressed is the key sent"
         );
     }
 

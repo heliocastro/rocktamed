@@ -155,7 +155,10 @@ opens, so a keyboard plugged in later shows up. Once an input is picked, its key
 current instrument, the one typed notes get. Middle C (key 60) plays C of the current octave,
 and the number keys move it as they do for the piano keys. Velocity scales the instrument's
 volume. For a MIDI instrument, the velocity sent is worked out from that volume by the same
-arithmetic as for a note in the song, so a SoundFont plays the key the way the song would. The
+arithmetic as for a note in the song, so a SoundFont plays the key the way the song would. A
+MIDI instrument is played three octaves above its MED note, because MED sends C-3 as key 24.
+Without that lift, middle C would come out three octaves low and a SoundFont would play nothing
+under the lowest keys. With it, at the default octave, the key sent is the key pressed. The
 keyboard is read on every MIDI channel.
 
 Live notes get voices of their own: eight past the song's tracks (`replay::JAM_VOICES`), so
