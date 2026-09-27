@@ -386,7 +386,7 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    `0x10` and `0x31`–`0x3F` are still unimplemented, and program changes, bends and pressure want
    captured modules of their own. MIDI input is in: with `midi-input`, a keyboard plays the
    current instrument in the editor, song running or not ([The editor](docs/src/dev/editor.md)).
-   It does not yet enter notes into the block.
+   With *rec* on it enters them into the block at the cursor.
 6. **Undo for instrument edits.** The instrument panel's changes — MIDI channel, preset, the
    session's bank choice — are saved but not in the undo history, which records cells only.
 

@@ -199,6 +199,14 @@ it is opened again when an instrument's settings change. The notes cross from th
 the audio thread through a fixed ring of atomics, with one writer and one reader, so neither side
 ever waits.
 
+*rec*, next to the picker, records as well: each key that goes down is entered at the cursor
+with the current instrument, and the cursor steps down by the edit step, exactly as a typed note.
+So it undoes like one. The note entered is the one that plays back what was heard: C-3 on key 48,
+moved by *transpose*, and an octave higher on a MIDI instrument, where live notes play an octave
+up. A key past the notes the module holds (63 in `MMD0`, 127 otherwise) is not entered. Chords
+go in one note after another, down the track, not across tracks, and the cursor does not follow
+the playhead while recording.
+
 Keys go down on the instrument current at that moment, and changing instrument while holding one
 does not move it.
 
@@ -232,8 +240,8 @@ current instrument's name, up to 39 characters, which the list shows and the sav
 
 ## What is not here
 
-Undo for structural and instrument edits, and any editing of the sequence list or any name. The
-MIDI keyboard plays notes, but does not record them into the block.
+Undo for structural and instrument edits, and editing the sequence list, block and sequence
+names, and the annotation.
 
 Editing while playing changes the module on screen, not the one being played: the transport hands
 the player its own clone when playback starts. Stopping and starting again picks up the edits.

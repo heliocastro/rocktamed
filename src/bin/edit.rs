@@ -94,8 +94,12 @@ fn main() -> eframe::Result {
             viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 720.0]),
             ..Default::default()
         },
-        Box::new(move |_| {
+        Box::new(move |cc| {
             let mut editor = Editor::new(module, path);
+            #[cfg(feature = "midi-input")]
+            editor.keyboard.set_wake(cc.egui_ctx.clone());
+            #[cfg(not(feature = "midi-input"))]
+            let _ = cc;
             editor.restore(settings::path());
             #[cfg(feature = "sf2")]
             if let Some(font) = font {
@@ -176,6 +180,9 @@ struct Editor {
     status: String,
     /// Opening another module was asked for once with unsaved edits; the next ask drops them.
     discard: bool,
+    /// Keys played on the MIDI keyboard go into the block at the cursor, as typed notes do.
+    #[cfg(feature = "midi-input")]
+    record: bool,
     /// A window title waiting for the next frame, which has the context to set it.
     retitle: Option<String>,
     /// What is remembered between runs, and where; no path, as in tests, remembers nothing.
@@ -210,6 +217,8 @@ impl Editor {
             structural: false,
             status: String::new(),
             discard: false,
+            #[cfg(feature = "midi-input")]
+            record: false,
             retitle: None,
             settings: settings::Settings::default(),
             settings_path: None,
@@ -398,6 +407,46 @@ impl Editor {
         }
         self.structural = true;
         true
+    }
+
+    /// Enter the note a MIDI key plays at the cursor, with the current instrument, and step down,
+    /// as a typed note does — so the block plays back what was heard. That is C-3 on key 48, moved
+    /// by the keyboard's transpose, and for a MIDI instrument the octave higher a live note on one
+    /// plays. A key the module's notes cannot reach is not entered.
+    #[cfg(feature = "midi-input")]
+    fn record_key(&mut self, key: u8) {
+        let transpose = self
+            .transport
+            .live
+            .transpose
+            .load(std::sync::atomic::Ordering::Relaxed) as i16;
+        let midi = self
+            .module
+            .song
+            .instruments
+            .get(self.instrument as usize - 1)
+            .is_some_and(|i| i.is_midi());
+        let lift = if midi {
+            rocktamed::replay::JAM_MIDI_LIFT
+        } else {
+            0
+        };
+        let note = key as i16 + transpose - transport::C3_KEY + 25 + lift;
+        // MMD0 packs a note in six bits; the rest have seven.
+        let top = match self.module.format {
+            rocktamed::mmd::Format::Mmd0 => 63,
+            _ => 127,
+        };
+        if !(1..=top).contains(&note) {
+            self.status = format!("key {key} is outside the notes this module holds");
+            return;
+        }
+        let instrument = self.instrument;
+        self.edit(|cell| {
+            cell.note = note as u8;
+            cell.instrument = instrument;
+        });
+        self.step_cursor(self.step as isize, 0);
     }
 
     /// The first slot with neither a sample nor a MIDI channel, 0-based.
@@ -1242,6 +1291,12 @@ impl eframe::App for Editor {
         for (key, modifiers) in keys {
             self.key(key, modifiers);
         }
+        #[cfg(feature = "midi-input")]
+        for (key, _) in self.keyboard.keys() {
+            if self.record {
+                self.record_key(key);
+            }
+        }
         if let Some(title) = self.retitle.take() {
             root.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Title(title));
@@ -1444,7 +1499,11 @@ impl eframe::App for Editor {
                     }
                     ui.checkbox(&mut self.follow, "follow");
                     #[cfg(feature = "midi-input")]
-                    self.midi_picker(ui);
+                    {
+                        self.midi_picker(ui);
+                        ui.checkbox(&mut self.record, "rec")
+                            .on_hover_text("enter the keys played into the block at the cursor");
+                    }
                     if let Some(head) = self.transport.playhead() {
                         ui.label(format!(
                             "order {:02} block {:?} line {:02X} tick {}",
@@ -1768,6 +1827,50 @@ mod tests {
         editor.module.name = Some("tune".into());
         let saved = Module::parse(&editor.module.save().unwrap()).unwrap();
         assert_eq!(saved.name.as_deref(), Some("tune"));
+    }
+
+    /// A key recorded from the keyboard is the note it plays, at the cursor, and it steps on.
+    #[cfg(feature = "midi-input")]
+    #[test]
+    fn a_recorded_key_is_entered_at_the_cursor() {
+        let mut editor = editor();
+        editor.instrument = 3;
+        editor.record_key(48);
+        assert_eq!(cell(&editor, 0, 0).note, 25, "key 48 is C-3");
+        assert_eq!(cell(&editor, 0, 0).instrument, 3);
+        assert_eq!(editor.cursor.line, 1);
+        editor
+            .transport
+            .live
+            .transpose
+            .store(12, std::sync::atomic::Ordering::Relaxed);
+        editor.record_key(48);
+        assert_eq!(cell(&editor, 1, 0).note, 37, "transposed an octave: C-4");
+        editor.undo();
+        assert!(
+            cell(&editor, 1, 0).is_empty(),
+            "and it undoes like a typed note"
+        );
+    }
+
+    /// On a MIDI instrument the note recorded is the one that plays back the key heard.
+    #[cfg(feature = "midi-input")]
+    #[test]
+    fn a_key_recorded_on_a_midi_instrument_plays_back_as_heard() {
+        let mut editor = editor();
+        editor
+            .module
+            .song
+            .instruments
+            .resize(63, Default::default());
+        editor.module.song.instruments[0].midi_channel = 1;
+        editor.instrument = 1;
+        editor.record_key(60);
+        assert_eq!(
+            cell(&editor, 0, 0).note,
+            49,
+            "sent as key 48, as live middle C is"
+        );
     }
 
     /// Unsaved edits are only dropped on the second ask.

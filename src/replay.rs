@@ -26,7 +26,7 @@ pub const JAM_VOICES: usize = 8;
 /// sends a note as its number less one (C-3 as key 24). With the editor's C-3 on key 48, this
 /// sends the key pressed less an octave: a keyboard's key 48 sends 36. Set by ear, on a keyboard,
 /// against two SoundFonts.
-const JAM_MIDI_LIFT: i16 = 12;
+pub const JAM_MIDI_LIFT: i16 = 12;
 
 /// Tick rate used for tempos 1-10.
 const VBLANK_HZ: f64 = 50.0;
