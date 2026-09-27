@@ -521,6 +521,28 @@ impl Editor {
         self.step_cursor(self.step as isize, 0);
     }
 
+    /// Where the last scan's list is kept, beside the settings: scanning takes a while, and the
+    /// installed plugins seldom change.
+    #[cfg(feature = "vst3")]
+    fn plugin_cache(&self) -> Option<std::path::PathBuf> {
+        Some(self.settings_path.as_ref()?.with_file_name("vst3-cache"))
+    }
+
+    /// Scan for instruments in a process of its own (see `rocktamed::vst3::scan_isolated`).
+    #[cfg(feature = "vst3")]
+    fn scan_plugins(&mut self) {
+        match std::env::current_exe() {
+            Ok(program) => {
+                let (send, receive) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = send.send(rocktamed::vst3::scan_isolated(&program));
+                });
+                self.plugins.scanning = Some(receive);
+            }
+            Err(e) => self.status = format!("cannot scan: {e}"),
+        }
+    }
+
     /// Load the VST3 instrument at `path` on a thread of its own, at the output device's rate.
     #[cfg(feature = "vst3")]
     fn load_plugin(&mut self, path: String) {
@@ -560,6 +582,14 @@ impl Editor {
             .and_then(|r| r.try_recv().ok())
         {
             self.status = format!("{} VST3 instruments", found.len());
+            if let Some(cache) = self.plugin_cache() {
+                let text: String = found.iter().map(|f| f.line() + "\n").collect();
+                if let Err(e) = std::fs::create_dir_all(cache.parent().unwrap_or(Path::new(".")))
+                    .and_then(|()| std::fs::write(&cache, text))
+                {
+                    eprintln!("cannot keep the plugin list in {}: {e}", cache.display());
+                }
+            }
             self.plugins.found = found;
             self.plugins.scanning = None;
         }
@@ -614,16 +644,7 @@ impl Editor {
                     .on_hover_text("find the installed VST3 instruments; takes a while")
                     .clicked()
                 {
-                    match std::env::current_exe() {
-                        Ok(program) => {
-                            let (send, receive) = std::sync::mpsc::channel();
-                            std::thread::spawn(move || {
-                                let _ = send.send(rocktamed::vst3::scan_isolated(&program));
-                            });
-                            self.plugins.scanning = Some(receive);
-                        }
-                        Err(e) => self.status = format!("cannot scan: {e}"),
-                    }
+                    self.scan_plugins();
                 }
             } else {
                 let current = self
@@ -659,6 +680,13 @@ impl Editor {
                     Some(Some(path)) => self.load_plugin(path),
                     Some(None) => self.unload_plugin(),
                     None => {}
+                }
+                if ui
+                    .small_button("rescan")
+                    .on_hover_text("scan again, for plugins installed since the list was made")
+                    .clicked()
+                {
+                    self.scan_plugins();
                 }
             }
             if self.plugins.loading.is_some() {
@@ -1199,8 +1227,19 @@ impl Editor {
             self.remember();
         }
         #[cfg(feature = "vst3")]
-        if let Some(path) = self.settings.vst3.clone() {
-            self.load_plugin(path);
+        {
+            self.plugins.found = self
+                .plugin_cache()
+                .and_then(|cache| std::fs::read_to_string(cache).ok())
+                .map(|text| {
+                    text.lines()
+                        .filter_map(rocktamed::vst3::Found::parse)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(path) = self.settings.vst3.clone() {
+                self.load_plugin(path);
+            }
         }
         #[cfg(feature = "midi-input")]
         if let Some(name) = self.settings.midi_input.clone() {

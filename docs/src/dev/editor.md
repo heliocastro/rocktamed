@@ -185,7 +185,9 @@ VST3's COM behind a safe API. Scanning loads every plugin to read it, so it take
 `--scan-vst3`, which prints what it finds and exits. That is because a plugin can crash whatever
 loaded it just by being loaded and unloaded. Arturia's Wurli V2 leaves a run-loop callback behind
 that fires once it is gone, and it crashed the editor twice before the scan moved out. The
-editor keeps whatever the helper listed before any crash. The list then picks one, which loads
+editor keeps whatever the helper listed before any crash. The list is kept in `vst3-cache`
+beside the settings file and read back at start, so a scan runs once. *rescan* makes it again
+after new plugins are installed. The list then picks one, which loads
 on a thread too, at the output device's rate. Once it has loaded, it plays every MIDI instrument
 in the song and the keyboard's notes, in place of the SoundFont. *editor* opens the plugin's own
 window, which is where a plugin like Arturia's chooses its sound. The plugin is remembered in the
