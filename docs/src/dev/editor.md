@@ -102,7 +102,9 @@ transpose. They are a fixed table of 63 eight-byte entries at the head of the so
 are patched in place like cells and never move. The song name is written too,
 appended and pointed at from the extension block, which is added if the file has none. So are
 new samples: each appended whole, with the sample table appended afresh when it is too short or
-missing. What still cannot change: block, sequence and instrument names, and the annotation.
+missing. So are instrument names, in the
+extension block's `InstrInfo` table, appended whole when one changes. What still cannot change:
+block and sequence names, and the annotation.
 Those are read, not written.
 
 Two refusals are deliberate, because a silently narrowed value is a changed song. `MMD0` gives a
@@ -202,11 +204,31 @@ does not move it.
 
 ## New instruments
 
-*+ sample…* above the instrument list loads a WAV into the first free slot and makes it the
-current instrument. It has to be 16-bit, and it is mixed down to mono and kept at its own rate,
-so it plays at its recorded pitch only on the note whose Amiga period matches that rate. *+ MIDI*
-makes the first free slot a MIDI instrument on channel 1, for the instrument panel to set up. A
-new slot starts at full volume, with no loop and no transpose.
+Samples load the way OctaMED SoundStudio's instrument loader loads them, in the formats its ARexx
+reference names (`IN_SAVE` in `Help/App.guide`): raw, IFF 8SVX, AIFF and WAVE. MAUD is left
+out, because it belonged to one Amiga sound card and nothing writes it now. `rocktamed::import`
+reads:
+
+| Format | What it takes |
+| --- | --- |
+| WAV | PCM at 8, 16, 24 and 32 bits, 32- and 64-bit float, extensible headers, the first `smpl` loop |
+| AIFF, AIFC | PCM at 8 to 32 bits; AIFC uncompressed (`NONE`, `twos`, `sowt`) |
+| IFF 8SVX, 16SV | 8- and 16-bit, the `VHDR` loop and the `NAME`; the first octave of a multi-octave sound; not Fibonacci-compressed |
+| anything else | raw signed 8-bit, as OctaMED takes it |
+
+The format is found from the file's first bytes, not its name. Everything comes in mono, with a
+multichannel file mixed down. An 8-bit source stays 8-bit and anything wider becomes a 16-bit
+instrument, so modern 16-, 24-bit and float samples keep their depth, down to 16 bits. The
+sample rate is never converted, as in OctaMED, so a sample plays at its recorded pitch only on the
+note whose Amiga period matches its rate. The instrument is named after the file, or after the
+name an 8SVX gives itself. A loop the file marks becomes the instrument's loop, unless it is too
+long for the loop fields to hold.
+
+*+ sample…* above the instrument list loads into the first free slot, and *load sample…* in the
+instrument panel into the current one, replacing what it had. Either way the slot becomes the
+current instrument, at full volume and with no transpose. *+ MIDI* makes the first free slot a
+MIDI instrument on channel 1, for the instrument panel to set up. The panel also edits the
+current instrument's name, up to 39 characters, which the list shows and the save writes.
 
 ## What is not here
 

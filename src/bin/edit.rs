@@ -432,37 +432,77 @@ impl Editor {
         self.idle();
     }
 
-    /// Load a 16-bit WAV, mixed down to mono, into the first free slot.
-    fn add_sample(&mut self, path: &Path) {
-        let Some(slot) = self.free_slot() else {
+    /// Load a sample file into `slot` (0-based), or the first free slot, as OctaMED's
+    /// instrument loader does: any format [`rocktamed::import`] reads, named after the file (or
+    /// the name the file gives itself), with its loop if it marks one.
+    fn load_sample(&mut self, path: &Path, slot: Option<usize>) {
+        let Some(slot) = slot.or_else(|| self.free_slot()) else {
             self.status = "all 63 instrument slots are in use".into();
             return;
         };
-        let (samples, _, channels) = match std::fs::read(path)
+        let imported = match std::fs::read(path)
             .map_err(|e| e.to_string())
-            .and_then(|bytes| rocktamed::wav::read_16(&bytes))
+            .and_then(|bytes| rocktamed::import::read(&bytes))
         {
-            Ok(wav) => wav,
+            Ok(imported) => imported,
             Err(e) => {
                 self.status = format!("cannot load {}: {e}", path.display());
                 return;
             }
         };
-        let channels = channels.max(1) as usize;
-        let mono = samples
-            .chunks(channels)
-            .map(|frame| {
-                let sum: f32 = frame.iter().sum();
-                (sum / frame.len() as f32 * 32767.0).round() as i16
-            })
-            .collect();
         let samples = &mut self.module.samples;
         if samples.len() <= slot {
             samples.resize(slot + 1, None);
         }
-        samples[slot] = Some(rocktamed::mmd::Sample::pcm16(mono));
+        let eight = matches!(imported.sample.data, rocktamed::mmd::SampleData::Pcm8(_));
+        samples[slot] = Some(imported.sample);
         self.take_slot(slot, 0);
-        self.status = format!("{} is instrument {:02X}", path.display(), slot + 1);
+        // Loops are counted in words: two frames of an 8-bit sample, one of a 16-bit one. A loop
+        // the 16-bit fields cannot hold is dropped rather than cut.
+        let frames_per_word = if eight { 2 } else { 1 };
+        if let Some((start, len)) = imported.looped {
+            let words = |frames: usize| u16::try_from(frames / frames_per_word).ok();
+            if let (Some(start), Some(len)) = (words(start), words(len)) {
+                if len > 1 {
+                    self.module.song.instruments[slot].loop_start = start;
+                    self.module.song.instruments[slot].loop_len = len;
+                }
+            }
+        }
+        let name = imported.name.unwrap_or_else(|| {
+            path.file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+        let names = &mut self.module.instrument_names;
+        if names.len() <= slot {
+            names.resize(slot + 1, String::new());
+        }
+        names[slot] = name.chars().take(39).collect();
+        self.status = format!(
+            "{} ({}, {} Hz) is instrument {:02X}",
+            path.display(),
+            imported.format,
+            imported.rate,
+            slot + 1
+        );
+    }
+
+    /// Ask for a sample file, for [`Editor::load_sample`].
+    fn pick_sample(&mut self, slot: Option<usize>) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                "Samples",
+                &[
+                    "wav", "WAV", "aif", "aiff", "AIFF", "aifc", "8svx", "8SVX", "iff", "IFF",
+                    "svx", "raw", "RAW",
+                ],
+            )
+            .add_filter("any file (raw 8-bit)", &["*"])
+            .pick_file()
+        {
+            self.load_sample(&path, slot);
+        }
     }
 
     /// A MIDI instrument on channel 1 in the first free slot.
@@ -496,6 +536,35 @@ impl Editor {
         else {
             return;
         };
+        let mut name = self
+            .module
+            .instrument_names
+            .get(slot)
+            .cloned()
+            .unwrap_or_default();
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut name)
+                    .hint_text("instrument name")
+                    .char_limit(39)
+                    .desired_width(f32::INFINITY),
+            )
+            .changed()
+        {
+            let names = &mut self.module.instrument_names;
+            if names.len() <= slot {
+                names.resize(slot + 1, String::new());
+            }
+            names[slot] = name;
+            self.structural = true;
+        }
+        if ui
+            .button("load sample…")
+            .on_hover_text("load a sample into this slot, replacing what it had")
+            .clicked()
+        {
+            self.pick_sample(Some(slot));
+        }
         let changed = ui
             .horizontal(|ui| {
                 ui.label("MIDI channel");
@@ -1289,15 +1358,13 @@ impl eframe::App for Editor {
                     ui.heading("Instruments");
                     if ui
                         .button("+ sample…")
-                        .on_hover_text("load a 16-bit WAV into the first free slot")
+                        .on_hover_text(
+                            "load a sample (WAV, AIFF, IFF 8SVX/16SV or raw) into the first \
+                             free slot",
+                        )
                         .clicked()
                     {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("WAV", &["wav", "WAV"])
-                            .pick_file()
-                        {
-                            self.add_sample(&path);
-                        }
+                        self.pick_sample(None);
                     }
                     if ui
                         .button("+ MIDI")
@@ -1324,9 +1391,14 @@ impl eframe::App for Editor {
                                 Some(sample) => kind(sample).to_string(),
                                 None => String::new(),
                             };
+                            let name = self
+                                .module
+                                .instrument_names
+                                .get(i)
+                                .map_or("", String::as_str);
                             let text = egui::RichText::new(format!(
-                                "{:02X} {:<12} vol {:>2}",
-                                slot, what, settings.volume,
+                                "{:02X} {:<8} {:>2} {}",
+                                slot, what, settings.volume, name
                             ))
                             .font(egui::FontId::monospace(CELL - 1.0));
                             if ui.selectable_label(self.instrument == slot, text).clicked() {
@@ -1659,11 +1731,15 @@ mod tests {
             rocktamed::wav::stereo_16(&[0.5, -0.5, 0.25, 0.75], 44_100),
         )
         .unwrap();
-        editor.add_sample(&wav);
+        editor.load_sample(&wav, None);
         std::fs::remove_file(&wav).ok();
         assert_eq!(
             editor.instrument, 2,
             "slot 1 is taken by the MIDI instrument"
+        );
+        assert!(
+            editor.module.instrument_names[1].starts_with("rocktamed-test-"),
+            "named after the file"
         );
         assert!(editor.dirty());
 
@@ -1681,6 +1757,7 @@ mod tests {
         }
         assert!(saved.song.instruments[0].is_midi());
         assert_eq!(saved.song.instruments[1].volume, 64);
+        assert_eq!(saved.instrument_names[1], editor.module.instrument_names[1]);
     }
 
     #[test]
