@@ -572,6 +572,100 @@ pub struct Player {
     /// Output frames rendered so far, and the frame the tick being run belongs to.
     frames_done: u64,
     now: u64,
+    /// A mixing-mode module's volume tables; `None` for a Paula module.
+    mix_volume: Option<MixVolume>,
+    /// How a mixing-mode module places its voices; `None` for a Paula module.
+    mix_pan: Option<MixPan>,
+}
+
+/// Where a mixing-mode module puts its voices, from the song header's `flags3`. `Player_mix` has
+/// a separate inner loop for each case (docs/src/re/14-mixing-loop.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MixPan {
+    /// `flags3` bit 0 clear: every voice at full level on both sides.
+    Mono,
+    /// Bit 0 without bit 1: each voice on one side only, alternating as Paula's did — which is
+    /// why the volume tables divide by half the channel count in this mode.
+    Stereo,
+    /// Bits 0 and 1: each track's own pan. Centre is full level on both sides — the centre
+    /// routine writes one value to both — and a pan towards one side takes the other down.
+    Free,
+}
+
+impl MixPan {
+    fn of(song: &crate::mmd::Song) -> Option<Self> {
+        if song.flags2 & 0x80 == 0 || song.mix_channels == 0 {
+            return None;
+        }
+        Some(match (song.flags3 & 0x01 != 0, song.flags3 & 0x02 != 0) {
+            (false, _) => MixPan::Mono,
+            (true, false) => MixPan::Stereo,
+            (true, true) => MixPan::Free,
+        })
+    }
+
+    fn gains(self, track: usize, pan: i8) -> (f32, f32) {
+        match self {
+            MixPan::Mono => (1.0, 1.0),
+            MixPan::Stereo => match track % 4 {
+                0 | 3 => (1.0, 0.0),
+                _ => (0.0, 1.0),
+            },
+            // ponytail: linear. The mixer blends through a byte table at 0x377E whose exact law
+            // is not established (docs/src/re/14-mixing-loop.md); only its end points are.
+            MixPan::Free => {
+                let p = pan.clamp(-16, 16) as f32;
+                (((16.0 - p) / 16.0).min(1.0), ((16.0 + p) / 16.0).min(1.0))
+            }
+        }
+    }
+}
+
+/// How loud a mixing-mode voice goes into the mix, as OctaMEDPlayer builds its volume tables at
+/// `0xB482`. Table `v` (0–63) scales a sample by
+///
+/// ```text
+/// (sample << 8) * ((v + 1) * voladj) / (channels * 6400)
+/// ```
+///
+/// with `channels` halved for a stereo mix — `flags3` bit 0 without bit 1 — because each side then
+/// carries half the voices. So at full volume and `voladj` 100 a voice is `1 / channels` of full
+/// scale, and the mix is normalised by the number of voices it divides between.
+///
+/// The middle factor is multiplied with `muls.w`, which takes only the **low word** of
+/// `(v + 1) * voladj`. Past 32767 it wraps, so a high `voladj` makes the loudest volumes quieter,
+/// and eventually phase-inverted, instead of louder. That is not a guess at the effect: across 25
+/// recordings of the original the level grows much less than linearly with `voladj` and never
+/// clips (docs/src/re/27-mixer-gain.md), and this is the arithmetic that does it.
+#[derive(Debug, Clone, Copy)]
+struct MixVolume {
+    voladj: i32,
+    divisor: f32,
+}
+
+impl MixVolume {
+    fn of(song: &crate::mmd::Song) -> Option<Self> {
+        if song.flags2 & 0x80 == 0 || song.mix_channels == 0 {
+            return None;
+        }
+        let mut channels = song.mix_channels as i32;
+        if song.flags3 & 0x01 != 0 && song.flags3 & 0x02 == 0 && channels > 1 {
+            channels /= 2;
+        }
+        Some(MixVolume {
+            voladj: song.mix_volume as i32,
+            divisor: (channels * 6400) as f32,
+        })
+    }
+
+    /// The gain for a channel volume of 0–64. Volume `n` is table `n - 1`; zero is silence.
+    fn gain(self, volume: u8) -> f32 {
+        if volume == 0 {
+            return 0.0;
+        }
+        let factor = (volume.min(64) as i32 * self.voladj) as i16;
+        factor as f32 / self.divisor
+    }
 }
 
 /// A sink for callers that do not want MIDI. The events are still made — the player does not
@@ -630,7 +724,11 @@ impl Player {
             midi_queue: Vec::with_capacity(64),
             frames_done: 0,
             now: 0,
+            mix_volume: None,
+            mix_pan: None,
         };
+        player.mix_volume = MixVolume::of(&player.module.song);
+        player.mix_pan = MixPan::of(&player.module.song);
         // The preset table as `0x1CB6` fills it: the header byte, sign-extended by `ext.w`, and
         // replaced outright by the extension entry's long preset wherever the entry is long
         // enough to have one — zero included. Ignoring that sent a program change the original
@@ -1641,13 +1739,19 @@ impl Player {
                 continue;
             }
             let (loop_start, loop_len) = (channel.loop_start, channel.loop_len);
-            let volume = channel.trem_volume.unwrap_or(channel.volume) as f32 / MAX_VOLUME as f32
-                * (self.module.song.master_volume.min(MAX_VOLUME) as f32 / MAX_VOLUME as f32)
-                * MIX_HEADROOM;
-            // Amiga panning: channels 0 and 3 left, 1 and 2 right, with a little crossfeed.
-            let (left, right) = match track % 4 {
-                0 | 3 => (0.75, 0.25),
-                _ => (0.25, 0.75),
+            let level = channel.trem_volume.unwrap_or(channel.volume);
+            let master = self.module.song.master_volume.min(MAX_VOLUME) as f32 / MAX_VOLUME as f32;
+            let volume = match self.mix_volume {
+                Some(tables) => tables.gain(level) * master,
+                None => level as f32 / MAX_VOLUME as f32 * master * MIX_HEADROOM,
+            };
+            let (left, right) = match self.mix_pan {
+                Some(mode) => mode.gains(track, channel.pan),
+                // Amiga panning: channels 0 and 3 left, 1 and 2 right, with a little crossfeed.
+                None => match track % 4 {
+                    0 | 3 => (0.75, 0.25),
+                    _ => (0.25, 0.75),
+                },
             };
             let (mut pos, step) = (channel.pos, channel.step);
             let mut playing = true;
@@ -2527,6 +2631,71 @@ mod tests {
             sent.iter().all(|m| m.len() < 3 || m[2] != 0),
             "no releases: {sent:?}"
         );
+    }
+
+    fn mix_song(channels: u16, voladj: u16, flags3: u32) -> crate::mmd::Song {
+        crate::mmd::Song {
+            flags2: 0x80,
+            mix_channels: channels,
+            mix_volume: voladj,
+            flags3,
+            ..Default::default()
+        }
+    }
+
+    /// At full volume and `voladj` 100 a voice is one channel's share of full scale, and a stereo
+    /// mix gives each side half the voices.
+    #[test]
+    fn a_mix_is_normalised_by_its_channel_count() {
+        let mono = MixVolume::of(&mix_song(8, 100, 0)).unwrap();
+        assert!((mono.gain(64) - 1.0 / 8.0).abs() < 1e-6);
+        let stereo = MixVolume::of(&mix_song(8, 100, 0x01)).unwrap();
+        assert!(
+            (stereo.gain(64) - 1.0 / 4.0).abs() < 1e-6,
+            "halved per side"
+        );
+        let free = MixVolume::of(&mix_song(8, 100, 0x03)).unwrap();
+        assert!(
+            (free.gain(64) - 1.0 / 8.0).abs() < 1e-6,
+            "free pan is not halved"
+        );
+        assert_eq!(mono.gain(0), 0.0);
+        assert!(
+            MixVolume::of(&crate::mmd::Song::default()).is_none(),
+            "a Paula module has none"
+        );
+    }
+
+    /// `muls.w` takes the low word of `(v + 1) * voladj`, so past 32767 a louder setting gets
+    /// quieter and then inverts. At `voladj` 800 that happens above volume 40.
+    #[test]
+    fn a_high_voladj_wraps_in_the_table_arithmetic() {
+        let tables = MixVolume::of(&mix_song(7, 800, 0)).unwrap();
+        let at = |v: u8| (tables.gain(v) * 7.0 * 6400.0).round();
+        assert_eq!(at(40), 32000.0, "40 * 800 still fits a word");
+        assert_eq!(at(41), (41 * 800) as i16 as f32, "and 41 * 800 does not");
+        assert!(at(64) < 0.0, "64 * 800 = 51200 is negative as a word");
+        assert!(
+            tables.gain(64).abs() < tables.gain(40),
+            "so full volume is quieter than 40"
+        );
+    }
+
+    #[test]
+    fn mix_modes_place_voices() {
+        assert_eq!(MixPan::of(&mix_song(8, 100, 0)), Some(MixPan::Mono));
+        assert_eq!(MixPan::of(&mix_song(8, 100, 1)), Some(MixPan::Stereo));
+        assert_eq!(MixPan::of(&mix_song(8, 100, 3)), Some(MixPan::Free));
+        assert_eq!(MixPan::Mono.gains(5, -16), (1.0, 1.0), "mono ignores pan");
+        assert_eq!(MixPan::Stereo.gains(0, 0), (1.0, 0.0));
+        assert_eq!(MixPan::Stereo.gains(1, 0), (0.0, 1.0));
+        assert_eq!(
+            MixPan::Free.gains(0, 0),
+            (1.0, 1.0),
+            "centre is full on both sides"
+        );
+        assert_eq!(MixPan::Free.gains(0, -16), (1.0, 0.0));
+        assert_eq!(MixPan::Free.gains(0, 8), (0.5, 1.0));
     }
 
     /// The program is sent when it changes, not with every note.
