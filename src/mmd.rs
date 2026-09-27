@@ -445,6 +445,9 @@ pub struct Module {
     /// Parallel to `song.instruments`, from the extension block; empty when there is none.
     pub instrument_ext: Vec<InstrumentExt>,
     pub name: Option<String>,
+    /// Parallel to `song.instruments`, from the extension block's `InstrInfo` table: 40 bytes of
+    /// name per slot. Empty when the file has none; a slot past its end has no name.
+    pub instrument_names: Vec<String>,
     pub annotation: Option<String>,
     /// The file exactly as it was read. Saving patches this rather than rebuilding it; see
     /// [`Module::save`].
@@ -463,6 +466,7 @@ impl Module {
             name: None,
             annotation: None,
             instrument_ext: Vec::new(),
+            instrument_names: Vec::new(),
             image: Vec::new(),
         }
     }
@@ -546,6 +550,7 @@ impl Module {
         let samples = Self::parse_samples(&c, smplarr_at, num_samples)?;
         let (name, annotation) = Self::parse_expdata(&c, expdata_at)?;
         let instrument_ext = Self::parse_instrument_ext(&c, expdata_at)?;
+        let instrument_names = Self::parse_instrument_names(&c, expdata_at)?;
 
         Ok(Module {
             format,
@@ -555,6 +560,7 @@ impl Module {
             name,
             annotation,
             instrument_ext,
+            instrument_names,
             image: data.to_vec(),
         })
     }
@@ -738,8 +744,7 @@ impl Module {
     // ponytail: append-and-repoint. A laying-out writer only pays off if file size starts to
     // matter, and it would have to model every structure to avoid dropping one.
     ///
-    /// What it still cannot change: block and sequence names, instrument names and the
-    /// annotation. Those are read, not written. Samples are written only when new or replaced,
+    /// What it still cannot change: block and sequence names, and the annotation. Those are read, not written. Samples are written only when new or replaced,
     /// and only plain 8- and 16-bit ones.
     pub fn save(&self) -> Result<Vec<u8>> {
         if self.image.is_empty() {
@@ -757,6 +762,7 @@ impl Module {
         self.save_blocks(&mut out, song)?;
         self.save_order(&mut out, song)?;
         self.save_name(&mut out)?;
+        self.save_instrument_names(&mut out)?;
 
         // The length field is only touched when the file actually grew: a module whose header
         // carried a wrong or zero length keeps carrying it, because correcting it would be a
@@ -880,22 +886,101 @@ impl Module {
 
     /// Write the song name back if it changed: appended, and pointed at from the extension
     /// block, which is appended too when the file has none.
+    /// `MMD0exp` +20 `iinfo`, +24 `i_ext_entries`, +26 `i_ext_entrsz`: an `InstrInfo` per slot,
+    /// whose first 40 bytes are the name.
+    fn parse_instrument_names(c: &Cursor, at: Option<usize>) -> Result<Vec<String>> {
+        let Some(at) = at else {
+            return Ok(Vec::new());
+        };
+        const W: &str = "instrument info";
+        let Some(table) = c.ptr(W, at + 20)? else {
+            return Ok(Vec::new());
+        };
+        let count = c.u16(W, at + 24)? as usize;
+        let size = c.u16(W, at + 26)? as usize;
+        (0..count)
+            .map(|i| c.latin1("instrument name", table + i * size, size.min(40)))
+            .collect()
+    }
+
+    /// The extension block, appended empty if the file has none: `MMD0exp` is 84 bytes, rounded
+    /// up here.
+    fn expdata(out: &mut Image) -> Result<usize> {
+        let at = out.u32(32)? as usize;
+        if at != 0 {
+            return Ok(at);
+        }
+        let at = out.append(&[0; 88]);
+        out.put_u32(32, at as u32)?;
+        Ok(at)
+    }
+
+    /// Write the instrument names back if any changed: the whole `InstrInfo` table appended, each
+    /// entry keeping whatever the old one carried past its name.
+    fn save_instrument_names(&self, out: &mut Image) -> Result<()> {
+        let at = out.u32(32)? as usize;
+        let old =
+            Self::parse_instrument_names(&Cursor { data: &out.bytes }, (at != 0).then_some(at))?;
+        let trim = |names: &[String]| {
+            names.len() - names.iter().rev().take_while(|n| n.is_empty()).count()
+        };
+        let wanted = &self.instrument_names[..trim(&self.instrument_names)];
+        if wanted == &old[..trim(&old)] {
+            return Ok(());
+        }
+        let expdata = Self::expdata(out)?;
+        let (table, count, size) = if at == 0 {
+            (0, 0, 0)
+        } else {
+            (
+                out.u32(expdata + 20)? as usize,
+                out.u16(expdata + 24)? as usize,
+                out.u16(expdata + 26)? as usize,
+            )
+        };
+        let stride = size.max(40);
+        let entries = count.max(wanted.len());
+        let mut bytes = vec![0u8; entries * stride];
+        if table != 0 {
+            for i in 0..count {
+                let from = table + i * size;
+                if let Some(old) = out.bytes.get(from..from + size) {
+                    bytes[i * stride..i * stride + size].copy_from_slice(old);
+                }
+            }
+        }
+        for i in 0..entries {
+            let name = wanted.get(i).map_or("", String::as_str);
+            let field = &mut bytes[i * stride..i * stride + 40];
+            field.fill(0);
+            for (slot, c) in field.iter_mut().zip(name.chars().take(39)) {
+                *slot = u8::try_from(c as u32).unwrap_or(b'?');
+            }
+        }
+        let table = out.append(&bytes);
+        out.put_u32(expdata + 20, table as u32)?;
+        out.put_u16(
+            expdata + 24,
+            u16::try_from(entries).map_err(|_| Error::TooBig {
+                what: "instrument names",
+            })?,
+        )?;
+        out.put_u16(expdata + 26, stride as u16)?;
+        Ok(())
+    }
+
     fn save_name(&self, out: &mut Image) -> Result<()> {
-        let mut expdata = out.u32(32)? as usize;
-        let current = if expdata == 0 {
+        let at = out.u32(32)? as usize;
+        let current = if at == 0 {
             None
         } else {
-            Self::parse_expdata(&Cursor { data: &out.bytes }, Some(expdata))?.0
+            Self::parse_expdata(&Cursor { data: &out.bytes }, Some(at))?.0
         };
         let wanted = self.name.as_deref().filter(|n| !n.is_empty());
         if current.as_deref().filter(|n| !n.is_empty()) == wanted {
             return Ok(());
         }
-        if expdata == 0 {
-            // MMD0exp, all fields empty: 84 bytes, rounded up.
-            expdata = out.append(&[0; 88]);
-            out.put_u32(32, expdata as u32)?;
-        }
+        let expdata = Self::expdata(out)?;
         match wanted {
             Some(name) => {
                 let mut bytes: Vec<u8> = name
@@ -1766,5 +1851,32 @@ mod new_song_tests {
         let out = reparse(&module);
         assert_eq!(out.samples[0], first);
         assert_eq!(out.samples[1], module.samples[1]);
+    }
+
+    #[test]
+    fn instrument_names_are_saved_and_read_back() {
+        let mut song = Module::new_song();
+        song.instrument_names = vec!["kick".into(), String::new(), "Große Trommel".into()];
+        let out = reparse(&song);
+        assert_eq!(&out.instrument_names[..3], &song.instrument_names[..]);
+        let mut renamed = out.clone();
+        renamed.instrument_names[1] = "snare".into();
+        let again = reparse(&renamed);
+        assert_eq!(
+            again.instrument_names[..3],
+            ["kick", "snare", "Große Trommel"]
+        );
+        assert_eq!(
+            again.save().unwrap(),
+            again.image,
+            "unchanged, it stays put"
+        );
+    }
+
+    #[test]
+    fn a_long_name_is_cut_to_what_the_field_holds() {
+        let mut song = Module::new_song();
+        song.instrument_names = vec!["x".repeat(60)];
+        assert_eq!(reparse(&song).instrument_names[0], "x".repeat(39));
     }
 }
