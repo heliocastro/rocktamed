@@ -19,7 +19,7 @@
 //! is then picked from the font's own list, by name.
 //!
 //! Built with `midi-input`, the toolbar picks a MIDI input, and a keyboard on it plays the
-//! current instrument: middle C is C of the current octave.
+//! current instrument: middle C is C an octave below the current octave.
 
 use eframe::egui;
 use rocktamed::mmd::{Block, Module, Note};
@@ -993,7 +993,7 @@ impl eframe::App for Editor {
             let live = &self.transport.live;
             live.slot.store(self.instrument, Relaxed);
             if let Some(c) = note_number(self.octave, 0) {
-                live.middle_c.store(c, Relaxed);
+                live.octave_c.store(c, Relaxed);
             }
         }
 

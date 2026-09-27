@@ -24,6 +24,10 @@ use rocktamed::replay::{Player, Playhead};
 /// `u64::MAX` means "not playing", which no real playhead can encode.
 const IDLE: u64 = u64::MAX;
 
+/// The MIDI key that plays C of the editor's octave: the C above middle C, so middle C plays the
+/// octave below. Set by ear against a keyboard, where middle C on C-3 sounded an octave high.
+const OCTAVE_KEY: i16 = 72;
+
 /// Live notes the ring holds between two callbacks. A callback is a few milliseconds; nobody
 /// plays 256 notes in that.
 const LIVE: usize = 256;
@@ -35,8 +39,8 @@ pub struct Live {
     read: AtomicUsize,
     /// The instrument slot a note plays, 1-based: the editor's current instrument.
     pub slot: AtomicU8,
-    /// The MED note that MIDI key 60, middle C, plays: C of the editor's octave.
-    pub middle_c: AtomicU8,
+    /// C of the editor's octave, as a MED note: what [`OCTAVE_KEY`] plays.
+    pub octave_c: AtomicU8,
     /// Notes received and the last key, for the toolbar: whether the keyboard gets through at
     /// all is the first thing to know when nothing sounds.
     pub received: AtomicUsize,
@@ -50,7 +54,7 @@ impl Default for Live {
             written: AtomicUsize::new(0),
             read: AtomicUsize::new(0),
             slot: AtomicU8::new(1),
-            middle_c: AtomicU8::new(25),
+            octave_c: AtomicU8::new(25),
             received: AtomicUsize::new(0),
             last_key: AtomicU8::new(0),
         }
@@ -103,7 +107,7 @@ impl Live {
     pub fn note_on(&self, key: u8, velocity: u8) {
         self.received.fetch_add(1, Ordering::Relaxed);
         self.last_key.store(key, Ordering::Relaxed);
-        let note = key as i16 - 60 + self.middle_c.load(Ordering::Relaxed) as i16;
+        let note = key as i16 - OCTAVE_KEY + self.octave_c.load(Ordering::Relaxed) as i16;
         if !(1..=127).contains(&note) {
             return;
         }
@@ -300,22 +304,22 @@ mod tests {
     fn a_live_note_survives_the_ring() {
         let live = Live::default();
         live.slot.store(7, Ordering::Relaxed);
-        live.middle_c.store(25, Ordering::Relaxed);
-        live.note_on(62, 100);
+        live.octave_c.store(25, Ordering::Relaxed);
+        live.note_on(74, 100);
         live.slot.store(9, Ordering::Relaxed);
-        live.note_off(62);
+        live.note_off(74);
         assert_eq!(
             live.pop(),
             Some(Key {
                 on: true,
-                key: 62,
+                key: 74,
                 velocity: 100,
                 slot: 7,
                 note: 27
             }),
-            "D above middle C is D of the octave, on the slot current when it went down"
+            "D an octave above middle C is D of the octave, on the slot current when it went down"
         );
-        assert_eq!(live.pop().map(|k| (k.on, k.key)), Some((false, 62)));
+        assert_eq!(live.pop().map(|k| (k.on, k.key)), Some((false, 74)));
         assert_eq!(live.pop(), None);
     }
 
@@ -339,8 +343,8 @@ mod tests {
     #[test]
     fn a_key_below_note_one_is_dropped() {
         let live = Live::default();
-        live.middle_c.store(1, Ordering::Relaxed);
-        live.note_on(59, 100);
+        live.octave_c.store(1, Ordering::Relaxed);
+        live.note_on(71, 100);
         assert_eq!(live.pop(), None);
     }
 

@@ -22,9 +22,8 @@ pub const PAL_CLOCK: f64 = 3_546_895.0;
 /// never takes a voice the song is using. The original has no such thing: this is the editor's.
 pub const JAM_VOICES: usize = 8;
 
-/// Semitones a live note on a MIDI instrument is raised by. See [`Player::jam_on`]. Set by ear
-/// against a keyboard and a General MIDI SoundFont.
-const JAM_MIDI_LIFT: i16 = 24;
+/// Semitones a live note on a MIDI instrument is raised by. See [`Player::jam_on`].
+const JAM_MIDI_LIFT: i16 = 36;
 
 /// Tick rate used for tempos 1-10.
 const VBLANK_HZ: f64 = 50.0;
@@ -882,8 +881,8 @@ impl Player {
     /// Play `note` (a MED note number, 1 is C-1) on instrument `slot` (1-based) now, for the
     /// MIDI key `key`, until [`Player::jam_off`] for the same key. `velocity` (1-127) scales the
     /// instrument's volume, and for a MIDI instrument that is the velocity sent, through the same
-    /// arithmetic as a note in the song. A MIDI instrument plays `note` two octaves up, so that
-    /// C-3, where the editor puts middle C, goes out as key 48 and not as MED's key 24.
+    /// arithmetic as a note in the song. A MIDI instrument plays `note` three octaves up, undoing
+    /// MED's naming, where C-3 goes out as key 24: C-2, where the editor puts middle C, sends 48.
     pub fn jam_on(&mut self, key: u8, note: u8, slot: u8, velocity: u8) {
         if slot == 0 || note == 0 {
             return;
@@ -902,9 +901,8 @@ impl Player {
         let volume =
             (instrument.volume.min(MAX_VOLUME) as u16 * velocity.min(127) as u16 / 127) as u8;
         if instrument.is_midi() {
-            // MED sends C-3 as key 24, and the editor maps middle C to C-3, so a keyboard would
-            // play three octaves under the key pressed without a lift. Two octaves, rather than
-            // three, is where it sounds right against a keyboard: middle C sends key 48.
+            // MED sends C-3 as key 24, so a note is three octaves under the key it would be on a
+            // keyboard. The editor plays middle C as C-2, so with the lift middle C sends key 48.
             let transposed = note as i16
                 + JAM_MIDI_LIFT
                 + instrument.transpose as i16
@@ -2661,7 +2659,7 @@ pub(crate) mod tests {
         p.render_midi(&mut out, &mut recorder);
         recorder.events.clear();
 
-        p.jam_on(60, 25, 1, 64); // middle C at the editor's default octave
+        p.jam_on(60, 13, 1, 64); // middle C at the editor's default octave: C-2
         p.render_midi(&mut out, &mut recorder);
         p.jam_off(60);
         p.render_midi(&mut out, &mut recorder);
