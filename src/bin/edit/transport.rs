@@ -24,9 +24,10 @@ use rocktamed::replay::{Player, Playhead};
 /// `u64::MAX` means "not playing", which no real playhead can encode.
 const IDLE: u64 = u64::MAX;
 
-/// The MIDI key that plays C of the editor's octave: the C under middle C, so key 48 plays C-3 at
-/// the default octave.
-const OCTAVE_KEY: i16 = 48;
+/// The MIDI key that plays C-3. Fixed: a keyboard has octave buttons of its own, and tying it to
+/// the editor's octave (which a digit typed in the note column changes) moved it out from under
+/// the player.
+const C3_KEY: i16 = 48;
 
 /// Live notes the ring holds between two callbacks. A callback is a few milliseconds; nobody
 /// plays 256 notes in that.
@@ -39,8 +40,6 @@ pub struct Live {
     read: AtomicUsize,
     /// The instrument slot a note plays, 1-based: the editor's current instrument.
     pub slot: AtomicU8,
-    /// C of the editor's octave, as a MED note: what [`OCTAVE_KEY`] plays.
-    pub octave_c: AtomicU8,
     /// Semitones added to every key. A SoundFont preset sounds at its own pitch on its root key,
     /// which is anywhere — GeneticFailure's SONAR has it on 72, its "Samples" on 48 — so where a
     /// keyboard sounds right is the user's to set, not ours.
@@ -58,7 +57,6 @@ impl Default for Live {
             written: AtomicUsize::new(0),
             read: AtomicUsize::new(0),
             slot: AtomicU8::new(1),
-            octave_c: AtomicU8::new(25),
             transpose: AtomicI8::new(0),
             received: AtomicUsize::new(0),
             last_key: AtomicU8::new(0),
@@ -67,40 +65,42 @@ impl Default for Live {
 }
 
 /// A live note as it crosses: on or off, the MIDI key, its velocity, and — fixed when the key
-/// went down, so changing instrument does not change a held note — the slot and MED note.
+/// went down, so changing instrument does not change a held note — the slot and MED note. The
+/// note can fall outside 1-63: what that means is the player's to decide, per instrument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Key {
     pub on: bool,
     pub key: u8,
     pub velocity: u8,
     pub slot: u8,
-    pub note: u8,
+    pub note: i16,
 }
 
 // Only a MIDI input writes live notes.
 #[cfg_attr(not(feature = "midi-input"), allow(dead_code))]
 impl Key {
     fn pack(self) -> u64 {
+        let [low, high] = self.note.to_le_bytes();
         u64::from_le_bytes([
             self.on as u8,
             self.key,
             self.velocity,
             self.slot,
-            self.note,
-            0,
+            low,
+            high,
             0,
             0,
         ])
     }
 
     fn unpack(v: u64) -> Self {
-        let [on, key, velocity, slot, note, ..] = v.to_le_bytes();
+        let [on, key, velocity, slot, low, high, ..] = v.to_le_bytes();
         Key {
             on: on != 0,
             key,
             velocity,
             slot,
-            note,
+            note: i16::from_le_bytes([low, high]),
         }
     }
 }
@@ -108,21 +108,17 @@ impl Key {
 // Only a MIDI input writes live notes.
 #[cfg_attr(not(feature = "midi-input"), allow(dead_code))]
 impl Live {
-    /// A key went down. Keys that map outside MED's notes are dropped.
+    /// A key went down.
     pub fn note_on(&self, key: u8, velocity: u8) {
         self.received.fetch_add(1, Ordering::Relaxed);
         self.last_key.store(key, Ordering::Relaxed);
-        let note = key as i16 + self.transpose.load(Ordering::Relaxed) as i16 - OCTAVE_KEY
-            + self.octave_c.load(Ordering::Relaxed) as i16;
-        if !(1..=127).contains(&note) {
-            return;
-        }
+        let note = key as i16 + self.transpose.load(Ordering::Relaxed) as i16 - C3_KEY + 25;
         self.push(Key {
             on: true,
             key,
             velocity,
             slot: self.slot.load(Ordering::Relaxed),
-            note: note as u8,
+            note,
         });
     }
 
@@ -310,7 +306,6 @@ mod tests {
     fn a_live_note_survives_the_ring() {
         let live = Live::default();
         live.slot.store(7, Ordering::Relaxed);
-        live.octave_c.store(25, Ordering::Relaxed);
         live.note_on(50, 100);
         live.slot.store(9, Ordering::Relaxed);
         live.note_off(50);
@@ -323,7 +318,7 @@ mod tests {
                 slot: 7,
                 note: 27
             }),
-            "D under middle C is D of the octave, on the slot current when it went down"
+            "D under middle C is D-3, on the slot current when it went down"
         );
         assert_eq!(live.pop().map(|k| (k.on, k.key)), Some((false, 50)));
         assert_eq!(live.pop(), None);
@@ -357,13 +352,13 @@ mod tests {
         );
     }
 
-    /// Keys below what the octave can reach are not notes.
+    /// A key under C-1 still crosses, as a note below 1: for a MIDI instrument it is a key like
+    /// any other, and a sampled one plays its lowest note.
     #[test]
-    fn a_key_below_note_one_is_dropped() {
+    fn a_key_below_note_one_still_crosses() {
         let live = Live::default();
-        live.octave_c.store(1, Ordering::Relaxed);
-        live.note_on(47, 100);
-        assert_eq!(live.pop(), None);
+        live.note_on(12, 100);
+        assert_eq!(live.pop().map(|k| k.note), Some(-11));
     }
 
     #[test]

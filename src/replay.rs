@@ -22,8 +22,11 @@ pub const PAL_CLOCK: f64 = 3_546_895.0;
 /// never takes a voice the song is using. The original has no such thing: this is the editor's.
 pub const JAM_VOICES: usize = 8;
 
-/// Semitones a live note on a MIDI instrument is raised by. See [`Player::jam_on`].
-const JAM_MIDI_LIFT: i16 = 24;
+/// Semitones a live note on a MIDI instrument is raised by, on top of MED's own numbering, which
+/// sends a note as its number less one (C-3 as key 24). With the editor's C-3 on key 48, this
+/// sends the key pressed less an octave: a keyboard's key 48 sends 36. Set by ear, on a keyboard,
+/// against two SoundFonts.
+const JAM_MIDI_LIFT: i16 = 12;
 
 /// Tick rate used for tempos 1-10.
 const VBLANK_HZ: f64 = 50.0;
@@ -881,10 +884,19 @@ impl Player {
     /// Play `note` (a MED note number, 1 is C-1) on instrument `slot` (1-based) now, for the
     /// MIDI key `key`, until [`Player::jam_off`] for the same key. `velocity` (1-127) scales the
     /// instrument's volume, and for a MIDI instrument that is the velocity sent, through the same
-    /// arithmetic as a note in the song. A MIDI instrument plays `note` two octaves up, so that
-    /// C-3, which the editor puts on key 48, sends key 48.
-    pub fn jam_on(&mut self, key: u8, note: u8, slot: u8, velocity: u8) {
-        if slot == 0 || note == 0 {
+    /// arithmetic as a note in the song.
+    ///
+    /// The note may be outside MED's range. A sampled instrument plays the nearest note it has,
+    /// so the bottom of a keyboard is its lowest note rather than silence. A MIDI instrument plays
+    /// it an octave up (see [`JAM_MIDI_LIFT`]), and drops only a key past MIDI's 0-127.
+    pub fn jam_on(&mut self, key: u8, note: i16, slot: u8, velocity: u8) {
+        if slot == 0 {
+            return;
+        }
+        let slot = slot as usize - 1;
+        let instrument = self.instrument(slot).unwrap_or_default();
+        let transposes = instrument.transpose as i16 + self.module.song.play_transpose as i16;
+        if instrument.is_midi() && !(1..=128).contains(&(note + JAM_MIDI_LIFT + transposes)) {
             return;
         }
         self.jam_off(key);
@@ -896,29 +908,22 @@ impl Player {
         self.channels[voice] = Channel::default();
         self.jam_keys[index] = Some(key);
 
-        let slot = slot as usize - 1;
-        let instrument = self.instrument(slot).unwrap_or_default();
         let volume =
             (instrument.volume.min(MAX_VOLUME) as u16 * velocity.min(127) as u16 / 127) as u8;
         if instrument.is_midi() {
-            // MED sends a note as its number less one, C-3 as key 24. The editor puts C-3 on key
-            // 48, so a MIDI instrument plays a live note two octaves up: the key sent is the key
-            // pressed, as any MIDI keyboard would have it.
-            let transposed = note as i16
-                + JAM_MIDI_LIFT
-                + instrument.transpose as i16
-                + self.module.song.play_transpose as i16;
             self.channels[voice].instrument = slot;
             self.channels[voice].volume = volume;
-            self.midi_note_on(voice, slot, instrument, transposed);
+            self.midi_note_on(voice, slot, instrument, note + JAM_MIDI_LIFT + transposes);
             // Straight out, rather than at the end of a tick that a stopped song never ends.
             self.midi_out.append(&mut self.midi_queue);
             return;
         }
+        // Past either end, the nearest note there is: trigger clamps the transposed note to the
+        // period table, and a note of 0 would be no note at all.
         self.trigger(
             voice,
             Note {
-                note,
+                note: note.clamp(1, 127) as u8,
                 instrument: slot as u8 + 1,
                 ..Note::default()
             },
@@ -2649,6 +2654,18 @@ pub(crate) mod tests {
         assert!(out.iter().all(|s| *s == 0.0), "released");
     }
 
+    /// The bottom of a keyboard is a sampled instrument's lowest note, not silence.
+    #[test]
+    fn a_live_note_below_c1_plays_the_lowest_note() {
+        let mut p = audible(44_100);
+        p.stop();
+        let mut out = vec![0.0f32; 2 * 256];
+        p.jam_on(12, -11, 1, 127);
+        p.render(&mut out);
+        assert!(out.iter().any(|s| *s != 0.0));
+        assert_eq!(p.channels[p.song_tracks].note, 1);
+    }
+
     /// A live note on a MIDI instrument goes out as a note-on, its velocity made from the
     /// instrument's volume scaled by the key's velocity, and the release as `9n kk 00`.
     #[test]
@@ -2660,7 +2677,7 @@ pub(crate) mod tests {
         p.render_midi(&mut out, &mut recorder);
         recorder.events.clear();
 
-        p.jam_on(60, 37, 1, 64); // middle C at the editor's default octave: C-4
+        p.jam_on(60, 37, 1, 64); // middle C: C-4
         p.render_midi(&mut out, &mut recorder);
         p.jam_off(60);
         p.render_midi(&mut out, &mut recorder);
@@ -2668,8 +2685,8 @@ pub(crate) mod tests {
         // Volume 64 at velocity 64 is 32; times the full scale of 256, >> 7, less one: 63.
         assert_eq!(
             sent,
-            vec![vec![0xC2, 4], vec![0x92, 60, 63], vec![0x92, 60, 0]],
-            "the key pressed is the key sent"
+            vec![vec![0xC2, 4], vec![0x92, 48, 63], vec![0x92, 48, 0]],
+            "middle C sends 48"
         );
     }
 
