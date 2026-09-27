@@ -90,16 +90,31 @@ echo, in stereo only. For a positive `mix_stereosep` each side has the other, sh
 `5 − sep`, subtracted, which widens the image. For a negative one it is added, shifted by
 `sep + 5`, which narrows it.
 
-**Built, then held back.** An echo implemented to this reading was compared against the 25
-recordings of the original from [26](26-batch.md). The eleven songs with echo on did not agree:
-correlation fell where the echo is strongest (Whiter Than Snow, depth 1 at 321 ms, from 0.35
-to 0.14), and those songs' levels moved away from the constant the others share. An
-autocorrelation of the recordings at each song's echo length was no help either, because the
-lengths are set to the beat and the music correlates there anyway. So either the recordings
-have less echo than the code implies, or the comparison misleads on echo. It is not applied
-until a recording of a crafted song, a single short hit into a known echo, settles which.
-372 of the 701 `MMD2`/`MMD3` corpus modules mix with echo on, so this matters.
+**Built, held back, then checked.** An echo implemented to this reading was first compared
+against the 25 recordings of the original from [26](26-batch.md). The eleven songs with echo on
+did not agree: correlation fell where the echo is strongest (Whiter Than Snow, depth 1 at
+321 ms, from 0.35 to 0.14), and those songs' levels moved away from the constant the others
+share. Autocorrelation at each song's echo length was no help, because the lengths are set to the
+beat and the music correlates there anyway. So the echo was held back until a controlled test.
+
+`examples/echotest` builds two mono mixing-mode songs, each with one 20 ms hit and then 7.7 s of
+silence. `echo_on.med` has a normal echo of 200 ms at depth 1; `echo_off.med` has none. Both were
+recorded from OctaMEDPlayer ([22](22-emulation.md)). The loudness after the hit, relative to it:
+
+| After the hit | Original, echo on | This player | Original, echo off |
+|---|---|---|---|
+| +200 ms | 0.51 | 0.50 | 0 |
+| +400 ms | 0.27 | 0.25 | 0 |
+| +600 ms | 0.15 | 0.12 | 0 |
+| +800 ms | 0.08 | 0.06 | 0 |
+
+The original halves every 200 ms, exactly as the code reads. Its slightly higher figures sit on
+the recording's noise floor of 0.01 to 0.02 of the hit. So the echo was right all along, and the
+batch comparison was what misled: a strong echo smears a song, and the correlation and median
+level ratio that [26](26-batch.md) uses are not robust to it. The echo is applied now. Stereo
+separation is still read and not applied, and the cross echo is not checked by a recording of
+its own.
 
 ## Not yet done
 
-- Checking the echo against a recording of a crafted song, then applying it and the separation.
+- Applying the stereo separation, and a recording of a crafted cross-echo song.
