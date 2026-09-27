@@ -18,6 +18,10 @@ use crate::mmd::{Instrument, Module, Note, Sample, SampleData};
 /// Paula's PAL clock. Periods are divided into it to get a sampling rate.
 pub const PAL_CLOCK: f64 = 3_546_895.0;
 
+/// Voices kept past the song's tracks for notes played live, from a MIDI keyboard, so a live note
+/// never takes a voice the song is using. The original has no such thing: this is the editor's.
+pub const JAM_VOICES: usize = 8;
+
 /// Tick rate used for tempos 1-10.
 const VBLANK_HZ: f64 = 50.0;
 
@@ -519,6 +523,11 @@ pub struct Player {
     module: Module,
     sample_rate: f64,
     channels: Vec<Channel>,
+    /// How many of `channels` belong to the song; the rest are [`JAM_VOICES`].
+    song_tracks: usize,
+    /// The MIDI key each live voice is holding, `None` for a free one, and the voice to take next.
+    jam_keys: [Option<u8>; JAM_VOICES],
+    jam_next: usize,
     /// Block numbers in playing order.
     order: Vec<u16>,
 
@@ -744,12 +753,19 @@ impl Player {
         let mut player = Player {
             module,
             sample_rate: sample_rate as f64,
-            channels: (0..tracks)
+            channels: (0..tracks + JAM_VOICES)
                 .map(|t| Channel {
-                    pan: pans.get(t).copied().unwrap_or(0).clamp(-16, 16),
+                    pan: if t < tracks {
+                        pans.get(t).copied().unwrap_or(0).clamp(-16, 16)
+                    } else {
+                        0
+                    },
                     ..Channel::default()
                 })
                 .collect(),
+            song_tracks: tracks,
+            jam_keys: [None; JAM_VOICES],
+            jam_next: 0,
             order,
             position: 0,
             line: 0,
@@ -843,12 +859,78 @@ impl Player {
 
     /// Stop the song. Player_midi releases every held MIDI note on the way out (`0x0254`, which
     /// runs the per-track release at `0x01EA` over all 64 tracks).
-    fn stop(&mut self) {
+    ///
+    /// The song's voices fall silent with it. The live voices keep going: a stopped player still
+    /// renders, and plays whatever [`Player::jam_on`] gives it — which is how the editor plays a
+    /// MIDI keyboard with no song running.
+    pub fn stop(&mut self) {
         self.stopped = true;
         self.midi_out.append(&mut self.midi_queue);
         for track in 0..self.channels.len() {
             self.midi_release(track);
         }
+        self.jam_keys = [None; JAM_VOICES];
+        for channel in &mut self.channels[..self.song_tracks] {
+            channel.playing = false;
+        }
+    }
+
+    /// Play `note` (a MED note number, 1 is C-1) on instrument `slot` (1-based) now, for the
+    /// MIDI key `key`, until [`Player::jam_off`] for the same key. `velocity` (1-127) scales the
+    /// instrument's volume, and for a MIDI instrument that is the velocity sent, through the same
+    /// arithmetic as a note in the song.
+    pub fn jam_on(&mut self, key: u8, note: u8, slot: u8, velocity: u8) {
+        if slot == 0 || note == 0 {
+            return;
+        }
+        self.jam_off(key);
+        let index = self.jam_next;
+        self.jam_next = (index + 1) % JAM_VOICES;
+        let voice = self.song_tracks + index;
+        self.now = self.frames_done;
+        self.midi_release(voice);
+        self.channels[voice] = Channel::default();
+        self.jam_keys[index] = Some(key);
+
+        let slot = slot as usize - 1;
+        let instrument = self.instrument(slot).unwrap_or_default();
+        let volume =
+            (instrument.volume.min(MAX_VOLUME) as u16 * velocity.min(127) as u16 / 127) as u8;
+        if instrument.is_midi() {
+            let transposed =
+                note as i16 + instrument.transpose as i16 + self.module.song.play_transpose as i16;
+            self.channels[voice].instrument = slot;
+            self.channels[voice].volume = volume;
+            self.midi_note_on(voice, slot, instrument, transposed);
+            // Straight out, rather than at the end of a tick that a stopped song never ends.
+            self.midi_out.append(&mut self.midi_queue);
+            return;
+        }
+        self.trigger(
+            voice,
+            Note {
+                note,
+                instrument: slot as u8 + 1,
+                ..Note::default()
+            },
+        );
+        let rate = self.sample_rate;
+        let channel = &mut self.channels[voice];
+        channel.volume = volume;
+        // The step now, not at the next tick's commit: a live note should not wait a tick.
+        channel.step = PAL_CLOCK / channel.period.max(1) as f64 / rate;
+    }
+
+    /// Release the live note played for MIDI key `key`, if one is sounding.
+    pub fn jam_off(&mut self, key: u8) {
+        let Some(index) = self.jam_keys.iter().position(|k| *k == Some(key)) else {
+            return;
+        };
+        self.jam_keys[index] = None;
+        let voice = self.song_tracks + index;
+        self.now = self.frames_done;
+        self.midi_release(voice);
+        self.channels[voice].playing = false;
     }
 
     fn send_midi(&mut self, message: &[u8]) {
@@ -995,7 +1077,11 @@ impl Player {
     fn start_line(&mut self) {
         self.advance = Advance::Continue;
         let Some(block) = self.block() else {
+            // No block to play: stopped, silently — no MIDI releases, as before `stop` existed.
             self.stopped = true;
+            for channel in &mut self.channels[..self.song_tracks] {
+                channel.playing = false;
+            }
             return;
         };
         let (lines, tracks) = (block.lines as usize, block.tracks as usize);
@@ -1004,7 +1090,7 @@ impl Player {
             return;
         }
 
-        for track in 0..tracks.min(self.channels.len()) {
+        for track in 0..tracks.min(self.song_tracks) {
             let Some(note) = self.block().and_then(|b| b.note(self.line, track)) else {
                 continue;
             };
@@ -1686,6 +1772,13 @@ impl Player {
     /// Advance one tick of the sequencer.
     fn do_tick(&mut self) {
         if self.stopped {
+            // Only the live voices are left, and their synth programs still run.
+            for track in self.song_tracks..self.channels.len() {
+                if self.channels[track].synth {
+                    self.run_synth(track);
+                }
+            }
+            self.commit();
             return;
         }
         if self.tick == 0 {
@@ -1695,7 +1788,7 @@ impl Player {
             .block()
             .map(|b| b.tracks as usize)
             .unwrap_or(0)
-            .min(self.channels.len());
+            .min(self.song_tracks);
         for track in 0..tracks {
             // A deferred note is not triggered here: only 0x0F and 0x1F fire it, on their tick.
             if let Some(note) = self.block().and_then(|b| b.note(self.line, track)) {
@@ -1753,12 +1846,8 @@ impl Player {
 
     fn render_frames(&mut self, out: &mut [f32]) {
         out.fill(0.0);
-        // Once the song has stopped every later call is silence. Returning here rather than
-        // mixing whatever was still sounding is what keeps the output independent of how the
-        // caller chunks its buffers.
-        if self.stopped {
-            return;
-        }
+        // A stopped song keeps ticking and mixing: its own voices were silenced by `stop`, and
+        // the live ones may still be playing.
         let mut frame = 0;
         let frames = out.len() / 2;
         while frame < frames {
@@ -1767,9 +1856,6 @@ impl Player {
                 self.do_tick();
                 self.midi_out.append(&mut self.midi_queue);
                 self.frames_left += self.frames_per_tick;
-                if self.stopped {
-                    return;
-                }
             }
             let run = (self.frames_left.ceil() as usize)
                 .min(frames - frame)
@@ -2529,6 +2615,52 @@ pub(crate) mod tests {
             ..Note::default()
         };
         module
+    }
+
+    /// A live note plays on a stopped player, straight away, and stops when released.
+    #[test]
+    fn a_live_note_plays_with_the_song_stopped_until_released() {
+        let mut p = audible(44_100);
+        p.module.song.instruments[0].loop_start = 0;
+        p.module.song.instruments[0].loop_len = 128; // the whole sample, looped
+        p.stop();
+        let mut out = vec![0.0f32; 2 * 4096];
+        p.render(&mut out);
+        assert!(out.iter().all(|s| *s == 0.0), "stopped means silent");
+
+        p.jam_on(60, 25, 1, 127);
+        p.render(&mut out);
+        let first = out.iter().position(|s| *s != 0.0).expect("the note sounds") / 2;
+        assert!(first < 16, "and at once, not a tick later: frame {first}");
+        p.render(&mut out);
+        assert!(out.iter().any(|s| *s != 0.0), "a looped note holds");
+
+        p.jam_off(60);
+        p.render(&mut out);
+        assert!(out.iter().all(|s| *s == 0.0), "released");
+    }
+
+    /// A live note on a MIDI instrument goes out as a note-on, its velocity made from the
+    /// instrument's volume scaled by the key's velocity, and the release as `9n kk 00`.
+    #[test]
+    fn a_live_note_on_a_midi_instrument_is_sent() {
+        let mut p = Player::new(midi_module(), 44_100);
+        p.stop();
+        let mut recorder = crate::midi::Recorder::default();
+        let mut out = vec![0.0f32; 2 * 512];
+        p.render_midi(&mut out, &mut recorder);
+        recorder.events.clear();
+
+        p.jam_on(60, 25, 1, 64);
+        p.render_midi(&mut out, &mut recorder);
+        p.jam_off(60);
+        p.render_midi(&mut out, &mut recorder);
+        let sent: Vec<_> = recorder.events.into_iter().map(|(_, m)| m).collect();
+        // Volume 64 at velocity 64 is 32; times the full scale of 256, >> 7, less one: 63.
+        assert_eq!(
+            sent,
+            vec![vec![0xC2, 4], vec![0x92, 24, 63], vec![0x92, 24, 0]]
+        );
     }
 
     fn midi_of(module: Module, seconds: f32) -> Vec<Vec<u8>> {
