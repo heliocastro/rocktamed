@@ -4,11 +4,12 @@
 
 //! Render a module to a file. No audio device.
 //!
-//!     cargo run --bin rocktamed-render -- song.med out.wav [seconds]
+//!     cargo run --bin rocktamed-render -- song.med out.wav [seconds] [--loop]
 //!     cargo run --features flac --bin rocktamed-render -- song.med out.flac [seconds]
 //!
 //! The output format follows the extension. WAV needs nothing but the standard library; FLAC is
-//! behind the optional `flac` feature.
+//! behind the optional `flac` feature. `--loop` plays the song round again at its end, as the
+//! original player does, which is what a render compared against a recording of it wants.
 
 use std::process::ExitCode;
 
@@ -17,9 +18,11 @@ use rocktamed::{mmd::Module, replay::Player, wav};
 const RATE: u32 = 44_100;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let looping = args.iter().any(|a| a == "--loop");
+    args.retain(|a| a != "--loop");
     let [input, output, rest @ ..] = args.as_slice() else {
-        eprintln!("usage: rocktamed-render <module> <out.wav> [seconds]");
+        eprintln!("usage: rocktamed-render <module> <out.wav> [seconds] [--loop]");
         return ExitCode::FAILURE;
     };
     let seconds: f32 = rest.first().and_then(|s| s.parse().ok()).unwrap_or(30.0);
@@ -40,6 +43,7 @@ fn main() -> ExitCode {
     };
 
     let mut player = Player::new(module, RATE);
+    player.set_looping(looping);
     let mut samples = vec![0.0f32; (RATE as f32 * seconds) as usize * 2];
     player.render(&mut samples);
 
