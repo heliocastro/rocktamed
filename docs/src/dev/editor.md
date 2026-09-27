@@ -10,9 +10,20 @@ SPDX-License-Identifier: GPL-3.0-or-later
 cargo run --features gui,audio --bin rocktamed-edit -- song.med
 ```
 
-The module is optional: without one the editor starts empty, and *open…* in the toolbar loads
-one from a file dialog. It keeps the SoundFont and the MIDI input, and if there are unsaved edits
-it asks once, on the status line, before dropping them.
+The module is optional: without one the editor starts a new song. The toolbar has *new*,
+*open…*, *recent* (the last five songs opened or saved) and *save as…*. A new song has no file
+until it is saved, so its first *save* asks where to put it. Opening or starting a song keeps the
+SoundFont and the MIDI input, and with unsaved edits it asks once, on the status line, before
+dropping them. The song's name is the field at the top of the left panel, saved with the song.
+
+A new song is `MMD2`: one block of four tracks by 64 lines, at 125 BPM with four lines to the
+beat and six ticks to the line (`Module::new_song`). It is built as a file and parsed, so it saves
+like any module read from disk.
+
+The editor keeps what it remembers in a `settings` file: the recent songs and the MIDI input,
+which it connects again at start if the device is there. The file is in
+`~/Library/Application Support/rocktamed/` on macOS, `%APPDATA%\rocktamed\` on Windows, and
+`$XDG_CONFIG_HOME/rocktamed/` or `~/.config/rocktamed/` elsewhere.
 
 Built with `gui` alone the editor opens and edits; playback needs `audio` as well, and the toolbar
 says so when it is missing.
@@ -88,8 +99,11 @@ relocated structure left behind stay where they are, unreferenced.
 
 Instrument *settings* are written: loop start and length, MIDI channel and preset, volume and
 transpose. They are a fixed table of 63 eight-byte entries at the head of the song header, so they
-are patched in place like cells and never move. What still cannot change: the instruments' audio,
-block and sequence names, the song name and the annotation. Those are read, not written.
+are patched in place like cells and never move. The song name is written too,
+appended and pointed at from the extension block, which is added if the file has none. So are
+new samples: each appended whole, with the sample table appended afresh when it is too short or
+missing. What still cannot change: block, sequence and instrument names, and the annotation.
+Those are read, not written.
 
 Two refusals are deliberate, because a silently narrowed value is a changed song. `MMD0` gives a
 command four bits, so a command above `0x0F` in an `MMD0` module fails the save naming the block,
@@ -185,6 +199,14 @@ ever waits.
 
 Keys go down on the instrument current at that moment, and changing instrument while holding one
 does not move it.
+
+## New instruments
+
+*+ sample…* above the instrument list loads a WAV into the first free slot and makes it the
+current instrument. It has to be 16-bit, and it is mixed down to mono and kept at its own rate,
+so it plays at its recorded pitch only on the note whose Amiga period matches that rate. *+ MIDI*
+makes the first free slot a MIDI instrument on channel 1, for the instrument panel to set up. A
+new slot starts at full volume, with no loop and no transpose.
 
 ## What is not here
 

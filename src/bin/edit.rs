@@ -50,6 +50,9 @@ compile_error!("a MIDI keyboard plays through the audio device: build with gui,a
 #[path = "edit/keyboard.rs"]
 mod keyboard;
 
+#[path = "edit/settings.rs"]
+mod settings;
+
 /// The highest preset the song header can hold: the byte is read sign-extended, so 128 and up
 /// need the extension block's long preset.
 const HEADER_PRESETS: u16 = 127;
@@ -71,10 +74,10 @@ fn main() -> eframe::Result {
         }
         _ => None,
     };
-    // No module on the command line opens an empty editor, to open one from.
+    // No module on the command line starts a new song.
     let path = args.first().cloned().unwrap_or_default();
     let module = if path.is_empty() {
-        Module::empty(rocktamed::mmd::Format::Mmd0)
+        Module::new_song()
     } else {
         match read_module(&path) {
             Ok(module) => module,
@@ -92,8 +95,8 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         Box::new(move |_| {
-            #[allow(unused_mut)]
             let mut editor = Editor::new(module, path);
+            editor.restore(settings::path());
             #[cfg(feature = "sf2")]
             if let Some(font) = font {
                 editor.load_font(&font);
@@ -173,6 +176,11 @@ struct Editor {
     status: String,
     /// Opening another module was asked for once with unsaved edits; the next ask drops them.
     discard: bool,
+    /// A window title waiting for the next frame, which has the context to set it.
+    retitle: Option<String>,
+    /// What is remembered between runs, and where; no path, as in tests, remembers nothing.
+    settings: settings::Settings,
+    settings_path: Option<std::path::PathBuf>,
     #[cfg(feature = "audio")]
     transport: transport::Transport,
     #[cfg(feature = "sf2")]
@@ -202,6 +210,9 @@ impl Editor {
             structural: false,
             status: String::new(),
             discard: false,
+            retitle: None,
+            settings: settings::Settings::default(),
+            settings_path: None,
             #[cfg(feature = "audio")]
             transport: transport::Transport::default(),
             #[cfg(feature = "sf2")]
@@ -298,13 +309,19 @@ impl Editor {
                     .keyboard
                     .connect(&port, std::sync::Arc::clone(&self.transport.live))
                 {
-                    Ok(()) => self.status = format!("MIDI in: {port}"),
+                    Ok(()) => {
+                        self.status = format!("MIDI in: {port}");
+                        self.settings.midi_input = Some(port);
+                        self.remember();
+                    }
                     Err(e) => self.status = format!("cannot open {port}: {e}"),
                 }
                 self.idle();
             }
             Some(None) => {
                 self.keyboard.disconnect();
+                self.settings.midi_input = None;
+                self.remember();
                 self.idle();
             }
             None => {}
@@ -381,6 +398,81 @@ impl Editor {
         }
         self.structural = true;
         true
+    }
+
+    /// The first slot with neither a sample nor a MIDI channel, 0-based.
+    fn free_slot(&self) -> Option<usize> {
+        (0..rocktamed::mmd::NUM_INSTRUMENTS).find(|&i| {
+            self.module.samples.get(i).is_none_or(Option::is_none)
+                && self
+                    .module
+                    .song
+                    .instruments
+                    .get(i)
+                    .is_none_or(|s| !s.is_midi())
+        })
+    }
+
+    /// Make `slot` (0-based) the current instrument, with settings a new one should have: full
+    /// volume, no loop, no transpose.
+    fn take_slot(&mut self, slot: usize, midi_channel: u8) {
+        let instruments = &mut self.module.song.instruments;
+        if instruments.len() <= slot {
+            instruments.resize(slot + 1, Default::default());
+        }
+        instruments[slot] = rocktamed::mmd::Instrument {
+            loop_len: 1,
+            volume: 64,
+            midi_channel,
+            ..Default::default()
+        };
+        self.instrument = slot as u8 + 1;
+        self.structural = true;
+        #[cfg(feature = "audio")]
+        self.idle();
+    }
+
+    /// Load a 16-bit WAV, mixed down to mono, into the first free slot.
+    fn add_sample(&mut self, path: &Path) {
+        let Some(slot) = self.free_slot() else {
+            self.status = "all 63 instrument slots are in use".into();
+            return;
+        };
+        let (samples, _, channels) = match std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| rocktamed::wav::read_16(&bytes))
+        {
+            Ok(wav) => wav,
+            Err(e) => {
+                self.status = format!("cannot load {}: {e}", path.display());
+                return;
+            }
+        };
+        let channels = channels.max(1) as usize;
+        let mono = samples
+            .chunks(channels)
+            .map(|frame| {
+                let sum: f32 = frame.iter().sum();
+                (sum / frame.len() as f32 * 32767.0).round() as i16
+            })
+            .collect();
+        let samples = &mut self.module.samples;
+        if samples.len() <= slot {
+            samples.resize(slot + 1, None);
+        }
+        samples[slot] = Some(rocktamed::mmd::Sample::pcm16(mono));
+        self.take_slot(slot, 0);
+        self.status = format!("{} is instrument {:02X}", path.display(), slot + 1);
+    }
+
+    /// A MIDI instrument on channel 1 in the first free slot.
+    fn add_midi(&mut self) {
+        let Some(slot) = self.free_slot() else {
+            self.status = "all 63 instrument slots are in use".into();
+            return;
+        };
+        self.take_slot(slot, 1);
+        self.status = format!("instrument {:02X} is MIDI channel 1", slot + 1);
     }
 
     /// The panel for the current instrument slot: its MIDI channel, and its preset — by name from
@@ -637,15 +729,58 @@ impl Editor {
         self.revert(edit, edit.after);
     }
 
-    /// Replace the module with the one at `path`, keeping the SoundFont, the MIDI input and the
-    /// cursor settings. Unsaved edits are only dropped on the second ask.
-    fn open(&mut self, ctx: &egui::Context, path: &str) {
+    /// Read the settings from `path`, reconnect the MIDI input they name if it is there, and
+    /// remember to `path` from now on.
+    fn restore(&mut self, path: Option<std::path::PathBuf>) {
+        if let Some(path) = &path {
+            self.settings = settings::Settings::load(path);
+        }
+        self.settings_path = path;
+        if !self.path.is_empty() {
+            let path = self.path.clone();
+            self.settings.opened(&path);
+            self.remember();
+        }
+        #[cfg(feature = "midi-input")]
+        if let Some(name) = self.settings.midi_input.clone() {
+            if self.keyboard.ports().contains(&name) {
+                match self
+                    .keyboard
+                    .connect(&name, std::sync::Arc::clone(&self.transport.live))
+                {
+                    Ok(()) => self.status = format!("MIDI in: {name}"),
+                    Err(e) => self.status = format!("cannot open {name}: {e}"),
+                }
+                self.idle();
+            }
+        }
+    }
+
+    fn remember(&self) {
+        if let Some(path) = &self.settings_path {
+            if let Err(e) = self.settings.store(path) {
+                eprintln!("cannot keep settings in {}: {e}", path.display());
+            }
+        }
+    }
+
+    /// Unsaved edits are only dropped on the second ask: false the first time.
+    fn may_discard(&mut self, what: &str) -> bool {
         if self.dirty() && !self.discard {
             self.discard = true;
-            self.status = "unsaved edits: open again to discard them".into();
-            return;
+            self.status = format!("unsaved edits: {what} again to discard them");
+            return false;
         }
         self.discard = false;
+        true
+    }
+
+    /// Replace the module with the one at `path`, keeping the SoundFont, the MIDI input and the
+    /// cursor settings.
+    fn open(&mut self, path: &str) {
+        if !self.may_discard("open") {
+            return;
+        }
         let module = match read_module(path) {
             Ok(module) => module,
             Err(e) => {
@@ -653,11 +788,27 @@ impl Editor {
                 return;
             }
         };
+        self.replace(module, path.to_string());
+        self.settings.opened(path);
+        self.remember();
+        self.status = format!("opened {path}");
+    }
+
+    /// Start a new, empty song. It has no file until it is first saved.
+    fn new_song(&mut self) {
+        if !self.may_discard("new") {
+            return;
+        }
+        self.replace(Module::new_song(), String::new());
+        self.status = "new song".into();
+    }
+
+    fn replace(&mut self, module: Module, path: String) {
         #[cfg(feature = "audio")]
         self.transport.stop();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title(&module, path)));
+        self.retitle = Some(title(&module, &path));
         self.module = module;
-        self.path = path.to_string();
+        self.path = path;
         self.block = 0;
         self.follow = true;
         self.cursor = Cursor {
@@ -669,14 +820,34 @@ impl Editor {
         self.applied = 0;
         self.saved = Some(0);
         self.structural = false;
-        self.status = format!("opened {path}");
         #[cfg(feature = "audio")]
         self.idle();
     }
 
+    /// Ask where to save, then save there. The module keeps the new path.
+    fn save_as(&mut self) {
+        let name = Path::new(&self.path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "untitled.med".into());
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("MED module", &["med"])
+            .set_file_name(name)
+            .save_file()
+        else {
+            return;
+        };
+        let path = path.to_string_lossy().into_owned();
+        self.path = path.clone();
+        self.save();
+        self.settings.opened(&path);
+        self.remember();
+        self.retitle = Some(title(&self.module, &path));
+    }
+
     fn save(&mut self) {
         if self.path.is_empty() {
-            self.status = "nothing to save: open a module first".into();
+            self.save_as();
             return;
         }
         match self
@@ -1002,6 +1173,10 @@ impl eframe::App for Editor {
         for (key, modifiers) in keys {
             self.key(key, modifiers);
         }
+        if let Some(title) = self.retitle.take() {
+            root.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
         // What a key on the MIDI keyboard plays, read by its thread when the key goes down.
         #[cfg(feature = "audio")]
         {
@@ -1014,13 +1189,27 @@ impl eframe::App for Editor {
         egui::Panel::left("song")
             .default_size(260.0)
             .show(root, |ui| {
-                let song = &self.module.song;
                 ui.heading("Song");
-                ui.label(format!("{:?}", self.module.format));
-                ui.label(&self.path);
-                if let Some(name) = &self.module.name {
-                    ui.label(format!("name: {name}"));
+                let mut name = self.module.name.clone().unwrap_or_default();
+                let edited = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut name)
+                            .hint_text("song name")
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed();
+                if edited {
+                    self.module.name = (!name.is_empty()).then_some(name);
+                    self.structural = true;
+                    self.retitle = Some(title(&self.module, &self.path));
                 }
+                let song = &self.module.song;
+                ui.label(format!("{:?}", self.module.format));
+                ui.label(if self.path.is_empty() {
+                    "not saved yet"
+                } else {
+                    &self.path
+                });
                 ui.label(format!(
                     "tempo {} / {} ticks",
                     song.default_tempo, song.tempo2
@@ -1095,10 +1284,30 @@ impl eframe::App for Editor {
                 if self.instrument_state() != before {
                     self.idle();
                 }
-                let song = &self.module.song;
-
                 ui.separator();
-                ui.heading("Instruments");
+                ui.horizontal(|ui| {
+                    ui.heading("Instruments");
+                    if ui
+                        .button("+ sample…")
+                        .on_hover_text("load a 16-bit WAV into the first free slot")
+                        .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("WAV", &["wav", "WAV"])
+                            .pick_file()
+                        {
+                            self.add_sample(&path);
+                        }
+                    }
+                    if ui
+                        .button("+ MIDI")
+                        .on_hover_text("a MIDI instrument on channel 1 in the first free slot")
+                        .clicked()
+                    {
+                        self.add_midi();
+                    }
+                });
+                let song = &self.module.song;
                 egui::ScrollArea::vertical()
                     .id_salt("instruments")
                     .show(ui, |ui| {
@@ -1146,7 +1355,7 @@ impl eframe::App for Editor {
         }
 
         egui::Panel::top("transport").show(root, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 #[cfg(feature = "audio")]
                 {
                     let playing = self.transport.is_playing();
@@ -1182,6 +1391,9 @@ impl eframe::App for Editor {
                         .range(0..=16)
                         .prefix("step "),
                 );
+                if ui.button("new").clicked() {
+                    self.new_song();
+                }
                 if ui.button("open…").clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter(
@@ -1191,11 +1403,31 @@ impl eframe::App for Editor {
                         .add_filter("any file", &["*"])
                         .pick_file()
                     {
-                        self.open(ui.ctx(), &path.to_string_lossy());
+                        self.open(&path.to_string_lossy());
                     }
+                }
+                let mut recent = None;
+                ui.add_enabled_ui(!self.settings.recent.is_empty(), |ui| {
+                    ui.menu_button("recent", |ui| {
+                        for path in &self.settings.recent {
+                            let name = Path::new(path)
+                                .file_name()
+                                .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+                            if ui.button(name).on_hover_text(path).clicked() {
+                                recent = Some(path.clone());
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if let Some(path) = recent {
+                    self.open(&path);
                 }
                 if ui.button("save").clicked() {
                     self.save();
+                }
+                if ui.button("save as…").clicked() {
+                    self.save_as();
                 }
                 if ui
                     .add_enabled(self.applied > 0, egui::Button::new("undo"))
@@ -1405,10 +1637,60 @@ mod tests {
     #[test]
     fn a_failed_open_keeps_the_module() {
         let mut editor = editor();
-        editor.open(&egui::Context::default(), "/nonexistent/song.med");
+        editor.open("/nonexistent/song.med");
         assert_eq!(editor.path, "test");
         assert_eq!(editor.module.blocks.len(), 1);
         assert!(editor.status.starts_with("cannot open"));
+    }
+
+    /// A new instrument takes the first free slot and becomes the current one; a loaded WAV is
+    /// mixed to mono and saved with the song.
+    #[test]
+    fn new_instruments_take_free_slots_and_a_sample_is_saved() {
+        let mut editor = Editor::new(Module::new_song(), String::new());
+        editor.add_midi();
+        assert_eq!(editor.instrument, 1);
+        assert!(editor.module.song.instruments[0].is_midi());
+
+        let wav = std::env::temp_dir().join(format!("rocktamed-test-{}.wav", std::process::id()));
+        // Stereo, left and right apart: the mono mix is their mean.
+        std::fs::write(
+            &wav,
+            rocktamed::wav::stereo_16(&[0.5, -0.5, 0.25, 0.75], 44_100),
+        )
+        .unwrap();
+        editor.add_sample(&wav);
+        std::fs::remove_file(&wav).ok();
+        assert_eq!(
+            editor.instrument, 2,
+            "slot 1 is taken by the MIDI instrument"
+        );
+        assert!(editor.dirty());
+
+        let saved = Module::parse(&editor.module.save().unwrap()).unwrap();
+        match &saved.samples[1]
+            .as_ref()
+            .expect("the sample was saved")
+            .data
+        {
+            rocktamed::mmd::SampleData::Pcm16(d) => {
+                assert_eq!(d.len(), 2);
+                assert!(d[0].abs() <= 1 && (d[1] - 16383).abs() <= 1, "{d:?}");
+            }
+            other => panic!("expected 16-bit PCM, got {other:?}"),
+        }
+        assert!(saved.song.instruments[0].is_midi());
+        assert_eq!(saved.song.instruments[1].volume, 64);
+    }
+
+    #[test]
+    fn a_new_song_named_saves_its_name() {
+        let mut editor = editor();
+        editor.new_song();
+        assert!(editor.path.is_empty());
+        editor.module.name = Some("tune".into());
+        let saved = Module::parse(&editor.module.save().unwrap()).unwrap();
+        assert_eq!(saved.name.as_deref(), Some("tune"));
     }
 
     /// Unsaved edits are only dropped on the second ask.
@@ -1416,9 +1698,9 @@ mod tests {
     fn opening_over_unsaved_edits_asks_first() {
         let mut editor = editor();
         editor.key(egui::Key::Z, egui::Modifiers::NONE);
-        editor.open(&egui::Context::default(), "/nonexistent/song.med");
+        editor.open("/nonexistent/song.med");
         assert!(editor.status.starts_with("unsaved edits"));
-        editor.open(&egui::Context::default(), "/nonexistent/song.med");
+        editor.open("/nonexistent/song.med");
         assert!(
             editor.status.starts_with("cannot open"),
             "the second ask goes ahead"
