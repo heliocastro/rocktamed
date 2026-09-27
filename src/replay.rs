@@ -1866,7 +1866,7 @@ impl Player {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::mmd::tests::synthetic_mmd0;
 
@@ -2504,7 +2504,7 @@ mod tests {
 
     /// A module whose instrument 1 is a MIDI instrument: channel 3, preset 5, and two notes on
     /// track 0, a line apart.
-    fn midi_module() -> Module {
+    pub(crate) fn midi_module() -> Module {
         let mut module = Module::parse(&synthetic_mmd0()).expect("parse");
         module.song.instruments[0].midi_channel = 3;
         module.song.instruments[0].midi_preset = 5;

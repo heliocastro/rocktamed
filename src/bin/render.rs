@@ -7,6 +7,7 @@
 //!     cargo run --bin rocktamed-render -- song.med out.wav [seconds] [--loop]
 //!     cargo run --features flac --bin rocktamed-render -- song.med out.flac [seconds]
 //!     cargo run --bin rocktamed-render -- song.med out.mid [seconds]
+//!     cargo run --features sf2 --bin rocktamed-render -- song.med out.wav [seconds] --sf2 font.sf2
 //!
 //! The output format follows the extension. WAV needs nothing but the standard library; FLAC is
 //! behind the optional `flac` feature. `--loop` plays the song round again at its end, as the
@@ -22,8 +23,22 @@ fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let looping = args.iter().any(|a| a == "--loop");
     args.retain(|a| a != "--loop");
+    let font = match args.iter().position(|a| a == "--sf2") {
+        Some(at) if at + 1 < args.len() => {
+            let path = args.remove(at + 1);
+            args.remove(at);
+            Some(path)
+        }
+        Some(_) => {
+            eprintln!("--sf2 wants a SoundFont file");
+            return ExitCode::FAILURE;
+        }
+        None => None,
+    };
     let [input, output, rest @ ..] = args.as_slice() else {
-        eprintln!("usage: rocktamed-render <module> <out.wav|out.flac|out.mid> [seconds] [--loop]");
+        eprintln!(
+            "usage: rocktamed-render <module> <out.wav|out.flac|out.mid> [seconds] [--loop] [--sf2 font.sf2]"
+        );
         return ExitCode::FAILURE;
     };
     let seconds: f32 = rest.first().and_then(|s| s.parse().ok()).unwrap_or(30.0);
@@ -57,6 +72,11 @@ fn main() -> ExitCode {
             RATE,
             (samples.len() / 2) as u64,
         ))
+    } else if let Some(font) = &font {
+        match with_font(font, &mut player, &mut samples) {
+            Ok(()) => encode(output, &samples),
+            Err(e) => Err(format!("{font}: {e}")),
+        }
     } else {
         player.render(&mut samples);
         encode(output, &samples)
@@ -77,6 +97,18 @@ fn main() -> ExitCode {
         encoded.len()
     );
     ExitCode::SUCCESS
+}
+
+#[cfg(feature = "sf2")]
+fn with_font(path: &str, player: &mut Player, out: &mut [f32]) -> Result<(), String> {
+    let font = rocktamed::sf2::load(path)?;
+    rocktamed::sf2::Synth::new(&font, RATE)?.render(player, out);
+    Ok(())
+}
+
+#[cfg(not(feature = "sf2"))]
+fn with_font(_: &str, _: &mut Player, _: &mut [f32]) -> Result<(), String> {
+    Err("built without SoundFont support: rebuild with --features sf2".into())
 }
 
 /// Pick the format from the file extension.

@@ -273,11 +273,14 @@ backend below out of the replay core, and it keeps the core faithful: what it pr
    millisecond, and every note still held when the render stops released there. It makes every
    MIDI module playable by any sequencer, SoundFont player or DAW on the host with no code of ours
    in the audio path at all.
-3. **SoundFont (`.sf2`) playback, behind a `sf2` feature, with
-   [RustySynth](https://github.com/sinshu/rustysynth).** Pure Rust, MIT, no dependencies beyond
-   the standard library, built for both offline and real-time use — a `MidiSink` that forwards
-   events to it and mixes its output. Works in render, the player and the editor alike, on every
-   platform, with no native code. This is the backend most people will ever use.
+3. **SoundFont (`.sf2`) playback — done**, behind the `sf2` feature, with
+   [RustySynth](https://github.com/sinshu/rustysynth) (pure Rust, MIT). `sf2::Synth` is a
+   `MidiSink` that renders the font in pieces cut at each message's frame and adds it to the
+   player's mix, so a note starts on the frame it was sent whatever the buffer size. It works in
+   `rocktamed-render --sf2` and in the editor, which loads a font from a file dialog and picks
+   each MIDI instrument's preset from it by name ([The editor](docs/src/dev/editor.md)). Not
+   done: the font's level against the samples is RustySynth's default. The original has no
+   SoundFont to measure it against, so it wants a gain setting rather than a derived constant.
 4. **Plugin hosting, CLAP first, behind a `clap` feature, with
    [Clack](https://github.com/prokopyl/clack)'s `clack-host`.** CLAP is an open (MIT) plugin
    standard with a real-time model that matches this one: events carry sample offsets, processing
@@ -376,9 +379,9 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    name and the annotation, and undo for structural edits. Notes, block sizes, new blocks and the
    play order are all written now ([The editor](docs/src/dev/editor.md)); what is left is the
    part of the file `save` still only reads.
-5. **Phase 6, external instruments** — steps 1 and 2 are done: the MIDI stream matches the original
-   byte for byte, and `rocktamed-render` writes it as a Standard MIDI File. Next is step 3,
-   SoundFont playback. The MIDI pass's
+5. **Phase 6, external instruments** — steps 1 to 3 are done: the MIDI stream matches the original
+   byte for byte, `rocktamed-render` writes it as a Standard MIDI File, and SoundFonts play it
+   in render and the editor. Next is step 4, CLAP hosting. The MIDI pass's
    `0x10` and `0x31`–`0x3F` are still unimplemented, and program changes, bends and pressure want
    captured modules of their own.
 

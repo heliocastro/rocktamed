@@ -13,6 +13,8 @@ description = "Reimplementation of OctaMED SoundStudio"
 cpal = { version = "0.18.2", optional = true }
 eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "wgpu"], optional = true }
 flacenc = { version = "0.5.1", optional = true }
+rfd = { version = "0.17.2", optional = true }
+rustysynth = { version = "1.3.6", optional = true }
 
 [features]
 # Audio output is optional: the replay core, its tests and the offline renderer need no device
@@ -21,8 +23,11 @@ audio = ["dep:cpal"]
 # FLAC output is optional for the same reason: WAV needs nothing but the standard library.
 flac = ["dep:flacenc"]
 # The editor. See PLAN.md, Phase 5, for why egui and not a retained-mode toolkit.
-gui = ["dep:eframe"]
+gui = ["dep:eframe", "dep:rfd"]
 eframe = ["dep:eframe"]
+# SoundFont playback for MIDI instruments, with RustySynth (MIT, pure Rust). See PLAN.md, Phase 6.
+# The editor loads one through a native file dialog, which is why gui brings rfd.
+sf2 = ["dep:rustysynth"]
 
 [[bin]]
 name = "rocktamed-render"
