@@ -31,7 +31,54 @@ const SCRATCH: usize = 1024;
 /// rather than allocated for on the audio thread.
 const EVENTS: usize = 1024;
 
-/// The installed VST3 plugins that are instruments. Slow: every plugin is loaded to be read.
+/// An installed instrument, as a scan reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub name: String,
+    pub vendor: String,
+    pub path: String,
+}
+
+impl Found {
+    /// One line of a scan's output: name, vendor and path, tab-separated.
+    pub fn line(&self) -> String {
+        format!("{}\t{}\t{}", self.name, self.vendor, self.path)
+    }
+
+    pub fn parse(line: &str) -> Option<Self> {
+        let mut parts = line.splitn(3, '\t');
+        let (name, vendor, path) = (parts.next()?, parts.next()?, parts.next()?);
+        Some(Found {
+            name: name.into(),
+            vendor: vendor.into(),
+            path: path.into(),
+        })
+    }
+}
+
+/// Scan for instruments in a process of its own: `program` run with `--scan-vst3`, which is
+/// expected to print [`Found::line`]s and exit.
+///
+/// Scanning loads and unloads every plugin, and a plugin that leaves something behind when it
+/// is unloaded takes down whatever process it was loaded in. Arturia's Wurli V2 does: it leaves a
+/// run-loop callback that fires after the plugin is gone, and crashed the editor twice. Only the
+/// scanning process dies now, and whatever it listed before dying is kept.
+pub fn scan_isolated(program: &Path) -> Vec<Found> {
+    let Ok(output) = std::process::Command::new(program)
+        .arg("--scan-vst3")
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(Found::parse)
+        .collect()
+}
+
+/// The installed VST3 plugins that are instruments. Slow: every plugin is loaded to be read, in
+/// this process — see [`scan_isolated`] for why the editor does not call this itself.
 pub fn instruments() -> Vec<PluginInfo> {
     let mut found: Vec<_> = vst3_host::simple::discover_plugins()
         .unwrap_or_default()
@@ -126,5 +173,21 @@ impl MidiSink for Synth {
             bytes[..len].copy_from_slice(&message[..len]);
             self.events.push((frame, bytes, len as u8));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_line_survives_the_round_trip() {
+        let found = Found {
+            name: "Mini V3".into(),
+            vendor: "Arturia".into(),
+            path: "/Library/Audio/Plug-Ins/VST3/Mini V3.vst3".into(),
+        };
+        assert_eq!(Found::parse(&found.line()), Some(found));
+        assert_eq!(Found::parse("not a line"), None);
     }
 }

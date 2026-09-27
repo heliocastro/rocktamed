@@ -65,8 +65,8 @@ const HEADER_PRESETS: u16 = 127;
 #[cfg(feature = "vst3")]
 #[derive(Default)]
 struct Plugins {
-    found: Vec<rocktamed::vst3::PluginInfo>,
-    scanning: Option<std::sync::mpsc::Receiver<Vec<rocktamed::vst3::PluginInfo>>>,
+    found: Vec<rocktamed::vst3::Found>,
+    scanning: Option<std::sync::mpsc::Receiver<Vec<rocktamed::vst3::Found>>>,
     loading: Option<(
         String,
         std::sync::mpsc::Receiver<Result<rocktamed::vst3::Synth, String>>,
@@ -85,6 +85,24 @@ struct Font {
 
 fn main() -> eframe::Result {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // The editor runs itself this way to scan for plugins in a process of its own: see
+    // rocktamed::vst3::scan_isolated.
+    #[cfg(feature = "vst3")]
+    if args.first().map(String::as_str) == Some("--scan-vst3") {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        for info in rocktamed::vst3::instruments() {
+            let found = rocktamed::vst3::Found {
+                name: info.name,
+                vendor: info.vendor,
+                path: info.path.to_string_lossy().into_owned(),
+            };
+            // Flushed a line at a time, so what was found survives a plugin crashing the scan.
+            let _ = writeln!(out, "{}", found.line());
+            let _ = out.flush();
+        }
+        std::process::exit(0);
+    }
     let font = match args.iter().position(|a| a == "--sf2") {
         Some(at) if at + 1 < args.len() => {
             let font = args.remove(at + 1);
@@ -596,11 +614,16 @@ impl Editor {
                     .on_hover_text("find the installed VST3 instruments; takes a while")
                     .clicked()
                 {
-                    let (send, receive) = std::sync::mpsc::channel();
-                    std::thread::spawn(move || {
-                        let _ = send.send(rocktamed::vst3::instruments());
-                    });
-                    self.plugins.scanning = Some(receive);
+                    match std::env::current_exe() {
+                        Ok(program) => {
+                            let (send, receive) = std::sync::mpsc::channel();
+                            std::thread::spawn(move || {
+                                let _ = send.send(rocktamed::vst3::scan_isolated(&program));
+                            });
+                            self.plugins.scanning = Some(receive);
+                        }
+                        Err(e) => self.status = format!("cannot scan: {e}"),
+                    }
                 }
             } else {
                 let current = self
@@ -620,7 +643,7 @@ impl Editor {
                             picked = Some(None);
                         }
                         for info in &self.plugins.found {
-                            let path = info.path.to_string_lossy().into_owned();
+                            let path = info.path.clone();
                             let on = self
                                 .plugins
                                 .loaded

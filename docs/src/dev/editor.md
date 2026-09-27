@@ -181,7 +181,11 @@ cargo run --release --features gui,audio,sf2,midi-input,vst3 --bin rocktamed-edi
 Built with `vst3`, the instrument panel has *scan VST3*. It finds the installed VST3
 instruments through [vst3-host](https://github.com/HelgeSverre/rust-vst3-host), which keeps
 VST3's COM behind a safe API. Scanning loads every plugin to read it, so it takes a while (about
-20 seconds for 30 plugins) and runs on a thread of its own. The list then picks one, which loads
+20 seconds for 30 plugins). It runs in a separate process, the editor itself started with
+`--scan-vst3`, which prints what it finds and exits. That is because a plugin can crash whatever
+loaded it just by being loaded and unloaded. Arturia's Wurli V2 leaves a run-loop callback behind
+that fires once it is gone, and it crashed the editor twice before the scan moved out. The
+editor keeps whatever the helper listed before any crash. The list then picks one, which loads
 on a thread too, at the output device's rate. Once it has loaded, it plays every MIDI instrument
 in the song and the keyboard's notes, in place of the SoundFont. *editor* opens the plugin's own
 window, which is where a plugin like Arturia's chooses its sound. The plugin is remembered in the
