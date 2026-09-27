@@ -587,8 +587,9 @@ enum MixPan {
     /// Bit 0 without bit 1: each voice on one side only, alternating as Paula's did — which is
     /// why the volume tables divide by half the channel count in this mode.
     Stereo,
-    /// Bits 0 and 1: each track's own pan. Centre is full level on both sides — the centre
-    /// routine writes one value to both — and a pan towards one side takes the other down.
+    /// Bits 0 and 1: each track's own pan, linearly from half level on both sides at centre to
+    /// full level on one side at either end. `0x36A4` picks the tables as `(16 ∓ pan) * vol / 32`
+    /// and the centre routine `0x36FC` as `vol / 2`.
     Free,
 }
 
@@ -611,11 +612,11 @@ impl MixPan {
                 0 | 3 => (1.0, 0.0),
                 _ => (0.0, 1.0),
             },
-            // ponytail: linear. The mixer blends through a byte table at 0x377E whose exact law
-            // is not established (docs/src/re/14-mixing-loop.md); only its end points are.
+            // The table choice rounds to a multiple of 32 before dividing (`andi.w #$ffe0`),
+            // which this does not reproduce; it moves a voice by at most one volume step.
             MixPan::Free => {
                 let p = pan.clamp(-16, 16) as f32;
-                (((16.0 - p) / 16.0).min(1.0), ((16.0 + p) / 16.0).min(1.0))
+                ((16.0 - p) / 32.0, (16.0 + p) / 32.0)
             }
         }
     }
@@ -2691,11 +2692,11 @@ mod tests {
         assert_eq!(MixPan::Stereo.gains(1, 0), (0.0, 1.0));
         assert_eq!(
             MixPan::Free.gains(0, 0),
-            (1.0, 1.0),
-            "centre is full on both sides"
+            (0.5, 0.5),
+            "centre is half on both sides, 0x36FC"
         );
         assert_eq!(MixPan::Free.gains(0, -16), (1.0, 0.0));
-        assert_eq!(MixPan::Free.gains(0, 8), (0.5, 1.0));
+        assert_eq!(MixPan::Free.gains(0, 8), (0.25, 0.75));
     }
 
     /// The program is sent when it changes, not with every note.
