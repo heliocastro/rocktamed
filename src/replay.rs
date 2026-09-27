@@ -558,8 +558,10 @@ pub struct Player {
     frames_per_tick: f64,
 
     /// Echo attenuation as a right shift, 1 (loudest) to 6, or `None` when unset. Set by command
-    /// `0x2F` with an `0xEx` argument. Not applied: see `docs/src/re/15-echo.md`.
+    /// `0x2F` with an `0xEx` argument; until then the song header's depth applies.
     echo_shift: Option<u8>,
+    /// The mixer's echo, when the song asks for one: see [`Echo`].
+    echo: Option<Echo>,
     /// Stereo separation, −4…+4, set by command `0x2F` with a `0xDx` argument. Not applied.
     /// The original stores it in the song header's `mix_stereosep`, and the echo depth beside it
     /// in `mix_echodepth`, so a module can arrive with both already set.
@@ -642,6 +644,52 @@ impl MixPan {
                 let p = pan.clamp(-16, 16) as f32;
                 ((16.0 - p) / 32.0, (16.0 + p) / 32.0)
             }
+        }
+    }
+}
+
+/// The mixer's echo, a feedback delay on the mixed output (`Player_mix` `0x3ECC`).
+///
+/// OctaMEDPlayer allocates it when a mixing-mode song's `mix_echotype` is 1 or 2, as
+/// `mix_echolen` milliseconds at the mixing rate (its `0xB5FE`). Each output frame then gets the
+/// buffered frame from that long ago added in, shifted right by the depth, and the sum written
+/// back to the buffer, so every repeat is attenuated by the same shift again. Type 2 crosses the
+/// sides: left takes the delayed right and right the delayed left. docs/src/re/15-echo.md.
+#[derive(Debug, Clone)]
+struct Echo {
+    buffer: Vec<f32>,
+    at: usize,
+    cross: bool,
+}
+
+impl Echo {
+    fn of(song: &crate::mmd::Song, rate: f64) -> Option<Self> {
+        let mixing = song.flags2 & 0x80 != 0 && song.mix_channels != 0;
+        if !mixing || !matches!(song.mix_echo_type, 1 | 2) || song.mix_echo_len == 0 {
+            return None;
+        }
+        let frames = ((song.mix_echo_len as f64 * rate / 1000.0) as usize).max(1);
+        Some(Echo {
+            buffer: vec![0.0; frames * 2],
+            at: 0,
+            cross: song.mix_echo_type == 2,
+        })
+    }
+
+    fn apply(&mut self, out: &mut [f32], shift: u8) {
+        // `asr.w d6`: a right shift. The mixer masks nothing, but the depth is only ever 1 to 6.
+        let gain = 1.0 / (1u32 << shift.min(15)) as f32;
+        for pair in out.as_chunks_mut::<2>().0 {
+            let delayed = &mut self.buffer[self.at * 2..self.at * 2 + 2];
+            let (from_left, from_right) = if self.cross {
+                (delayed[1], delayed[0])
+            } else {
+                (delayed[0], delayed[1])
+            };
+            pair[0] += from_left * gain;
+            pair[1] += from_right * gain;
+            delayed.copy_from_slice(pair);
+            self.at = (self.at + 1) % (self.buffer.len() / 2);
         }
     }
 }
@@ -792,6 +840,7 @@ impl Player {
             // Both settings have a home in the MMD2/MMD3 song header, so a module can arrive
             // with them set; command 0x2F writes the same storage.
             echo_shift: None,
+            echo: None,
             separation: 0,
             advance: Advance::Continue,
             line_delay: 0,
@@ -816,6 +865,7 @@ impl Player {
         };
         player.mix_volume = MixVolume::of(&player.module.song);
         player.mix_pan = MixPan::of(&player.module.song);
+        player.echo = Echo::of(&player.module.song, player.sample_rate);
         // The preset table as `0x1CB6` fills it: the header byte, sign-extended by `ext.w`, and
         // replaced outright by the extension entry's long preset wherever the entry is long
         // enough to have one — zero included. Ignoring that sent a program change the original
@@ -1038,7 +1088,7 @@ impl Player {
 
     /// Echo attenuation, as the right shift the original mixer applies to the delayed signal.
     /// `None` until a module sets it. The delay length itself is allocated by the editor and is
-    /// not in the replay overlays, so no echo is applied — see `docs/src/re/15-echo.md`.
+    /// Applied by the mixer's echo, when the song has one (`docs/src/re/15-echo.md`).
     pub fn echo_shift(&self) -> Option<u8> {
         self.echo_shift
     }
@@ -1951,6 +2001,10 @@ impl Player {
                 .min(frames - frame)
                 .max(1);
             self.mix(&mut out[frame * 2..(frame + run) * 2]);
+            if let Some(echo) = &mut self.echo {
+                let shift = self.echo_shift.unwrap_or(self.module.song.mix_echo_depth);
+                echo.apply(&mut out[frame * 2..(frame + run) * 2], shift);
+            }
             self.frames_left -= run as f64;
             frame += run;
         }
@@ -2243,6 +2297,84 @@ pub(crate) mod tests {
         }
         // Volume, then the slide is armed, then it decays two a tick and the program holds.
         assert_eq!(seen, vec![64, 64, 62, 60, 58, 56], "got {seen:?}");
+    }
+
+    /// An impulse through a 10 ms echo at depth 1 comes back after 441 frames at half, and
+    /// again at a quarter: a feedback delay.
+    #[test]
+    fn the_echo_repeats_an_impulse_halving_each_time() {
+        let song = crate::mmd::Song {
+            flags2: 0x80,
+            mix_channels: 4,
+            mix_echo_type: 1,
+            mix_echo_len: 10,
+            ..Default::default()
+        };
+        let mut echo = Echo::of(&song, 44_100.0).expect("echo on");
+        let mut out = vec![0.0f32; 2 * 1000];
+        out[0] = 1.0;
+        out[1] = 0.5;
+        echo.apply(&mut out, 1);
+        assert_eq!((out[882], out[883]), (0.5, 0.25), "one delay later, half");
+        assert_eq!((out[1764], out[1765]), (0.25, 0.125), "two, a quarter");
+        assert_eq!(out[2..882].iter().filter(|s| **s != 0.0).count(), 0);
+    }
+
+    #[test]
+    fn a_cross_echo_swaps_the_sides() {
+        let song = crate::mmd::Song {
+            flags2: 0x80,
+            mix_channels: 4,
+            mix_echo_type: 2,
+            mix_echo_len: 10,
+            ..Default::default()
+        };
+        let mut echo = Echo::of(&song, 44_100.0).unwrap();
+        let mut out = vec![0.0f32; 2 * 1000];
+        out[0] = 1.0;
+        echo.apply(&mut out, 1);
+        assert_eq!(
+            (out[882], out[883]),
+            (0.0, 0.5),
+            "the left repeats on the right"
+        );
+        assert_eq!((out[1764], out[1765]), (0.25, 0.0), "and back");
+    }
+
+    #[test]
+    fn no_echo_outside_mixing_mode_or_when_off() {
+        let on = crate::mmd::Song {
+            flags2: 0x80,
+            mix_channels: 4,
+            mix_echo_type: 1,
+            mix_echo_len: 10,
+            ..Default::default()
+        };
+        assert!(Echo::of(&on, 44_100.0).is_some());
+        assert!(Echo::of(
+            &crate::mmd::Song {
+                flags2: 0,
+                ..on.clone()
+            },
+            44_100.0
+        )
+        .is_none());
+        assert!(Echo::of(
+            &crate::mmd::Song {
+                mix_echo_type: 0,
+                ..on.clone()
+            },
+            44_100.0
+        )
+        .is_none());
+        assert!(Echo::of(
+            &crate::mmd::Song {
+                mix_echo_len: 0,
+                ..on
+            },
+            44_100.0
+        )
+        .is_none());
     }
 
     /// A synthetic instrument whose volume program is `program`, with one waveform of 128 bytes
