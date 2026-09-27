@@ -226,6 +226,85 @@ The viewer comes first deliberately: it puts every part of the parser in front o
 which is the one kind of check 679 automated renders cannot give. Nothing in it edits anything, so
 a bug in it cannot damage a module.
 
+### Phase 6 — external instruments: SoundFont and plugins (planned)
+
+OctaMED already has the idea this needs. An instrument slot with a MIDI channel set is a voice the
+module does not carry: `Player_midi` turns its notes into MIDI bytes and pushes them out of Paula's
+UART ([18](docs/src/re/18-midi-pass.md)), and whatever is on the other end of the cable makes the
+sound. Rocktamed mutes those slots today. This phase puts something on the end of the cable.
+
+**What the corpus says first.** Not one of the 679 modules declares a MIDI instrument. So nothing
+here fixes a song anyone has; it is for songs written in the editor from now on, and for the one
+optional extra below. It also means there is no test material, which shapes step 1.
+
+**The seam is the MIDI byte stream, not an instrument API.** The replay emits exactly what the
+original would have sent — note on and off from the MIDI pass, program change `0x1C`, the
+controllers and pitch bend of [17](docs/src/re/17-midi-commands.md) and
+[18](docs/src/re/18-midi-pass.md), running status and all — each stamped with the output frame it
+belongs to:
+
+```rust
+pub trait MidiSink {
+    /// `frame` is the offset into the block being rendered. Called from the audio thread:
+    /// no allocation, no locking, no I/O.
+    fn event(&mut self, frame: u32, bytes: &[u8]);
+    /// Mix whatever the sink synthesises for this block into `out`.
+    fn render(&mut self, out: &mut [f32]);
+}
+```
+
+One trait, because there is one kind of thing on the other end of a MIDI cable. It keeps every
+backend below out of the replay core, and it keeps the core faithful: what it produces is what
+`Player_midi` produced, not a reinterpretation of it.
+
+**Steps, each one shippable and checked on its own:**
+
+1. **Emit the stream and verify it byte for byte against the original.** FS-UAE can put the
+   Amiga's serial port on a TCP socket (`serial_port = tcp://…`), so the harness from
+   [22](docs/src/re/22-emulation.md) can record exactly what `Player_midi` sends while
+   OctaMEDPlayer plays. The test modules have to be built — the corpus has none — by setting MIDI
+   channels on instrument slots, which means teaching `Module::save` to write the instrument
+   table, the first of the "still only read" parts it would learn. This step alone replaces a
+   documented guess with a byte-exact check, which is the strongest verification anything in this
+   project has had.
+2. **Standard MIDI file export.** `rocktamed-render song.med out.mid`. A few dozen lines of the
+   standard library, and it makes every MIDI module playable by any sequencer, SoundFont player or
+   DAW on the host with no code of ours in the audio path at all. Cheapest possible proof that the
+   stream is useful.
+3. **SoundFont (`.sf2`) playback, behind a `sf2` feature, with
+   [RustySynth](https://github.com/sinshu/rustysynth).** Pure Rust, MIT, no dependencies beyond
+   the standard library, built for both offline and real-time use — a `MidiSink` that forwards
+   events to it and mixes its output. Works in render, the player and the editor alike, on every
+   platform, with no native code. This is the backend most people will ever use.
+4. **Plugin hosting, CLAP first, behind a `clap` feature, with
+   [Clack](https://github.com/prokopyl/clack)'s `clack-host`.** CLAP is an open (MIT) plugin
+   standard with a real-time model that matches this one: events carry sample offsets, processing
+   happens in fixed blocks. Hosting is the hard part of this phase rather than the audio: plugins
+   are native libraries that can crash the host, want their own GUI window, and have to be found
+   on disk. The editor runs them in-process first; out-of-process hosting waits until a plugin
+   actually takes the editor down.
+5. **VST3, behind a `vst3` feature.** Steinberg moved the VST 3 SDK to the MIT licence with 3.8
+   in October 2025, so the licensing obstacle that used to rule it out has gone and it sits beside
+   this project's GPL without trouble. It comes after CLAP only because the Rust bindings are less
+   mature and the COM-style API is more work; the `MidiSink` in front of it is the same. **VST2 is
+   out of scope for good:** its SDK has not been licensable since 2018.
+
+**Where the mapping lives.** A MIDI slot says "channel 3, preset 12"; something has to say "channel
+3 is this `.sf2`, bank 0" or "channel 3 is this plugin, with this state". That is not in the MMD
+format and must not be smuggled into it — OctaMED would not know what to do with it, and a module
+saved by Rocktamed has to stay a module OctaMED can open. It goes in a sidecar next to the module,
+`song.med.instruments`, which a module without one simply does not need.
+
+**The optional extra: replacing a sampled instrument.** With a sink in place, pointing a *Paula*
+instrument slot at a SoundFont preset instead of its sample is a small step in the code and a
+large one for the song, because it stops being the song as written. It is an editor feature,
+opt-in per slot, stored in the same sidecar, and it is never the default: the default is always
+what OctaMED would have played.
+
+**What this phase does not do.** Emulate a particular MIDI module of the period — an MT-32, an SC-55
+— whose sound these songs may originally have been written against. A SoundFont of one is the
+user's to choose.
+
 ## Documentation
 
 The book lives in `docs/`, built with `mdbook` (MPL-2.0):
@@ -293,6 +372,9 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    name and the annotation, and undo for structural edits. Notes, block sizes, new blocks and the
    play order are all written now ([The editor](docs/src/dev/editor.md)); what is left is the
    part of the file `save` still only reads.
+5. **Phase 6, external instruments** — see the phase above; step 1 (emit the MIDI stream and check
+   it byte for byte against the original over FS-UAE's serial socket) comes first, and it needs
+   `save` to write the instrument table, which is item 4's first piece.
 
 ## Test material
 

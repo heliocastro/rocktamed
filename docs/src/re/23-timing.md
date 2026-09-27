@@ -112,13 +112,22 @@ Three separate things are in that, and only the last of them is a defect in the 
 - **Ours stops at the end of the song; the original loops.** OctaMEDPlayer plays the song round
   again, our renderer fills the rest of its thirty seconds with silence, and ten seconds of
   silence against ten seconds of music is most of what dragged the correlation to 0.05.
-- **A constant level difference of about 1.5x**, which is a question of output gain, not of notes.
+- **A constant level difference of about 1.5x.** That was measured through a loopback whose
+  sliders were at whatever they were, and is not evidence ([22](22-emulation.md) has the fix).
+  At unity gain it is **1.63x**, steady across the whole recording — and even that is a property of
+  FS-UAE's Paula mix, not of OctaMED's replay, so it is not something to tune this player
+  towards.
 - **Correlation of 0.28 over the nineteen seconds where both are playing**, with per-window values
   between 0.0 and 0.6 and best-lag estimates that jump by half a second between windows. This
   module puts a note on every other line of one track for its whole length, so the envelope
   repeats every 200 ms and the correlation surface has a row of near-equal peaks: the lag estimate
   aliases between them. Envelope correlation is a weak instrument on a module this repetitive, and
   the honest reading is that it neither confirms nor contradicts.
+
+With `rocktamed-render --loop` the comparison covers the whole recording instead of half of it,
+and the structure lines up across the loop point as well as inside it: both recordings dip at
+13–19 s and again at 33–39 s, at unity gain, at a steady 1.63x. The envelope correlation stays at
+0.26, for the aliasing reason above.
 
 An earlier version of this entry said the original had dynamics where ours was flat, and that
 something must be sounding here that stops there. **That was wrong**, and it was wrong because the

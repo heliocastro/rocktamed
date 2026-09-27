@@ -75,9 +75,20 @@ fi
 # no device option of its own, so recording means making BlackHole the default for the duration.
 # The old device is put back on the way out, including when the run fails.
 restore=""
+restore_input=""
+volumes=""
 if [ -n "$record" ] && command -v SwitchAudioSource > /dev/null; then
     restore=$(SwitchAudioSource -c -t output)
+    restore_input=$(SwitchAudioSource -c -t input)
     SwitchAudioSource -t output -s "BlackHole 2ch" > /dev/null
+    SwitchAudioSource -t input -s "BlackHole 2ch" > /dev/null
+    # Unity gain both ways, or the recording is quieter than what played by however far the two
+    # sliders happen to be down. They come back from a coreaudiod restart at whatever it likes —
+    # 31% and 27% once — and that cost 60 dB. Levels measured through a loopback that is not at
+    # unity are not evidence of anything.
+    volumes=$(osascript -e 'set v to get volume settings' \
+        -e 'return (output volume of v as text) & " " & (input volume of v as text)')
+    osascript -e 'set volume output volume 100' -e 'set volume input volume 100'
 elif [ -n "$record" ]; then
     current=$(system_profiler SPAudioDataType 2>/dev/null |
         grep -B 20 "Default Output Device: Yes" | grep -E "^ {8}[A-Za-z].*:$" | tail -1 |
@@ -108,7 +119,12 @@ rm -f "$here/dh0/STARTED" "$here/dh0/EXITED" "$here"/dh0/*.uaem
 emulator=$!
 cleanup() {
     kill $emulator 2>/dev/null || true
+    if [ -n "$volumes" ]; then
+        read -r out_volume in_volume <<< "$volumes"
+        osascript -e "set volume output volume $out_volume" -e "set volume input volume $in_volume" || true
+    fi
     [ -n "$restore" ] && SwitchAudioSource -t output -s "$restore" > /dev/null 2>&1
+    [ -n "$restore_input" ] && SwitchAudioSource -t input -s "$restore_input" > /dev/null 2>&1
     return 0
 }
 trap cleanup EXIT

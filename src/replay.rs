@@ -538,6 +538,8 @@ pub struct Player {
     loop_line: usize,
     loop_count: u8,
     stopped: bool,
+    /// Go round again at the end of the song rather than stopping, as OctaMEDPlayer does.
+    looping: bool,
 }
 
 impl Player {
@@ -575,6 +577,7 @@ impl Player {
             loop_line: 0,
             loop_count: 0,
             stopped: false,
+            looping: false,
         };
         player.set_tempo(tempo);
         player
@@ -582,6 +585,24 @@ impl Player {
 
     pub fn is_stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Play the song round again when it ends, rather than stopping.
+    ///
+    /// The original player loops, so a recording of it keeps going where a render that stops
+    /// falls silent — and comparing music against silence is comparing nothing
+    /// (docs/src/re/23-timing.md). `0FFE` still stops: that one is the song asking to.
+    pub fn set_looping(&mut self, looping: bool) {
+        self.looping = looping;
+    }
+
+    /// Past the last entry of the order: round again, or stop.
+    fn off_the_end(&mut self) {
+        if self.looping && !self.order.is_empty() {
+            self.position = 0;
+        } else {
+            self.stopped = true;
+        }
     }
 
     /// Where playback has reached.
@@ -683,7 +704,7 @@ impl Player {
         self.position += 1;
         self.line = 0;
         if self.position >= self.order.len() {
-            self.stopped = true;
+            self.off_the_end();
         }
     }
 
@@ -701,7 +722,7 @@ impl Player {
                 self.position += 1;
                 self.line = line as usize;
                 if self.position >= self.order.len() {
-                    self.stopped = true;
+                    self.off_the_end();
                 }
                 return;
             }
@@ -709,7 +730,7 @@ impl Player {
                 self.position = position as usize;
                 self.line = 0;
                 if self.position >= self.order.len() {
-                    self.stopped = true;
+                    self.off_the_end();
                 }
                 return;
             }
@@ -1968,6 +1989,42 @@ mod tests {
             "it moved on to the second entry"
         );
         assert!(!player.is_stopped(), "and the song did not stop");
+    }
+
+    /// A looping player goes round again where a plain one stops, and `0FFE` stops either.
+    #[test]
+    fn looping_goes_round_again_at_the_end_of_the_song() {
+        let module = Module::parse(&synthetic_mmd0()).expect("parse");
+        // The fixture is one 2-line block at about 120 ms a line; two seconds is several songs.
+        let mut buffer = vec![0.0f32; 2 * 44_100 * 2];
+
+        let mut plain = Player::new(module.clone(), 44_100);
+        plain.render(&mut buffer);
+        assert!(plain.is_stopped());
+
+        let mut looping = Player::new(module.clone(), 44_100);
+        looping.set_looping(true);
+        looping.render(&mut buffer);
+        assert!(!looping.is_stopped(), "still playing after several passes");
+        assert_eq!(
+            looping.playhead().order,
+            0,
+            "one entry, so it is always the first"
+        );
+
+        let mut stop = module;
+        stop.blocks[0].notes[0] = Note {
+            command: 0x0F,
+            data: 0xFE,
+            ..Note::default()
+        };
+        let mut asked = Player::new(stop, 44_100);
+        asked.set_looping(true);
+        asked.render(&mut buffer);
+        assert!(
+            asked.is_stopped(),
+            "0FFE is the song asking to stop, and looping obeys it"
+        );
     }
 
     /// `0FFE` is the one that stops.

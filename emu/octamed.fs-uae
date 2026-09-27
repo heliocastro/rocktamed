@@ -34,6 +34,11 @@ hard_drive_2_read_only = 1
 video_sync = auto
 floppy_drive_volume = 0
 
+# A bigger audio buffer than the 40 ms default. An underrun can leave FS-UAE's OpenAL stream
+# stopped for good, and a capture that goes silent halfway through looks exactly like a song
+# that stopped — which is the kind of thing this harness exists to tell apart.
+audio_buffer_target_size = 150
+
 # FS-UAE forwards host keys to the Amiga only while it has grabbed input, which it normally does
 # when the window is clicked. Synthetic mouse events do not reach it, so the grab is made
 # unconditional instead: keyboard_input_grab = 0 means "send keys to the Amiga without grabbing".
