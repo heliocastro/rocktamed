@@ -166,6 +166,11 @@ on its root key, and in GeneticFailure.sf2 SONAR has that on 72, "Samples" on 48
 Choir" on 78. Three rounds of moving the mapping by an octave to suit one preset were three
 rounds of getting it wrong for the next one.
 
+A preset is also silent outside the keys it has samples for, and RustySynth does not stretch the
+nearest sample to cover the gap. TS-10's GRAN-PIANO has one sample per key from 36 to 96, so on
+it key 48, which sends 36, is the piano's lowest note and everything under it is silent. That is
+the font, not the mapping.
+
 For a MIDI instrument, the velocity sent is worked out from the scaled volume by the same
 arithmetic as for a note in the song, so a SoundFont plays the key the way the song would. The
 keyboard is read on every MIDI channel.
