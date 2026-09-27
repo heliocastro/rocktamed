@@ -366,15 +366,15 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
 2. **The mixer is done as far as these recordings can tell.** Gain, pan law and 16-bit volume are
    read and in ([27](docs/src/re/27-mixer-gain.md)): across 25 modules the level spread against the
    original went from ×1.75 to ×1.27, the clipping went away, and mono, stereo, free-pan and
-   16-bit modules all sit at the same constant, echo aside (item 3). The factor of four in the BPM tempo path
+   16-bit modules all sit at the same constant. The factor of four in the BPM tempo path
    ([19](docs/src/re/19-tempo-constants.md)) has left this list: it was fitted by ear, and the
    original now confirms it to 0.7%.
-3. **The echo is decoded and waiting for a recording.** Its length, depth, the cross echo and
-   the stereo separation are all read now ([15](docs/src/re/15-echo.md)). An implementation did
-   not agree with the recordings of the original, so it is held back until a crafted song,
-   recorded, settles it. 372 of the 701 `MMD2`/`MMD3` modules use echo. The synthetic
-   instrument's volume envelope (volume program `4`–`6`) is implemented from the disassembly, and
-   no corpus instrument uses it.
+3. **The echo is in, and matches the original.** A crafted song recorded from OctaMEDPlayer
+   repeats its hit every 200 ms at half the level each time, as this player does
+   ([15](docs/src/re/15-echo.md)). 372 of the 701 `MMD2`/`MMD3` modules use echo. Left: the stereo
+   separation (read, not applied) and a recording of the cross echo. The synthetic instrument's
+   volume envelope (volume program `4`–`6`) is implemented from the disassembly, and no corpus
+   instrument uses it.
 4. **The editing is complete as far as the file goes.** Notes, block sizes, new blocks, the
    play order, instrument settings and names, imported samples (WAV, AIFF, IFF 8SVX/16SV, raw),
    block and sequence names, the song name and annotation, and whole new songs are all written,
