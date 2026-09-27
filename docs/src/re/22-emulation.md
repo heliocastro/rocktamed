@@ -170,6 +170,18 @@ Three details that each cost a silent take:
   too. The silence at the head is where the boot went, and trimming it is how a comparison finds
   the first note.
 
+Two more that surfaced later, after a `coreaudiod` restart, and both are handled by `run.sh` now:
+
+- **Unity gain, both ways.** The restart brought BlackHole back with its output slider at 31% and
+  the input at 27%, and together those cost about 60 dB: a host tone recorded back at −70 dB. With
+  both pinned to 100 for the length of the run — and put back afterwards — a tone at −21.1 dB comes
+  back at −21.1 dB. A loopback not at unity makes every level comparison through it meaningless,
+  so the script does not leave it to chance.
+- **A bigger audio buffer** (`audio_buffer_target_size = 150`, from the default 40 ms). An
+  underrun can leave FS-UAE's OpenAL stream stopped, and a capture that goes quiet halfway through
+  looks exactly like a song that stopped. `compare` flags either side falling silent while the
+  other still sounds, which is how the dead loopback was noticed.
+
 A capture of `octamed_test.med` comes out at `mean_volume: -13.8 dB`, `max_volume: -1.3 dB`: real
 music, from the original player, on the host's disk.
 

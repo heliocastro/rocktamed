@@ -165,9 +165,14 @@ fn compare(left: &str, right: &str) {
             ratios.len()
         );
     }
-    let quiet = lb.iter().skip(1).take_while(|v| **v > 0.005).count() + 1;
-    if quiet < la.len() {
-        println!("  {right} falls silent after {quiet}s while {left} keeps playing");
+    // Either side falling silent while the other still sounds is worth saying out loud: it is
+    // a song that stopped, or a capture that broke, and either one makes the correlation above
+    // meaningless from that second on.
+    for (name, own, other) in [(left, &la, &lb), (right, &lb, &la)] {
+        let gap = (1..own.len().min(other.len())).find(|&i| own[i] <= 0.005 && other[i] > 0.005);
+        if let Some(second) = gap {
+            println!("  {name} falls silent at {second}s while the other still sounds");
+        }
     }
 }
 
