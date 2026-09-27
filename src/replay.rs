@@ -22,6 +22,9 @@ pub const PAL_CLOCK: f64 = 3_546_895.0;
 /// never takes a voice the song is using. The original has no such thing: this is the editor's.
 pub const JAM_VOICES: usize = 8;
 
+/// The length that marks a queued MIDI message as a dump, by number, rather than bytes.
+const DUMP: u8 = 0xFF;
+
 /// Semitones a live note on a MIDI instrument is raised by, on top of MED's own numbering, which
 /// sends a note as its number less one (C-3 as key 24). With the editor's C-3 on key 48, this
 /// sends the key pressed less an octave: a keyboard's key 48 sends 36. Set by ear, on a keyboard,
@@ -497,6 +500,12 @@ struct Channel {
     wave_wait: u8,
     wave_count: u8,
     wave_speed: u8,
+    /// A waveform playing as the volume envelope (`0x44(a5)`), as an index into the instrument's
+    /// data; where it starts again, if it loops (`0x5E`); and how far through its 128 steps it
+    /// is (`0x62`). Volume program commands 4, 5 and 6 set and clear it.
+    envelope: Option<usize>,
+    envelope_restart: Option<usize>,
+    envelope_step: u8,
 }
 
 impl Channel {
@@ -1349,10 +1358,35 @@ impl Player {
             0x0F if arg == 0xFA => control(self, 0x40, 0x7F),
             0x0F if arg == 0xFB => control(self, 0x40, 0),
             0x0F | 0x1F => self.tick_command(track, note),
-            // ponytail: 0x10 (a deferred message queue, `0x2218`) and 0x31-0x3F (controllers
-            // configured per song, `0x3C6(a6)`) send nothing yet; the table they read comes from
-            // the editor and is not parsed.
+            // `0x170A`: queue MIDI dump number `arg` (`0x2218`), which the transmit interrupt
+            // sends whole (`0x22E2`); a number past the module's dumps sends nothing.
+            0x10 if tick0 => {
+                if (arg as usize) < self.module.midi_dumps.len() {
+                    let [high, low] = (arg as u16).to_be_bytes();
+                    self.midi_out.push((self.now, [high, low, 0], DUMP));
+                }
+            }
+            0x31..=0x3F if tick0 => self.midi_cmd3x(ch, note.command - 0x31, arg),
             _ => {}
+        }
+    }
+
+    /// `0x1750`: command `31`–`3F` sends a control change on the controller the song's
+    /// `MMDMIDICmd3x` gives it, with the argument as the value — nothing for a controller past
+    /// `0x7F` or an argument with bit 7 set, and controller 0 when the song has no setting.
+    ///
+    /// The overlay also has RPN, NRPN and 14-bit-LSB kinds, but OctaMEDPlayer loads only the
+    /// numbers and leaves every kind at zero: the original, captured, sends a kind-1 controller
+    /// 7 as 7 and a kind-2 RPN not at all (docs/src/re/28-midi-cmd3x.md). This follows the
+    /// capture.
+    fn midi_cmd3x(&mut self, ch: u8, index: u8, arg: u8) {
+        let number = self
+            .module
+            .midi_cmd3x
+            .get(index as usize)
+            .map_or(0, |(_, number)| *number);
+        if number <= 0x7F && arg & 0x80 == 0 {
+            self.send_midi(&[0xB0 | ch, number as u8, arg]);
         }
     }
 
@@ -1630,6 +1664,8 @@ impl Player {
             channel.wave_wait = 0;
             channel.volume_count = 1;
             channel.wave_count = 1;
+            // Note-on clears 0x32-0x52 of the channel (Player_std 0x0522), the envelope with it.
+            channel.envelope = None;
             channel.volume_speed = volume_speed;
             channel.wave_speed = wave_speed;
         }
@@ -1657,11 +1693,13 @@ impl Player {
             channel.volume_count -= 1;
         } else {
             channel.volume_count = channel.volume_speed.max(1);
-            // The per-tick volume slide runs before the program does.
+            // The per-tick volume slide runs before the program does, and the envelope after
+            // the slide.
             if channel.volume_slide != 0 {
                 let v = channel.synth_volume as i16 + channel.volume_slide as i16;
                 channel.synth_volume = v.clamp(0, MAX_VOLUME as i16) as u8;
             }
+            Self::step_envelope(channel, &synth);
             Self::step_volume(channel, &synth);
         }
 
@@ -1682,6 +1720,25 @@ impl Player {
         // Synth volume scales the channel volume, through the same one-tick slot tremolo uses.
         let scaled = (channel.volume as u16 * channel.synth_volume as u16) >> 6;
         channel.trem_volume = Some(scaled.min(MAX_VOLUME as u16) as u8);
+    }
+
+    /// `Player_std` `0x0588`: one step of a volume envelope. The waveform's byte, offset by
+    /// `0x80` and shifted down two, becomes the volume, so a sample of -128 is silence and 127
+    /// is 63. After 128 steps it goes back to where it restarts, which for a one-shot envelope is
+    /// nowhere: it stops, and the volume stays where it ended.
+    fn step_envelope(channel: &mut Channel, synth: &Synth) {
+        let Some(at) = channel.envelope else {
+            return;
+        };
+        let byte = synth.0.get(at).copied().unwrap_or(0);
+        channel.synth_volume = byte.wrapping_add(0x80) >> 2;
+        channel.envelope_step = channel.envelope_step.wrapping_add(1);
+        channel.envelope = if channel.envelope_step & 0x80 != 0 {
+            channel.envelope_step = 0;
+            channel.envelope_restart
+        } else {
+            Some(at + 1)
+        };
     }
 
     /// The volume program. Returns when it waits, ends, or sets a volume.
@@ -1712,11 +1769,22 @@ impl Player {
                 }
                 0x2 => channel.volume_slide = -(arg as i8),
                 0x3 => channel.volume_slide = arg as i8,
-                // ponytail: 0x4 and 0x5 play a waveform as a volume envelope and 0x6 stops it;
-                // 0xA sets the waveform program's wait. Consumed so the program keeps running --
-                // none of the 94 synthetic instruments to hand uses them.
-                0x4 | 0x5 | 0xA => {}
-                0x6 => continue,
+                // `0x063A`, `0x0650`: waveform `arg` becomes the volume envelope, played once
+                // (4) or looped (5), from its first byte.
+                0x4 | 0x5 => {
+                    let start = synth.waveform(arg).map(|(start, _)| start);
+                    channel.envelope = start;
+                    channel.envelope_restart = if op & 0x0F == 0x5 { start } else { None };
+                    channel.envelope_step = 0;
+                }
+                // `0x065C`: stop the envelope. It takes no argument.
+                0x6 => {
+                    channel.envelope = None;
+                    continue;
+                }
+                // ponytail: 0xA sets the waveform program's wait; consumed so the program keeps
+                // running. None of the 94 synthetic instruments to hand uses it.
+                0xA => {}
                 0xE => {
                     channel.volume_pc = arg;
                     continue;
@@ -1853,7 +1921,15 @@ impl Player {
     pub fn render_midi(&mut self, out: &mut [f32], sink: &mut dyn MidiSink) {
         self.render_frames(out);
         for (frame, bytes, len) in self.midi_out.drain(..) {
-            sink.event(frame, &bytes[..len as usize]);
+            if len == DUMP {
+                // A dump, by number: its bytes live in the module, not in the queue.
+                let index = u16::from_be_bytes([bytes[0], bytes[1]]) as usize;
+                if let Some(dump) = self.module.midi_dumps.get(index) {
+                    sink.event(frame, &dump.data);
+                }
+            } else {
+                sink.event(frame, &bytes[..len as usize]);
+            }
         }
         self.frames_done += (out.len() / 2) as u64;
     }
@@ -2167,6 +2243,62 @@ pub(crate) mod tests {
         }
         // Volume, then the slide is armed, then it decays two a tick and the program holds.
         assert_eq!(seen, vec![64, 64, 62, 60, 58, 56], "got {seen:?}");
+    }
+
+    /// A synthetic instrument whose volume program is `program`, with one waveform of 128 bytes
+    /// counting 0, 1, 2 … as signed bytes from -128.
+    fn envelope_body(program: &[u8]) -> Vec<u8> {
+        let mut body = vec![0u8; 0x300];
+        body[Synth::VOLUME_TABLE - 6..][..program.len()].copy_from_slice(program);
+        body[Synth::WAVE_COUNT - 6..][..2].copy_from_slice(&1u16.to_be_bytes());
+        body[Synth::WAVE_POINTERS - 6..][..4].copy_from_slice(&0x120u32.to_be_bytes());
+        body[0x120 - 6..][..2].copy_from_slice(&64u16.to_be_bytes());
+        for i in 0..128 {
+            body[0x120 - 6 + 2 + i] = (i as u8).wrapping_add(0x80); // -128, -127, …
+        }
+        body
+    }
+
+    fn run_envelope(body: &[u8], ticks: usize) -> Vec<u8> {
+        let synth = Synth(body);
+        let mut channel = Channel {
+            volume_speed: 1,
+            volume_count: 1,
+            ..Channel::default()
+        };
+        (0..ticks)
+            .map(|_| {
+                Player::step_envelope(&mut channel, &synth);
+                Player::step_volume(&mut channel, &synth);
+                channel.synth_volume
+            })
+            .collect()
+    }
+
+    /// `84 00`: waveform 0 as a one-shot envelope. Its bytes climb from -128, so the volume
+    /// climbs from 0 by a step every four ticks, and after 128 steps it stops where it got to.
+    #[test]
+    fn a_one_shot_envelope_plays_the_waveform_as_volume_then_holds() {
+        let seen = run_envelope(&envelope_body(&[0x84, 0x00, 0xFF]), 140);
+        assert_eq!(seen[1..9], [0, 0, 0, 0, 1, 1, 1, 1], "the first steps");
+        assert_eq!(
+            seen[128], 31,
+            "the last byte, 127 - 128, is (-1 + 128) >> 2"
+        );
+        assert!(seen[129..].iter().all(|v| *v == 31), "then it holds");
+    }
+
+    /// `85 00` loops the envelope, and `86` stops it.
+    #[test]
+    fn a_looped_envelope_starts_again_and_86_stops_it() {
+        let looped = run_envelope(&envelope_body(&[0x85, 0x00, 0xFF]), 140);
+        assert_eq!(looped[129], 0, "back to the first byte after 128 steps");
+        // Set, then wait eight ticks, then stop: the volume stays where the envelope left it.
+        let stopped = run_envelope(&envelope_body(&[0x85, 0x00, 0xF1, 0x08, 0xF6, 0xFF]), 20);
+        assert!(
+            stopped[12..].iter().all(|v| *v == stopped[11]),
+            "{stopped:?}"
+        );
     }
 
     /// A waveform is a length word followed by that many words of data, at an offset counted from
@@ -2687,6 +2819,70 @@ pub(crate) mod tests {
             sent,
             vec![vec![0xC2, 4], vec![0x92, 48, 63], vec![0x92, 48, 0]],
             "middle C sends 48"
+        );
+    }
+
+    /// The MIDI module with line 1 of track 0 holding only a command, on the note line 0 left
+    /// held, and lines 2 and 3 the same.
+    fn with_commands(commands: [(u8, u8); 3]) -> Module {
+        let mut module = midi_module();
+        let tracks = module.blocks[0].tracks as usize;
+        module.blocks[0].lines = 4;
+        module.blocks[0].notes.resize(tracks * 4, Note::default());
+        for (line, (command, data)) in commands.into_iter().enumerate() {
+            module.blocks[0].notes[(line + 1) * tracks] = Note {
+                command,
+                data,
+                ..Note::default()
+            };
+        }
+        module
+    }
+
+    /// With no `MMDMIDICmd3x` in the module every entry reads as zero: controller 0.
+    #[test]
+    fn command_3x_without_settings_is_controller_zero() {
+        let sent = midi_of(with_commands([(0x31, 0x40), (0x3F, 0x80), (0, 0)]), 1.0);
+        assert!(sent.contains(&vec![0xB2, 0x00, 0x40]), "{sent:02X?}");
+        assert!(
+            !sent.iter().any(|m| m[..] == [0xB2, 0x00, 0x80]),
+            "an argument with bit 7 set sends nothing"
+        );
+    }
+
+    /// What the original sends for the captured module: controller numbers from the song, the
+    /// kinds ignored, an RPN's parameter number (past 0x7F) sending nothing.
+    #[test]
+    fn command_3x_sends_the_songs_controller_and_ignores_the_kind() {
+        let mut module = with_commands([(0x31, 0x10), (0x32, 0x11), (0x33, 0x12)]);
+        module.midi_cmd3x = vec![(0, 74), (1, 7), (2, 0x0102)];
+        let sent: Vec<_> = midi_of(module, 1.0)
+            .into_iter()
+            .filter(|m| m[0] == 0xB2)
+            .collect();
+        assert_eq!(sent[..2], [vec![0xB2, 74, 0x10], vec![0xB2, 7, 0x11]]);
+        assert!(
+            !sent.iter().any(|m| m[2] == 0x12),
+            "a number past 0x7F sends nothing: {sent:02X?}"
+        );
+    }
+
+    #[test]
+    fn command_10_sends_a_dump_whole() {
+        let mut module = with_commands([(0x10, 1), (0x10, 7), (0, 0)]);
+        module.midi_dumps = vec![
+            crate::mmd::MidiDump::default(),
+            crate::mmd::MidiDump {
+                name: "reset".into(),
+                data: vec![0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7],
+            },
+        ];
+        let sent = midi_of(module, 1.0);
+        assert!(sent.contains(&vec![0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7]));
+        assert_eq!(
+            sent.iter().filter(|m| m[0] == 0xF0).count(),
+            1,
+            "dump 7 does not exist, and sends nothing"
         );
     }
 

@@ -87,6 +87,19 @@ pub fn smf(events: &[(u64, Vec<u8>)], rate: u32, end: u64) -> Vec<u8> {
         track.extend_from_slice(message);
     };
     for (frame, message) in events {
+        // SysEx is stored as F0 and a length, then the rest; anything else longer than a channel
+        // message (a raw dump) goes as an escape, F7 and a length, then the bytes.
+        if message.len() > 3 || message.first() == Some(&0xF0) {
+            let (lead, body) = match message.split_first() {
+                Some((0xF0, rest)) => (0xF0, rest),
+                _ => (0xF7, &message[..]),
+            };
+            let mut event = vec![lead];
+            variable(&mut event, body.len() as u32);
+            event.extend_from_slice(body);
+            put(&mut track, *frame, &event);
+            continue;
+        }
         if let [status, key, velocity] = message[..] {
             let channel = (status & 0x0F) as usize;
             match status & 0xF0 {
@@ -207,6 +220,16 @@ mod tests {
                 0x87, 0x68, 0x91, 60, 0, // released at the end, one more second on
                 0x00, 0xFF, 0x2F, 0x00, // end of track
             ][..]
+        );
+    }
+
+    #[test]
+    fn a_sysex_dump_is_stored_with_its_length() {
+        let events = vec![(0, vec![0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7])];
+        let file = smf(&events, 1000, 0);
+        assert_eq!(
+            &file[22 + 7..22 + 7 + 8],
+            &[0x00, 0xF0, 0x05, 0x7E, 0x7F, 0x09, 0x01, 0xF7]
         );
     }
 }

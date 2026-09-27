@@ -70,8 +70,36 @@ delay time. So the replay core **decodes and exposes both `0x2F` settings and ap
 rather than inventing a delay length. `Player::echo_shift` returns the shift a module asked for;
 `Player::separation` returns the separation.
 
+## The length, found in the host
+
+OctaMEDPlayer has its own copy of the mixer, identical to the overlay's here, with the four
+longwords `0x30` lower (`0x40022F0`–`0x40022F8` and `0x400229C`). It fills them at `0xB5FE`, called
+from `0xB860` when the song header's `mix_echotype` (`+536`, `0x218(a4)`) is 1 or 2. The length is
+`mix_echolen` (`+538`) times the mixing rate at `0x240` (`3579545` over the output period, set at
+`0xB7B2`) over 1000, by `UDivMod32`. So **the echo is `mix_echolen` milliseconds**. The buffer is
+twice that many bytes, twice again in stereo (`flags3` bit 0). The overlay's `0x3AD2` then takes
+the kind from `mix_echotype` into `0x3B41` (2 is the cross echo) and the depth from
+`mix_echodepth` (`+537`) into `0x3B42`. That byte is the shift itself, since `0x2F Ex` stores
+`7 − x` into both (`0x41AA`).
+
+The two paths then read plainly. The normal echo at `0x3F0A` does, per side,
+`out += buffer >> shift; buffer = out`. The cross echo at `0x3F9C` does the same with the sides
+swapped: the left output takes the delayed right, and the right the delayed left. The mono path
+at `0x402A` is the normal one with one word per frame. Separation at `0x4084` runs after the
+echo, in stereo only. For a positive `mix_stereosep` each side has the other, shifted right by
+`5 − sep`, subtracted, which widens the image. For a negative one it is added, shifted by
+`sep + 5`, which narrows it.
+
+**Built, then held back.** An echo implemented to this reading was compared against the 25
+recordings of the original from [26](26-batch.md). The eleven songs with echo on did not agree:
+correlation fell where the echo is strongest (Whiter Than Snow, depth 1 at 321 ms, from 0.35
+to 0.14), and those songs' levels moved away from the constant the others share. An
+autocorrelation of the recordings at each song's echo length was no help either, because the
+lengths are set to the beat and the music correlates there anyway. So either the recordings
+have less echo than the code implies, or the comparison misleads on echo. It is not applied
+until a recording of a crafted song, a single short hit into a known echo, settles which.
+372 of the 701 `MMD2`/`MMD3` corpus modules mix with echo on, so this matters.
+
 ## Not yet done
 
-- The delay length, which needs the packed editor.
-- The second echo path at `0x3F9C`, taken when the mode byte is 2.
-- What separation actually does at `0x4084`.
+- Checking the echo against a recording of a crafted song, then applying it and the separation.

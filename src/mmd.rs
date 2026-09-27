@@ -151,6 +151,13 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// One MIDI dump: bytes sent as they are, usually a SysEx message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MidiDump {
+    pub name: String,
+    pub data: Vec<u8>,
+}
+
 /// Per-instrument playback settings, from the 8-byte `MMD0sample` entries in the song header.
 ///
 /// These describe how the *instrument slot* behaves. The audio data lives in a separate
@@ -255,6 +262,13 @@ pub struct Song {
     pub flags3: u32,
     pub mix_volume: u16,
     pub mix_channels: u16,
+    /// `MMD2song` +536–540: the mixer's echo — 0 off, 1 normal, 2 cross — its depth, as the right
+    /// shift each repeat is attenuated by, its length in milliseconds, and the stereo separation.
+    /// docs/src/re/15-echo.md.
+    pub mix_echo_type: u8,
+    pub mix_echo_depth: u8,
+    pub mix_echo_len: u16,
+    pub mix_stereo_sep: i8,
 }
 
 /// One cell of a block: what the editor shows as a single line of a single track.
@@ -448,6 +462,13 @@ pub struct Module {
     /// Parallel to `song.instruments`, from the extension block's `InstrInfo` table: 40 bytes of
     /// name per slot. Empty when the file has none; a slot past its end has no name.
     pub instrument_names: Vec<String>,
+    /// What commands `31`–`3F` send on a MIDI track, from the extension block's `MMDMIDICmd3x`
+    /// (+64): a kind and a controller or parameter number for each, in command order. Empty
+    /// when the file has none. See docs/src/re/28-midi-cmd3x.md.
+    pub midi_cmd3x: Vec<(u8, u16)>,
+    /// The MIDI dumps (SysEx) command `10` sends, from the extension block's `MMDDumpData`
+    /// (+52). Read only: nothing in the editor makes them.
+    pub midi_dumps: Vec<MidiDump>,
     pub annotation: Option<String>,
     /// The file exactly as it was read. Saving patches this rather than rebuilding it; see
     /// [`Module::save`].
@@ -467,6 +488,8 @@ impl Module {
             annotation: None,
             instrument_ext: Vec::new(),
             instrument_names: Vec::new(),
+            midi_cmd3x: Vec::new(),
+            midi_dumps: Vec::new(),
             image: Vec::new(),
         }
     }
@@ -489,7 +512,11 @@ impl Module {
         let sections = pseqtab + 4;
         let trackvols = sections + 2;
         let trackpans = trackvols + TRACKS;
-        let end = trackpans + TRACKS;
+        // A sample table of empty slots. OctaMEDPlayer will not load a module without one: with
+        // no table and a count of zero it returns at once, which is how the first songs this
+        // made were refused (docs/src/re/28-midi-cmd3x.md).
+        let samples = trackpans + TRACKS;
+        let end = samples + NUM_INSTRUMENTS * 4;
 
         let mut f = vec![0u8; end];
         let put16 =
@@ -500,6 +527,7 @@ impl Module {
         put32(&mut f, 4, end as u32);
         put32(&mut f, 8, song as u32);
         put32(&mut f, 16, blocktab as u32);
+        put32(&mut f, 24, samples as u32);
 
         // Every slot at full volume, so a sample loaded into one is heard.
         for i in 0..NUM_INSTRUMENTS {
@@ -521,6 +549,7 @@ impl Module {
         f[tail + 4] = 0x20 | 3; // flags2: BPM mode, four lines to the beat
         f[tail + 5] = 6; // ticks per line
         f[tail + 22] = 64; // master volume
+        f[tail + 23] = NUM_INSTRUMENTS as u8; // sample slots, all empty
 
         put16(&mut f, block, TRACKS as u16);
         put16(&mut f, block + 2, LINES as u16 - 1);
@@ -551,6 +580,8 @@ impl Module {
         let (name, annotation) = Self::parse_expdata(&c, expdata_at)?;
         let instrument_ext = Self::parse_instrument_ext(&c, expdata_at)?;
         let instrument_names = Self::parse_instrument_names(&c, expdata_at)?;
+        let midi_cmd3x = Self::parse_cmd3x(&c, expdata_at)?;
+        let midi_dumps = Self::parse_dumps(&c, expdata_at)?;
 
         Ok(Module {
             format,
@@ -561,6 +592,8 @@ impl Module {
             annotation,
             instrument_ext,
             instrument_names,
+            midi_cmd3x,
+            midi_dumps,
             image: data.to_vec(),
         })
     }
@@ -602,6 +635,10 @@ impl Module {
             song.flags3 = c.u32(W, at + 528)?;
             song.mix_volume = c.u16(W, at + 532)?;
             song.mix_channels = c.u16(W, at + 534)?;
+            song.mix_echo_type = c.u8(W, at + 536)?;
+            song.mix_echo_depth = c.u8(W, at + 537)?;
+            song.mix_echo_len = c.u16(W, at + 538)?;
+            song.mix_stereo_sep = c.i8(W, at + 540)?;
             let num_pseqs = c.u16(W, at + 522)?;
             let trackpans = c.ptr(W, at + 524)?;
 
@@ -766,6 +803,7 @@ impl Module {
         self.save_name(&mut out)?;
         self.save_annotation(&mut out)?;
         self.save_instrument_names(&mut out)?;
+        self.save_cmd3x(&mut out)?;
 
         // The length field is only touched when the file actually grew: a module whose header
         // carried a wrong or zero length keeps carrying it, because correcting it would be a
@@ -904,6 +942,87 @@ impl Module {
         (0..count)
             .map(|i| c.latin1("instrument name", table + i * size, size.min(40)))
             .collect()
+    }
+
+    /// `MMDMIDICmd3x`: +0 version, +2 how many settings, +4 a pointer to a byte of kind each,
+    /// +8 a pointer to a word of controller or parameter number each.
+    fn parse_cmd3x(c: &Cursor, at: Option<usize>) -> Result<Vec<(u8, u16)>> {
+        let Some(at) = at else {
+            return Ok(Vec::new());
+        };
+        const W: &str = "MIDI command 3x settings";
+        let Some(cmd) = c.ptr(W, at + 64)? else {
+            return Ok(Vec::new());
+        };
+        let count = c.u16(W, cmd + 2)? as usize;
+        let (Some(kinds), Some(numbers)) = (c.ptr(W, cmd + 4)?, c.ptr(W, cmd + 8)?) else {
+            return Ok(Vec::new());
+        };
+        (0..count)
+            .map(|i| Ok((c.u8(W, kinds + i)?, c.u16(W, numbers + i * 2)?)))
+            .collect()
+    }
+
+    /// `MMDDumpData`: +0 how many, +8 a pointer each to an `MMDDump` of +0 length, +4 data, +8
+    /// the length of what follows, a 20-byte name when there is room for it.
+    fn parse_dumps(c: &Cursor, at: Option<usize>) -> Result<Vec<MidiDump>> {
+        let Some(at) = at else {
+            return Ok(Vec::new());
+        };
+        const W: &str = "MIDI dumps";
+        let Some(table) = c.ptr(W, at + 52)? else {
+            return Ok(Vec::new());
+        };
+        let count = c.u16(W, table)? as usize;
+        (0..count)
+            .map(|i| {
+                let Some(dump) = c.ptr(W, table + 8 + i * 4)? else {
+                    return Ok(MidiDump::default());
+                };
+                let len = c.u32(W, dump)? as usize;
+                let data = match c.ptr(W, dump + 4)? {
+                    Some(p) => c.bytes(W, p, len)?.to_vec(),
+                    None => Vec::new(),
+                };
+                let ext = c.u16(W, dump + 8)? as usize;
+                let name = if ext >= 20 {
+                    c.latin1("MIDI dump name", dump + 10, 20)?
+                } else {
+                    String::new()
+                };
+                Ok(MidiDump { name, data })
+            })
+            .collect()
+    }
+
+    /// Write the `MMDMIDICmd3x` settings back if they changed: all three parts appended.
+    fn save_cmd3x(&self, out: &mut Image) -> Result<()> {
+        let at = out.u32(32)? as usize;
+        let old = Self::parse_cmd3x(&Cursor { data: &out.bytes }, (at != 0).then_some(at))?;
+        if old == self.midi_cmd3x {
+            return Ok(());
+        }
+        let expdata = Self::expdata(out)?;
+        if self.midi_cmd3x.is_empty() {
+            return out.put_u32(expdata + 64, 0);
+        }
+        let count = u16::try_from(self.midi_cmd3x.len()).map_err(|_| Error::TooBig {
+            what: "MIDI command 3x settings",
+        })?;
+        let kinds: Vec<u8> = self.midi_cmd3x.iter().map(|(k, _)| *k).collect();
+        let numbers: Vec<u8> = self
+            .midi_cmd3x
+            .iter()
+            .flat_map(|(_, n)| n.to_be_bytes())
+            .collect();
+        let kinds = out.append(&kinds) as u32;
+        let numbers = out.append(&numbers) as u32;
+        let mut header = vec![0u8, 0];
+        header.extend(count.to_be_bytes());
+        header.extend(kinds.to_be_bytes());
+        header.extend(numbers.to_be_bytes());
+        let cmd = out.append(&header);
+        out.put_u32(expdata + 64, cmd as u32)
     }
 
     /// The extension block, appended empty if the file has none: `MMD0exp` is 84 bytes, rounded
@@ -1912,7 +2031,12 @@ mod new_song_tests {
         assert_eq!(song.song.sections, vec![0]);
         assert_eq!(song.song.num_tracks, 4);
         assert_eq!(song.song.default_tempo, 125);
-        assert!(song.samples.is_empty());
+        assert!(song.samples.iter().all(Option::is_none));
+        assert_eq!(
+            song.samples.len(),
+            NUM_INSTRUMENTS,
+            "a table of empty slots"
+        );
         assert_eq!(
             song.save().unwrap(),
             song.image,
@@ -1934,12 +2058,11 @@ mod new_song_tests {
     }
 
     #[test]
-    fn a_new_sample_is_saved_into_a_new_sample_table() {
+    fn a_new_sample_is_saved_into_the_sample_table() {
         let mut song = Module::new_song();
-        song.samples.resize(3, None);
         song.samples[2] = Some(Sample::pcm16(vec![0, 1000, -1000, i16::MAX]));
         let out = reparse(&song);
-        assert_eq!(out.samples.len(), 3);
+        assert_eq!(out.samples.len(), NUM_INSTRUMENTS);
         assert_eq!(out.samples[2], song.samples[2]);
         assert!(out.samples[0].is_none());
         assert_eq!(
@@ -2016,5 +2139,14 @@ mod new_song_tests {
         let mut module = Module::parse(&synthetic_mmd0()).unwrap();
         module.blocks[0].name = "x".into();
         assert!(matches!(module.save(), Err(Error::Unsupported { .. })));
+    }
+
+    #[test]
+    fn midi_command_3x_settings_are_saved_and_read_back() {
+        let mut song = Module::new_song();
+        song.midi_cmd3x = vec![(0, 7), (1, 7), (2, 0x0102), (5, 0x3FFF)];
+        let out = reparse(&song);
+        assert_eq!(out.midi_cmd3x, song.midi_cmd3x);
+        assert_eq!(out.save().unwrap(), out.image);
     }
 }
