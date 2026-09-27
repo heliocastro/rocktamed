@@ -8,6 +8,7 @@
 
 #[cfg(feature = "flac")]
 pub mod flac;
+pub mod midi;
 pub mod mmd;
 pub mod replay;
 pub mod wav;
