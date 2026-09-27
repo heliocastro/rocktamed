@@ -188,7 +188,11 @@ that fires once it is gone, and it crashed the editor twice before the scan move
 editor keeps whatever the helper listed before any crash. The list is kept in `vst3-cache`
 beside the settings file and read back at start, so a scan runs once. *rescan* makes it again
 after new plugins are installed. The list then picks one, which loads
-on a thread too, at the output device's rate. Once it has loaded, it plays every MIDI instrument
+at the output device's rate, on the main thread, as VST3 requires of everything but processing.
+It was loaded on a thread of its own at first, and Arturia's ARP 2600 V3 then flooded the main
+run loop with timers and callbacks until the editor never drew another frame: JUCE plugins take
+whichever thread initialises them for their message thread. Loading blocks the window for a
+second or so, after a frame that says so. Once it has loaded, it plays every MIDI instrument
 in the song and the keyboard's notes, in place of the SoundFont. *editor* opens the plugin's own
 window, which is where a plugin like Arturia's chooses its sound. The plugin is remembered in the
 settings file and loaded again at start.

@@ -67,10 +67,13 @@ const HEADER_PRESETS: u16 = 127;
 struct Plugins {
     found: Vec<rocktamed::vst3::Found>,
     scanning: Option<std::sync::mpsc::Receiver<Vec<rocktamed::vst3::Found>>>,
-    loading: Option<(
-        String,
-        std::sync::mpsc::Receiver<Result<rocktamed::vst3::Synth, String>>,
-    )>,
+    /// A plugin to load, and whether a frame showing that has been drawn yet. Loading blocks for a
+    /// second or so and has to happen on the main thread (see `load_plugin`), so it waits one
+    /// frame for the status line to say why the window is about to stop.
+    loading: Option<(String, bool)>,
+    /// The loaded plugin itself, for its window, kept apart from the synth so the UI never takes
+    /// the lock the audio thread renders under.
+    handle: Option<std::sync::Arc<std::sync::Mutex<rocktamed::vst3::Plugin>>>,
     /// The loaded plugin's path and name.
     loaded: Option<(String, String)>,
     window: Option<rocktamed::vst3::PluginWindow>,
@@ -543,20 +546,16 @@ impl Editor {
         }
     }
 
-    /// Load the VST3 instrument at `path` on a thread of its own, at the output device's rate.
+    /// Load the VST3 instrument at `path`, at the output device's rate, on the next frame.
+    ///
+    /// On the main thread, as VST3 requires of everything but processing. It was loaded on a
+    /// thread of its own at first, and Arturia's ARP 2600 V3 then flooded the main run loop with
+    /// timers and callbacks until the editor never drew another frame: JUCE plugins take the
+    /// thread that initialises them for their message thread.
     #[cfg(feature = "vst3")]
     fn load_plugin(&mut self, path: String) {
-        let Some(rate) = transport::device_rate() else {
-            self.status = "no audio device to load a plugin for".into();
-            return;
-        };
-        let (send, receive) = std::sync::mpsc::channel();
-        let from = path.clone();
-        std::thread::spawn(move || {
-            let _ = send.send(rocktamed::vst3::Synth::load(&from, rate));
-        });
         self.status = format!("loading {path}…");
-        self.plugins.loading = Some((path, receive));
+        self.plugins.loading = Some((path, false));
     }
 
     #[cfg(feature = "vst3")]
@@ -565,6 +564,7 @@ impl Editor {
             window.close();
         }
         self.transport.plugin = None;
+        self.plugins.handle = None;
         self.plugins.loaded = None;
         self.settings.vst3 = None;
         self.remember();
@@ -593,12 +593,19 @@ impl Editor {
             self.plugins.found = found;
             self.plugins.scanning = None;
         }
-        let loaded = match &self.plugins.loading {
-            Some((path, receive)) => receive.try_recv().ok().map(|r| (path.clone(), r)),
+        let due = match &mut self.plugins.loading {
+            Some((path, drawn)) if *drawn => Some(path.clone()),
+            Some((_, drawn)) => {
+                *drawn = true;
+                None
+            }
             None => None,
         };
-        if let Some((path, result)) = loaded {
+        if let Some(path) = due {
             self.plugins.loading = None;
+            let result = transport::device_rate()
+                .ok_or_else(|| "no audio device to load a plugin for".to_string())
+                .and_then(|rate| rocktamed::vst3::Synth::load(&path, rate));
             match result {
                 Ok(synth) => {
                     if let Some(mut window) = self.plugins.window.take() {
@@ -608,6 +615,7 @@ impl Editor {
                         .file_stem()
                         .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
                     self.status = format!("{name} plays the MIDI instruments");
+                    self.plugins.handle = Some(synth.plugin());
                     self.transport.plugin = Some(std::sync::Arc::new(std::sync::Mutex::new(synth)));
                     self.plugins.loaded = Some((path.clone(), name));
                     self.settings.vst3 = Some(path);
@@ -692,12 +700,7 @@ impl Editor {
             if self.plugins.loading.is_some() {
                 ui.spinner();
             }
-            let plugin = self
-                .transport
-                .plugin
-                .as_ref()
-                .and_then(|p| p.lock().ok().map(|s| s.plugin()));
-            if let Some(plugin) = plugin {
+            if let Some(plugin) = self.plugins.handle.clone() {
                 if ui
                     .button("editor")
                     .on_hover_text("open the plugin's own window, to choose its sound")
