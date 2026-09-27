@@ -361,8 +361,11 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    `octamed_test.med`: the original has dynamics where our render is flat, and a voice that stops
    there keeps running here. That is the next thing to chase, and the harness is what will
    confirm the fix.
-2. **The out-of-scope constants**, if verification shows they matter: the mixer's volume tables
-   and pan word ([14](docs/src/re/14-mixing-loop.md)) and the echo buffer length
+2. **The mixer's gain, now shown to matter.** Across 25 mix-mode modules the original's level
+   relative to ours runs from 0.25× to 2.66×, following `voladj` and the channel count, neither of
+   which this player applies ([26](docs/src/re/26-batch.md)). Read `Player_mix`'s volume setup
+   rather than fit it. Still parked: the pan word ([14](docs/src/re/14-mixing-loop.md)) and the echo
+   buffer length
    ([15](docs/src/re/15-echo.md)). The factor of four in the BPM tempo path
    ([19](docs/src/re/19-tempo-constants.md)) has left this list: it was fitted by ear, and the
    original now confirms it to 0.7%.
