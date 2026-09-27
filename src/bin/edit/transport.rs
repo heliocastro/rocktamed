@@ -37,6 +37,10 @@ pub struct Live {
     pub slot: AtomicU8,
     /// The MED note that MIDI key 60, middle C, plays: C of the editor's octave.
     pub middle_c: AtomicU8,
+    /// Notes received and the last key, for the toolbar: whether the keyboard gets through at
+    /// all is the first thing to know when nothing sounds.
+    pub received: AtomicUsize,
+    pub last_key: AtomicU8,
 }
 
 impl Default for Live {
@@ -47,6 +51,8 @@ impl Default for Live {
             read: AtomicUsize::new(0),
             slot: AtomicU8::new(1),
             middle_c: AtomicU8::new(25),
+            received: AtomicUsize::new(0),
+            last_key: AtomicU8::new(0),
         }
     }
 }
@@ -95,6 +101,8 @@ impl Key {
 impl Live {
     /// A key went down. Keys that map outside MED's notes are dropped.
     pub fn note_on(&self, key: u8, velocity: u8) {
+        self.received.fetch_add(1, Ordering::Relaxed);
+        self.last_key.store(key, Ordering::Relaxed);
         let note = key as i16 - 60 + self.middle_c.load(Ordering::Relaxed) as i16;
         if !(1..=127).contains(&note) {
             return;

@@ -71,24 +71,22 @@ fn main() -> eframe::Result {
         }
         _ => None,
     };
-    let Some(path) = args.first().cloned() else {
-        eprintln!("usage: rocktamed-edit <module> [--sf2 font.sf2]");
-        std::process::exit(1);
-    };
-    let module = match std::fs::read(&path)
-        .map_err(|e| e.to_string())
-        .and_then(|raw| Module::parse(&raw).map_err(|e| e.to_string()))
-    {
-        Ok(module) => module,
-        Err(e) => {
-            eprintln!("{path}: {e}");
-            std::process::exit(1);
+    // No module on the command line opens an empty editor, to open one from.
+    let path = args.first().cloned().unwrap_or_default();
+    let module = if path.is_empty() {
+        Module::empty(rocktamed::mmd::Format::Mmd0)
+    } else {
+        match read_module(&path) {
+            Ok(module) => module,
+            Err(e) => {
+                eprintln!("{path}: {e}");
+                std::process::exit(1);
+            }
         }
     };
 
-    let title = module.name.clone().unwrap_or_else(|| path.clone());
     eframe::run_native(
-        &format!("rocktamed — {title}"),
+        &title(&module, &path),
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 720.0]),
             ..Default::default()
@@ -173,6 +171,8 @@ struct Editor {
     structural: bool,
     /// What the last save said, shown in the toolbar.
     status: String,
+    /// Opening another module was asked for once with unsaved edits; the next ask drops them.
+    discard: bool,
     #[cfg(feature = "audio")]
     transport: transport::Transport,
     #[cfg(feature = "sf2")]
@@ -201,6 +201,7 @@ impl Editor {
             saved: Some(0),
             structural: false,
             status: String::new(),
+            discard: false,
             #[cfg(feature = "audio")]
             transport: transport::Transport::default(),
             #[cfg(feature = "sf2")]
@@ -261,6 +262,19 @@ impl Editor {
             });
         if response.response.clicked() {
             self.keyboard.refresh();
+        }
+        if self.keyboard.connected().is_some() {
+            use std::sync::atomic::Ordering::Relaxed;
+            let live = &self.transport.live;
+            let received = live.received.load(Relaxed);
+            ui.label(if received == 0 {
+                "no notes yet".to_string()
+            } else {
+                format!("{received} notes, last key {}", live.last_key.load(Relaxed))
+            });
+            // The count moves without any input to the window, so keep drawing while connected.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
         }
         match picked {
             Some(Some(port)) => {
@@ -607,7 +621,48 @@ impl Editor {
         self.revert(edit, edit.after);
     }
 
+    /// Replace the module with the one at `path`, keeping the SoundFont, the MIDI input and the
+    /// cursor settings. Unsaved edits are only dropped on the second ask.
+    fn open(&mut self, ctx: &egui::Context, path: &str) {
+        if self.dirty() && !self.discard {
+            self.discard = true;
+            self.status = "unsaved edits: open again to discard them".into();
+            return;
+        }
+        self.discard = false;
+        let module = match read_module(path) {
+            Ok(module) => module,
+            Err(e) => {
+                self.status = format!("cannot open {path}: {e}");
+                return;
+            }
+        };
+        #[cfg(feature = "audio")]
+        self.transport.stop();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title(&module, path)));
+        self.module = module;
+        self.path = path.to_string();
+        self.block = 0;
+        self.follow = true;
+        self.cursor = Cursor {
+            line: 0,
+            track: 0,
+            field: Field::Note,
+        };
+        self.history.clear();
+        self.applied = 0;
+        self.saved = Some(0);
+        self.structural = false;
+        self.status = format!("opened {path}");
+        #[cfg(feature = "audio")]
+        self.idle();
+    }
+
     fn save(&mut self) {
+        if self.path.is_empty() {
+            self.status = "nothing to save: open a module first".into();
+            return;
+        }
         match self
             .module
             .save()
@@ -719,6 +774,20 @@ impl Editor {
 /// Write a file without being able to lose the old one: the first save of a session keeps the
 /// original beside it as `.bak`, and the new bytes land in a temporary file that is renamed over
 /// the target, so an interrupted write cannot leave a half-written module behind.
+fn read_module(path: &str) -> Result<Module, String> {
+    std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| Module::parse(&raw).map_err(|e| e.to_string()))
+}
+
+fn title(module: &Module, path: &str) -> String {
+    match (&module.name, path) {
+        (_, "") => "rocktamed".to_string(),
+        (Some(name), _) => format!("rocktamed — {name}"),
+        (None, path) => format!("rocktamed — {path}"),
+    }
+}
+
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let side = |suffix: &str| {
         let mut name = path.as_os_str().to_os_string();
@@ -1100,6 +1169,18 @@ impl eframe::App for Editor {
                         .range(0..=16)
                         .prefix("step "),
                 );
+                if ui.button("open…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter(
+                            "MED module",
+                            &["med", "mmd0", "mmd1", "mmd2", "mmd3", "MED"],
+                        )
+                        .add_filter("any file", &["*"])
+                        .pick_file()
+                    {
+                        self.open(ui.ctx(), &path.to_string_lossy());
+                    }
+                }
                 if ui.button("save").clicked() {
                     self.save();
                 }
@@ -1308,6 +1389,30 @@ mod tests {
             shift_in(shift_in(0x0C, 4), 0),
             0x40,
             "and a third pushes the first out"
+        );
+    }
+
+    /// Opening a file that is not a module changes nothing but the status line.
+    #[test]
+    fn a_failed_open_keeps_the_module() {
+        let mut editor = editor();
+        editor.open(&egui::Context::default(), "/nonexistent/song.med");
+        assert_eq!(editor.path, "test");
+        assert_eq!(editor.module.blocks.len(), 1);
+        assert!(editor.status.starts_with("cannot open"));
+    }
+
+    /// Unsaved edits are only dropped on the second ask.
+    #[test]
+    fn opening_over_unsaved_edits_asks_first() {
+        let mut editor = editor();
+        editor.key(egui::Key::Z, egui::Modifiers::NONE);
+        editor.open(&egui::Context::default(), "/nonexistent/song.med");
+        assert!(editor.status.starts_with("unsaved edits"));
+        editor.open(&egui::Context::default(), "/nonexistent/song.med");
+        assert!(
+            editor.status.starts_with("cannot open"),
+            "the second ask goes ahead"
         );
     }
 

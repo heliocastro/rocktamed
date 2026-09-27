@@ -10,6 +10,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 cargo run --features gui,audio --bin rocktamed-edit -- song.med
 ```
 
+The module is optional: without one the editor starts empty, and *open…* in the toolbar loads
+one from a file dialog. It keeps the SoundFont and the MIDI input, and if there are unsaved edits
+it asks once, on the status line, before dropping them.
+
 Built with `gui` alone the editor opens and edits; playback needs `audio` as well, and the toolbar
 says so when it is missing.
 
