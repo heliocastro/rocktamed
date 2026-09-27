@@ -147,7 +147,10 @@ if [ -n "$midi" ]; then
         # -d: never read stdin. Without it macOS's nc sees EOF on /dev/null and hangs up at
         # once — FS-UAE logs "connection accepted" and "disconnect" together, and the capture is
         # empty.
-        until nc -d 127.0.0.1 "$midi_port" > "$midi" 2>/dev/null; do
+        # Appending, from a file emptied once: a connection that drops and is made again must
+        # not wipe what the first one caught.
+        : > "$midi"
+        until nc -d 127.0.0.1 "$midi_port" >> "$midi" 2>/dev/null; do
             sleep 0.5
             kill -0 "$emulator" 2>/dev/null || exit 0
         done
