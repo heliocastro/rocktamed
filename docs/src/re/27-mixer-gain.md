@@ -59,9 +59,26 @@ The tables do not pan; the mixer does, with a separate inner loop per case
 - **Mono**, bit 0 clear: every voice at full level on both sides.
 - **Stereo**, bit 0 without bit 1: each voice on one side, which is why the tables halve the
   channel count in this mode.
-- **Free pan**, both bits: each track's own pan from the song header. The centre routine writes one
-  value to both sides; in between is a blend through the byte table at `0x377E`, whose law is not
-  yet read, so this player blends linearly.
+- **Free pan**, both bits: each track's own pan from the song header, placed by `Player_mix`'s
+  routines at `0x36A4`–`0x370E`:
+
+  ```
+  36A6  7410        moveq   #$10, d2
+  36A8  9401        sub.b   d1, d2           ; 16 - pan
+  36AC  c4c0        mulu.w  d0, d2           ; times volume
+  36AE  0242ffe0    andi.w  #$ffe0, d2       ; down to a multiple of 32 ...
+  36B2  e94a        lsl.w   #$4, d2          ; ... and times 16: table (16 - pan) * vol / 32
+  36BC  2142002c    move.l  d2, $2c(a0)      ; the left side's table
+  36C0  06010010    addi.b  #$10, d1         ; 16 + pan for the right
+  ...
+  36FC  08800000    bclr.b  #$0, d0          ; centre: volume with bit 0 cleared ...
+  3700  e148        lsl.w   #$8, d0          ; ... times 256 bytes: table vol / 2
+  ```
+
+  **Centre is half volume on each side**, and a pan runs linearly from there to full volume on one
+  side. [14](14-mixing-loop.md) said the centre routine writes one value to both sides, which is
+  true — but the value is half. An earlier version of this player read that as full level on both
+  sides.
 
 This player had given every mixing-mode voice Paula's fixed left-right-right-left placement at
 three quarters and a quarter, ignoring both the mode and the pans the module carries.
@@ -76,21 +93,27 @@ the emulator's own output stage accounts for.
 | --- | ---: | ---: | ---: |
 | Before: fixed headroom, Paula panning | ×1.75 | 0.25–2.66 | — |
 | Tables, `voladj` linear | ×1.58 | 0.34–1.70 | |
-| … and the three pan modes | ×1.50 | 0.27–1.11 | 12.5% |
+| … and the pan modes, centre at full | ×1.50 | 0.27–1.11 | 12.5% |
 | … `voladj` ignored instead | ×1.64 | 0.50–3.32 | |
-| **Tables with the word wrap, and the pan modes** | **×1.45** | **0.32–1.11** | **0.02%** |
+| Tables with the word wrap, centre at full | ×1.45 | 0.32–1.11 | 0.02% |
+| **Tables with the word wrap, centre at half** | **×1.38** | **0.34–1.60** | **0.02%** |
 
-The channel count no longer predicts the residual (slope −0.23, R² 0.08), and mono and stereo modules
-now agree with each other: ×0.75 and ×0.78 of ours, the constant the emulator accounts for.
+With the centre at half, **the three modes agree**: mono modules come out at ×0.75 of ours, stereo
+at ×0.78, free pan at ×0.71. Before it, free pan sat at ×0.49 on its own. The channel count no
+longer predicts the residual either. What is left is a constant — the emulator's output stage —
+and a spread of ×1.38 that no header field explains, which is where the song-to-song variation in
+how many voices sound at once, and envelope correlation's weakness on repetitive music
+([23](23-timing.md)), put a floor under this method.
 
 ## What is left
 
-**Free-pan modules are about 0.65× the level of the others**, ×0.49 against ×0.76, and that is the
-largest remaining difference. Near-centre modules in free-pan mode are as far off as widely panned
-ones, so it is not just the blend in between: either the centre is not full on both sides in this
-mode, or the pan law attenuates everything. The table at `0x377E` — `6, 5, 5, 4, 4, 4, 4, 3, 3, 3…`,
-which reads like a list of shift counts — is where the answer is, and reading it is the next step.
+**16-bit samples do not use the tables.** The routines at `0x3710`–`0x377C` set a *shift* instead:
+the byte at `0x377E` indexed by volume — `6, 5, 5, 4, 4, 4, 4, 3, 3, 3…`, a coarse logarithmic
+volume — plus a word the host supplies at `0x0100233A`. That host word is very likely where
+OctaMEDPlayer's own shift ends up: `0xB548`–`0xB5EA` derives one from the channel count and `voladj`
+and stores it at `0x24A`, and nothing in the host reads it back. This player still scales 16-bit
+samples linearly, like 8-bit ones. 1628 of the corpus instruments are 16-bit, so this is the next
+gain question worth reading.
 
-A shift OctaMEDPlayer derives from the channel count and `voladj` (`0xB548`–`0xB5EA`, stored at
-`0x24A`) is written and never read by this binary through the same base, and does not predict the
-residual (R² 0.09). Its consumer is not found.
+The table choice in `0x36A4` rounds `(16 ∓ pan) × vol` down to a multiple of 32 before dividing,
+which this player does not reproduce; it moves a voice by at most one volume step.
