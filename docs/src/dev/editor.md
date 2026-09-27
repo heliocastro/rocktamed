@@ -10,7 +10,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 cargo run --features gui,audio --bin rocktamed-edit -- song.med
 ```
 
-The module is optional: without one the editor starts a new song. The toolbar has *new*,
+The module is optional: without one the editor starts a new song. Names are edited where they are shown: the song's at the top of the left panel, the play
+sequences' and the annotation in the sections under it, a block's beside its number, and an
+instrument's in the instrument panel. `MMD0` has nowhere to keep a block name, and `MMD0` and
+`MMD1` none for a sequence name, so those fields are not shown there. The toolbar has *new*,
 *open…*, *recent* (the last five songs opened or saved) and *save as…*. A new song has no file
 until it is saved, so its first *save* asks where to put it. Opening or starting a song keeps the
 SoundFont and the MIDI input, and with unsaved edits it asks once, on the status line, before
@@ -124,6 +127,15 @@ Typing after an undo drops whatever was ahead of the cursor in the history. If t
 in the part that got dropped, it is forgotten rather than left to match some later edit that
 happens to have the same count: the module is then dirty even at the same number of edits, because
 the file on disk holds the other version.
+
+Every other edit is undoable too: a block added or resized, an instrument's MIDI channel or
+preset, a slot made MIDI, a sample loaded, and every name and the annotation. Those record the
+module's parts before and after the edit (the song header, the blocks, the instrument extensions
+and names, the song name and the annotation), and a loaded sample records its slot's old and new
+sample. The audio itself is never copied into the history otherwise. A text field merges its
+keystrokes into one step, so typing a name is one undo. It stops merging at a save, so the saved
+point stays reachable. Shortening a block no longer loses anything: an undo brings back the cells
+it dropped. The SoundFont bank chosen for a channel lives outside the module and is not undone.
 
 Undo did not need the writer, which an earlier version of this page claimed. It only needs the
 module in memory, and the module in memory is the thing the editor already owns.
@@ -240,8 +252,8 @@ current instrument's name, up to 39 characters, which the list shows and the sav
 
 ## What is not here
 
-Undo for structural and instrument edits, and editing the sequence list, block and sequence
-names, and the annotation.
+Editing the play sequence itself (only adding a block appends to it), and adding or removing
+sequences and sections.
 
 Editing while playing changes the module on screen, not the one being played: the transport hands
 the player its own clone when playback starts. Stopping and starting again picks up the edits.

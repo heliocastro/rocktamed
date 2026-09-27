@@ -231,7 +231,7 @@ pub struct PlaySeq {
     pub blocks: Vec<u16>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Song {
     pub instruments: Vec<Instrument>,
     pub sequences: Vec<PlaySeq>,
@@ -275,7 +275,7 @@ impl Note {
 }
 
 /// A pattern. `notes` is row-major: line 0's tracks first, then line 1's.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Block {
     pub name: String,
     pub tracks: u16,

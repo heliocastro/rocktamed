@@ -125,6 +125,40 @@ struct Edit {
     after: Note,
 }
 
+/// Everything an undo can put back that is not a cell or audio: the parts of the module an edit
+/// other than typing changes. Cheap next to the samples, which are left out and recorded by slot.
+#[derive(Debug, Clone, PartialEq)]
+struct Parts {
+    song: rocktamed::mmd::Song,
+    blocks: Vec<Block>,
+    instrument_ext: Vec<rocktamed::mmd::InstrumentExt>,
+    instrument_names: Vec<String>,
+    name: Option<String>,
+    annotation: Option<String>,
+}
+
+/// A sample slot, before and after a load.
+type SampleChange = (
+    usize,
+    Option<rocktamed::mmd::Sample>,
+    Option<rocktamed::mmd::Sample>,
+);
+
+/// One step of the undo history.
+#[derive(Debug, Clone)]
+enum Change {
+    /// A cell typed into: small, and the common case.
+    Cell(Edit),
+    /// Anything else, as the module's parts before and after it. `key` names a text field whose
+    /// keystrokes merge into one step, so typing a name is one undo and not one per letter.
+    Module {
+        before: Box<Parts>,
+        after: Box<Parts>,
+        sample: Option<Box<SampleChange>>,
+        key: Option<String>,
+    },
+}
+
 /// The four things a tracker line holds, which are also the four places the cursor can sit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -169,13 +203,10 @@ struct Editor {
     /// Every cell edit since the module was opened, oldest first, and how many of them are
     /// currently applied. Undo walks the count down, redo walks it back up, and a fresh edit
     /// drops whatever was ahead of it.
-    history: Vec<Edit>,
+    history: Vec<Change>,
     applied: usize,
     /// What `applied` was at the last save, if there has been one that is still reachable.
     saved: Option<usize>,
-    /// A block was added or resized since the last save. Structural changes are not in the undo
-    /// history — it records cells — so they need a flag of their own.
-    structural: bool,
     /// What the last save said, shown in the toolbar.
     status: String,
     /// Opening another module was asked for once with unsaved edits; the next ask drops them.
@@ -214,7 +245,6 @@ impl Editor {
             history: Vec::new(),
             applied: 0,
             saved: Some(0),
-            structural: false,
             status: String::new(),
             discard: false,
             #[cfg(feature = "midi-input")]
@@ -390,6 +420,7 @@ impl Editor {
     /// Set the preset a slot sends, where the player will read it. False when it does not fit:
     /// past 127 with no long preset in the file to hold it.
     fn set_preset(&mut self, slot: usize, preset: u16) -> bool {
+        let before = self.parts();
         if let Some(long) = self
             .module
             .instrument_ext
@@ -405,7 +436,7 @@ impl Editor {
         } else {
             return false;
         }
-        self.structural = true;
+        self.record(before, None);
         true
     }
 
@@ -476,7 +507,6 @@ impl Editor {
             ..Default::default()
         };
         self.instrument = slot as u8 + 1;
-        self.structural = true;
         #[cfg(feature = "audio")]
         self.idle();
     }
@@ -499,6 +529,8 @@ impl Editor {
                 return;
             }
         };
+        let before = self.parts();
+        let old = self.module.samples.get(slot).cloned().flatten();
         let samples = &mut self.module.samples;
         if samples.len() <= slot {
             samples.resize(slot + 1, None);
@@ -528,6 +560,8 @@ impl Editor {
             names.resize(slot + 1, String::new());
         }
         names[slot] = name.chars().take(39).collect();
+        let new = self.module.samples[slot].clone();
+        self.record_sample(before, None, Some((slot, old, new)));
         self.status = format!(
             "{} ({}, {} Hz) is instrument {:02X}",
             path.display(),
@@ -560,7 +594,9 @@ impl Editor {
             self.status = "all 63 instrument slots are in use".into();
             return;
         };
+        let before = self.parts();
         self.take_slot(slot, 1);
+        self.record(before, None);
         self.status = format!("instrument {:02X} is MIDI channel 1", slot + 1);
     }
 
@@ -600,12 +636,13 @@ impl Editor {
             )
             .changed()
         {
+            let before = self.parts();
             let names = &mut self.module.instrument_names;
             if names.len() <= slot {
                 names.resize(slot + 1, String::new());
             }
             names[slot] = name;
-            self.structural = true;
+            self.record(before, Some(format!("instrument name {slot}")));
         }
         if ui
             .button("load sample…")
@@ -632,8 +669,9 @@ impl Editor {
             .inner
             .changed();
         if changed {
+            let before = self.parts();
             self.module.song.instruments[slot].midi_channel = channel;
-            self.structural = true;
+            self.record(before, None);
         }
         if channel == 0 {
             ui.label("plays its sample");
@@ -731,12 +769,13 @@ impl Editor {
 
     /// The module differs from the file it would be saved to.
     fn dirty(&self) -> bool {
-        self.structural || self.saved != Some(self.applied)
+        self.saved != Some(self.applied)
     }
 
     /// Add an empty block, as wide as the song, and put it at the end of the play order so it is
     /// reachable. A block nothing plays is a block the user cannot hear.
     fn add_block(&mut self) {
+        let before = self.parts();
         let tracks = self.module.song.num_tracks.max(1);
         self.module.blocks.push(Block::new(tracks, 64));
         let at = (self.module.blocks.len() - 1) as u16;
@@ -750,13 +789,14 @@ impl Editor {
             field: Field::Note,
         };
         self.follow = false;
-        self.structural = true;
+        self.record(before, None);
         self.status = format!("added block {at}");
     }
 
-    /// Change how many lines the current block has. Shortening it drops the cells past the end,
-    /// which is the one edit here that loses music and is not undoable.
+    /// Change how many lines the current block has. Shortening it drops the cells past the end;
+    /// an undo brings them back.
     fn resize_block(&mut self, lines: u16) {
+        let before = self.parts();
         let Some(block) = self.module.blocks.get_mut(self.block) else {
             return;
         };
@@ -769,7 +809,7 @@ impl Editor {
             .notes
             .resize(block.tracks as usize * lines as usize, Note::default());
         self.cursor.line = self.cursor.line.min(lines as usize - 1);
-        self.structural = true;
+        self.record(before, Some(format!("lines of block {}", self.block)));
     }
 
     /// Write into the cell under the cursor, recording what it held. Returns false when there is
@@ -790,20 +830,104 @@ impl Editor {
         if before == after {
             return true;
         }
-        self.history.truncate(self.applied);
-        // The saved point is now on a branch nothing can walk back to.
-        if self.saved > Some(self.applied) {
-            self.saved = None;
-        }
-        self.history.push(Edit {
+        self.push(Change::Cell(Edit {
             block: at,
             line: cursor.line,
             track: cursor.track,
             before,
             after,
-        });
-        self.applied += 1;
+        }));
         true
+    }
+
+    fn push(&mut self, change: Change) {
+        self.history.truncate(self.applied);
+        // The saved point is now on a branch nothing can walk back to.
+        if self.saved > Some(self.applied) {
+            self.saved = None;
+        }
+        self.history.push(change);
+        self.applied += 1;
+    }
+
+    fn parts(&self) -> Parts {
+        Parts {
+            song: self.module.song.clone(),
+            blocks: self.module.blocks.clone(),
+            instrument_ext: self.module.instrument_ext.clone(),
+            instrument_names: self.module.instrument_names.clone(),
+            name: self.module.name.clone(),
+            annotation: self.module.annotation.clone(),
+        }
+    }
+
+    /// Record everything that changed since `before` as one undo step, if anything did. With a
+    /// `key`, a step right after one of the same key merges into it — unless it was saved in
+    /// between, when the saved point has to stay reachable.
+    fn record(&mut self, before: Parts, key: Option<String>) {
+        self.record_sample(before, key, None);
+    }
+
+    fn record_sample(&mut self, before: Parts, key: Option<String>, sample: Option<SampleChange>) {
+        let after = self.parts();
+        if after == before && sample.is_none() {
+            return;
+        }
+        let merge = key.is_some()
+            && sample.is_none()
+            && self.applied == self.history.len()
+            && self.saved != Some(self.applied);
+        if merge {
+            if let Some(Change::Module {
+                after: last,
+                key: last_key,
+                sample: None,
+                ..
+            }) = self.history.last_mut()
+            {
+                if *last_key == key {
+                    **last = after;
+                    return;
+                }
+            }
+        }
+        self.push(Change::Module {
+            before: Box::new(before),
+            after: Box::new(after),
+            sample: sample.map(Box::new),
+            key,
+        });
+    }
+
+    /// Put the module's parts back to a recorded state, and a sample slot with them.
+    fn restore_parts(
+        &mut self,
+        parts: &Parts,
+        sample: Option<(usize, Option<rocktamed::mmd::Sample>)>,
+    ) {
+        let parts = parts.clone();
+        self.module.song = parts.song;
+        self.module.blocks = parts.blocks;
+        self.module.instrument_ext = parts.instrument_ext;
+        self.module.instrument_names = parts.instrument_names;
+        self.module.name = parts.name;
+        self.module.annotation = parts.annotation;
+        if let Some((slot, data)) = sample {
+            let samples = &mut self.module.samples;
+            if samples.len() <= slot {
+                samples.resize(slot + 1, None);
+            }
+            samples[slot] = data;
+        }
+        self.block = self.block.min(self.module.blocks.len().saturating_sub(1));
+        if let Some((lines, tracks)) = self.dims() {
+            self.cursor.line = self.cursor.line.min(lines.saturating_sub(1));
+            self.cursor.track = self.cursor.track.min(tracks.saturating_sub(1));
+        }
+        self.follow = false;
+        self.retitle = Some(title(&self.module, &self.path));
+        #[cfg(feature = "audio")]
+        self.idle();
     }
 
     /// Put one cell back to a recorded value, and show it: an undo the user cannot see happen is
@@ -832,9 +956,14 @@ impl Editor {
             self.status = "nothing to undo".into();
             return;
         };
-        let edit = *edit;
+        let change = edit.clone();
         self.applied -= 1;
-        self.revert(edit, edit.before);
+        match change {
+            Change::Cell(edit) => self.revert(edit, edit.before),
+            Change::Module { before, sample, .. } => {
+                self.restore_parts(&before, sample.map(|s| (s.0, s.1)))
+            }
+        }
     }
 
     fn redo(&mut self) {
@@ -842,9 +971,14 @@ impl Editor {
             self.status = "nothing to redo".into();
             return;
         };
-        let edit = *edit;
+        let change = edit.clone();
         self.applied += 1;
-        self.revert(edit, edit.after);
+        match change {
+            Change::Cell(edit) => self.revert(edit, edit.after),
+            Change::Module { after, sample, .. } => {
+                self.restore_parts(&after, sample.map(|s| (s.0, s.2)))
+            }
+        }
     }
 
     /// Read the settings from `path`, reconnect the MIDI input they name if it is there, and
@@ -937,7 +1071,6 @@ impl Editor {
         self.history.clear();
         self.applied = 0;
         self.saved = Some(0);
-        self.structural = false;
         #[cfg(feature = "audio")]
         self.idle();
     }
@@ -976,7 +1109,6 @@ impl Editor {
         {
             Ok(()) => {
                 self.saved = Some(self.applied);
-                self.structural = false;
                 self.status = format!("saved {}", self.path);
             }
             Err(e) => self.status = format!("cannot save: {e}"),
@@ -1323,8 +1455,9 @@ impl eframe::App for Editor {
                     )
                     .changed();
                 if edited {
+                    let before = self.parts();
                     self.module.name = (!name.is_empty()).then_some(name);
-                    self.structural = true;
+                    self.record(before, Some("song name".into()));
                     self.retitle = Some(title(&self.module, &self.path));
                 }
                 let song = &self.module.song;
@@ -1348,6 +1481,45 @@ impl eframe::App for Editor {
                     song.sequences.len(),
                     song.sections.len()
                 ));
+
+                if self.module.format != rocktamed::mmd::Format::Mmd0
+                    && self.module.format != rocktamed::mmd::Format::Mmd1
+                {
+                    ui.collapsing("Play sequences", |ui| {
+                        for i in 0..self.module.song.sequences.len() {
+                            let mut name = self.module.song.sequences[i].name.clone();
+                            let changed = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut name)
+                                        .hint_text(format!("sequence {i}"))
+                                        .char_limit(31)
+                                        .desired_width(f32::INFINITY),
+                                )
+                                .changed();
+                            if changed {
+                                let before = self.parts();
+                                self.module.song.sequences[i].name = name;
+                                self.record(before, Some(format!("sequence name {i}")));
+                            }
+                        }
+                    });
+                }
+                ui.collapsing("Annotation", |ui| {
+                    let mut text = self.module.annotation.clone().unwrap_or_default();
+                    let changed = ui
+                        .add(
+                            egui::TextEdit::multiline(&mut text)
+                                .hint_text("notes about the song")
+                                .desired_rows(4)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed();
+                    if changed {
+                        let before = self.parts();
+                        self.module.annotation = (!text.is_empty()).then_some(text);
+                        self.record(before, Some("annotation".into()));
+                    }
+                });
 
                 ui.separator();
                 ui.heading("Blocks");
@@ -1583,14 +1755,28 @@ impl eframe::App for Editor {
         });
 
         let mut resize = None;
+        let mut rename = None;
         egui::CentralPanel::default_margins().show(root, |ui| {
             let Some(block) = self.module.blocks.get(self.block) else {
                 ui.label("this module has no blocks");
                 return;
             };
             let (tracks, mut lines) = (block.tracks, block.lines);
+            let mut name = block.name.clone();
             ui.horizontal(|ui| {
                 ui.heading(format!("Block {:02}", self.block));
+                // MMD0 has nowhere to keep a block's name.
+                if self.module.format != rocktamed::mmd::Format::Mmd0
+                    && ui
+                        .add(
+                            egui::TextEdit::singleline(&mut name)
+                                .hint_text("block name")
+                                .desired_width(160.0),
+                        )
+                        .changed()
+                {
+                    rename = Some(name.clone());
+                }
                 ui.label(format!("{tracks} tracks ×"));
                 if ui
                     .add(
@@ -1613,6 +1799,13 @@ impl eframe::App for Editor {
         });
         if let Some(lines) = resize {
             self.resize_block(lines);
+        }
+        if let Some(name) = rename {
+            let before = self.parts();
+            if let Some(block) = self.module.blocks.get_mut(self.block) {
+                block.name = name;
+            }
+            self.record(before, Some(format!("block name {}", self.block)));
         }
     }
 }
@@ -1873,6 +2066,63 @@ mod tests {
         );
     }
 
+    /// Instrument edits and loaded samples undo, and redo.
+    #[test]
+    fn instrument_edits_and_samples_undo() {
+        let mut editor = Editor::new(Module::new_song(), String::new());
+        editor.add_midi();
+        assert!(editor.module.song.instruments[0].is_midi());
+        editor.undo();
+        assert!(!editor.module.song.instruments[0].is_midi());
+        assert!(!editor.dirty());
+        editor.redo();
+        assert!(editor.module.song.instruments[0].is_midi());
+
+        let wav = std::env::temp_dir().join(format!("rocktamed-undo-{}.wav", std::process::id()));
+        std::fs::write(&wav, rocktamed::wav::stereo_16(&[0.5, 0.5], 44_100)).unwrap();
+        editor.load_sample(&wav, Some(0));
+        std::fs::remove_file(&wav).ok();
+        assert!(editor.module.samples[0].is_some());
+        assert!(
+            !editor.module.song.instruments[0].is_midi(),
+            "a sample replaces MIDI"
+        );
+        editor.undo();
+        assert!(editor.module.samples[0].is_none(), "the sample goes");
+        assert!(
+            editor.module.song.instruments[0].is_midi(),
+            "and the MIDI slot is back"
+        );
+        editor.redo();
+        assert!(editor.module.samples[0].is_some());
+    }
+
+    /// Typing a name is one undo, not one per letter.
+    #[test]
+    fn a_name_typed_letter_by_letter_is_one_undo() {
+        let mut editor = editor();
+        for name in ["a", "ab", "abc"] {
+            let before = editor.parts();
+            editor.module.name = Some(name.into());
+            editor.record(before, Some("song name".into()));
+        }
+        assert_eq!(editor.applied, 1);
+        editor.undo();
+        assert_eq!(editor.module.name, None);
+    }
+
+    /// Shortening a block and undoing it brings back the cells it dropped.
+    #[test]
+    fn undoing_a_shortened_block_brings_its_cells_back() {
+        let mut editor = editor();
+        editor.module.blocks[0].note_mut(12, 0).unwrap().note = 30;
+        editor.resize_block(8);
+        assert_eq!(editor.module.blocks[0].lines, 8);
+        editor.undo();
+        assert_eq!(editor.module.blocks[0].lines, 16);
+        assert_eq!(editor.module.blocks[0].note(12, 0).unwrap().note, 30);
+    }
+
     /// Unsaved edits are only dropped on the second ask.
     #[test]
     fn opening_over_unsaved_edits_asks_first() {
@@ -2096,10 +2346,12 @@ mod tests {
             vec![1],
             "a block nothing plays cannot be heard"
         );
-        assert!(
-            editor.dirty(),
-            "structural changes are not in the undo history"
-        );
+        assert!(editor.dirty());
+        editor.undo();
+        assert_eq!(editor.module.blocks.len(), 1, "and it undoes");
+        assert!(!editor.dirty());
+        editor.redo();
+        assert_eq!(editor.module.blocks.len(), 2);
     }
 
     #[test]
