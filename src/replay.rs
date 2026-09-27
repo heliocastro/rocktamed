@@ -642,7 +642,52 @@ impl MixPan {
 struct MixVolume {
     voladj: i32,
     divisor: f32,
+    /// The base shift for 16-bit samples, which do not use the tables (see [`MixVolume::shift16`]).
+    shift: u8,
 }
+
+/// OctaMEDPlayer's base shift for 16-bit samples (`0xB548`–`0xB5EA`), which it stores at `0x24A` of
+/// its globals — the word `Player_mix` reads as `0x0100233A` in its own address space. It is the
+/// power-of-two version of the tables' division: `ceil(log2(channels))`, one less for a stereo mix,
+/// one to three less for a `voladj` of 200, 400 and 800, and one more for each of 100, 50, 25, 13, 7,
+/// 4 and 2 that `voladj` falls below.
+fn base_shift(song: &crate::mmd::Song) -> u8 {
+    let channels = song.mix_channels;
+    let mut shift: u8 = match channels {
+        0 | 1 => 0,
+        2 => 1,
+        3..=4 => 2,
+        5..=8 => 3,
+        9..=16 => 4,
+        17..=32 => 5,
+        _ => 6,
+    };
+    if song.flags3 & 0x01 != 0 && song.flags3 & 0x02 == 0 && shift > 0 {
+        shift -= 1;
+    }
+    let voladj = song.mix_volume;
+    for limit in [200, 400, 800] {
+        if shift == 0 || voladj < limit {
+            break;
+        }
+        shift -= 1;
+    }
+    for limit in [100, 50, 25, 13, 7, 4, 2] {
+        if voladj >= limit {
+            break;
+        }
+        shift += 1;
+    }
+    shift
+}
+
+/// `Player_mix`'s volume-to-shift table at `0x377E`, indexed by volume 0–65: `6 - floor(log2(v +
+/// 1))`, so a 16-bit sample's volume moves in 6 dB steps rather than linearly.
+const SHIFT_BY_VOLUME: [u8; 66] = [
+    6, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0,
+    0, 0,
+];
 
 impl MixVolume {
     fn of(song: &crate::mmd::Song) -> Option<Self> {
@@ -656,7 +701,17 @@ impl MixVolume {
         Some(MixVolume {
             voladj: song.mix_volume as i32,
             divisor: (channels * 6400) as f32,
+            shift: base_shift(song),
         })
+    }
+
+    /// The gain for a 16-bit sample on one side, given the table index its routine uses. The
+    /// mixer shifts the sample right by the host's base shift plus `SHIFT_BY_VOLUME[index]`
+    /// (`0x3710`–`0x377C`) — `asr`, so a power of two, into the same buffer the 8-bit tables add
+    /// into.
+    fn shift16(self, index: usize, extra: u8) -> f32 {
+        let shift = self.shift + SHIFT_BY_VOLUME[index.min(65)] + extra;
+        (0.5f32).powi(shift as i32)
     }
 
     /// The gain for a channel volume of 0–64. Volume `n` is table `n - 1`; zero is silence.
@@ -1746,6 +1801,33 @@ impl Player {
                 Some(tables) => tables.gain(level) * master,
                 None => level as f32 / MAX_VOLUME as f32 * master * MIX_HEADROOM,
             };
+            // A 16-bit sample in a mixing-mode module is not scaled through the tables at all:
+            // each side is a shift, chosen by the same pan law through the volume table.
+            let sixteen = match (self.mix_volume, self.mix_pan, &data) {
+                (Some(tables), Some(mode), Wave::Sixteen(_)) if level > 0 => {
+                    let side = |index: usize, extra: u8| tables.shift16(index, extra) * master;
+                    let level = level.min(64) as usize;
+                    Some(match mode {
+                        MixPan::Mono => (side(level, 0), side(level, 0)),
+                        MixPan::Stereo => match track % 4 {
+                            0 | 3 => (side(level, 0), 0.0),
+                            _ => (0.0, side(level, 0)),
+                        },
+                        MixPan::Free => match channel.pan.clamp(-16, 16) {
+                            -16 => (side(level, 0), 0.0),
+                            16 => (0.0, side(level, 0)),
+                            // The centre routine adds one to the shift: half, as for 8-bit.
+                            0 => (side(level, 1), side(level, 1)),
+                            p => {
+                                let at = |w: i32| ((w * level as i32) >> 5) as usize;
+                                (side(at(16 - p as i32), 0), side(at(16 + p as i32), 0))
+                            }
+                        },
+                    })
+                }
+                (Some(_), Some(_), Wave::Sixteen(_)) => Some((0.0, 0.0)),
+                _ => None,
+            };
             let (left, right) = match self.mix_pan {
                 Some(mode) => mode.gains(track, channel.pan),
                 // Amiga panning: channels 0 and 3 left, 1 and 2 right, with a little crossfeed.
@@ -1754,6 +1836,7 @@ impl Player {
                     _ => (0.25, 0.75),
                 },
             };
+            let (gain_left, gain_right) = sixteen.unwrap_or((volume * left, volume * right));
             let (mut pos, step) = (channel.pos, channel.step);
             let mut playing = true;
 
@@ -1767,9 +1850,9 @@ impl Player {
                     }
                     pos = loop_start as f64;
                 }
-                let sample = data.at(pos as usize) * volume;
-                pair[0] += sample * left;
-                pair[1] += sample * right;
+                let sample = data.at(pos as usize);
+                pair[0] += sample * gain_left;
+                pair[1] += sample * gain_right;
                 pos += step;
                 if loop_len != 0 && pos >= (loop_start + loop_len) as f64 {
                     pos -= loop_len as f64;
@@ -2680,6 +2763,46 @@ mod tests {
             tables.gain(64).abs() < tables.gain(40),
             "so full volume is quieter than 40"
         );
+    }
+
+    /// The base shift OctaMEDPlayer derives for 16-bit samples (`0xB548`): ceil(log2(channels)),
+    /// less one in stereo, adjusted by `voladj` in powers of two and never below zero.
+    #[test]
+    fn the_16_bit_base_shift_follows_channels_and_voladj() {
+        let shift = |channels, voladj, flags3| base_shift(&mix_song(channels, voladj, flags3));
+        assert_eq!(shift(1, 100, 0), 0);
+        assert_eq!(shift(2, 100, 0), 1);
+        assert_eq!(shift(4, 100, 0), 2);
+        assert_eq!(shift(8, 100, 0), 3);
+        assert_eq!(shift(9, 100, 0), 4);
+        assert_eq!(shift(32, 100, 0), 5);
+        assert_eq!(shift(33, 100, 0), 6);
+        assert_eq!(shift(8, 100, 0x01), 2, "stereo: half the voices per side");
+        assert_eq!(shift(8, 100, 0x03), 3, "free pan is not halved");
+        assert_eq!(shift(8, 400, 0), 1, "voladj 400 takes two off");
+        assert_eq!(shift(4, 800, 0), 0, "and never below zero");
+        assert_eq!(shift(8, 50, 0), 4, "under 100 adds one ...");
+        assert_eq!(shift(8, 49, 0), 5, "... under 50 another");
+    }
+
+    /// `0x377E`: 16-bit volume moves in 6 dB steps.
+    #[test]
+    fn a_16_bit_voice_halves_per_volume_octave() {
+        let tables = MixVolume::of(&mix_song(1, 100, 0)).unwrap();
+        assert_eq!(
+            tables.shift16(64, 0),
+            1.0,
+            "full volume, one channel: unscaled"
+        );
+        assert_eq!(
+            tables.shift16(62, 0),
+            0.5,
+            "62 is already the next step down"
+        );
+        assert_eq!(tables.shift16(31, 0), 0.5);
+        assert_eq!(tables.shift16(30, 0), 0.25);
+        assert_eq!(tables.shift16(64, 1), 0.5, "the centre routine adds one");
+        assert_eq!(SHIFT_BY_VOLUME[0], 6);
     }
 
     #[test]

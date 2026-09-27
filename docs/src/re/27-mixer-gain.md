@@ -96,7 +96,8 @@ the emulator's own output stage accounts for.
 | … and the pan modes, centre at full | ×1.50 | 0.27–1.11 | 12.5% |
 | … `voladj` ignored instead | ×1.64 | 0.50–3.32 | |
 | Tables with the word wrap, centre at full | ×1.45 | 0.32–1.11 | 0.02% |
-| **Tables with the word wrap, centre at half** | **×1.38** | **0.34–1.60** | **0.02%** |
+| Tables with the word wrap, centre at half | ×1.38 | 0.34–1.60 | 0.02% |
+| **… and 16-bit samples by their shift law** | **×1.27** | | **0.02%** |
 
 With the centre at half, **the three modes agree**: mono modules come out at ×0.75 of ours, stereo
 at ×0.78, free pan at ×0.71. Before it, free pan sat at ×0.49 on its own. The channel count no
@@ -105,15 +106,39 @@ and a spread of ×1.38 that no header field explains, which is where the song-to
 how many voices sound at once, and envelope correlation's weakness on repetitive music
 ([23](23-timing.md)), put a floor under this method.
 
+## 16-bit samples
+
+16-bit samples do not go through the tables. The routines at `0x3710`–`0x377C` give each side a
+*shift*, and the inner loop at `0x1D88` applies it to every sample:
+
+```
+1D8C  32361800    move.w  (a6, d1.l), d1     ; the 16-bit sample
+1D90  e661        asr.w   d3, d1             ; shifted right by the voice's shift
+1D92  d35a        add.w   d1, (a2)+          ; into the same buffer the 8-bit tables add into
+```
+
+The shift is two numbers added together:
+
+- `0x377E` indexed by volume — `6 − floor(log2(v + 1))`, so `6, 5, 5, 4, 4, 4, 4, 3…` down to `0`
+  at 63. **16-bit volume moves in 6 dB steps.** The same pan law as the 8-bit case picks the index,
+  `((16 ∓ pan) × vol) >> 5`, and the centre routine adds one: half, again.
+- A base the host supplies, which `Player_mix` reads at `0x0100233A`. In OctaMEDPlayer's own copy of
+  the mixer that address is `0x0400230A`, and OctaMEDPlayer's globals start at `0x040020C0` — so it
+  is `0x24A` of them, **the shift computed at `0xB548`–`0xB5EA` that nothing in the host read back**.
+  Its consumer was the mixer all along. The rule is the power-of-two version of the tables' division:
+  `ceil(log2(channels))`, one less for a stereo mix, one to three less for `voladj` of 200, 400 and
+  800 (never below zero), and one more for each of 100, 50, 25, 13, 7, 4 and 2 it falls below.
+
+Against the recordings, the six modules that play 16-bit samples went from a spread of ×1.58 to
+**×1.09**, and now sit at the same constant as the rest: Highway Of Doubts moved from 1.60 to 0.69,
+Versailles Waltz from 0.34 to 0.69. The 19 modules that use only 8-bit samples are untouched, as
+they should be. Across all 25, the spread is now **×1.27**, from ×1.75 at the start of this entry.
+
 ## What is left
 
-**16-bit samples do not use the tables.** The routines at `0x3710`–`0x377C` set a *shift* instead:
-the byte at `0x377E` indexed by volume — `6, 5, 5, 4, 4, 4, 4, 3, 3, 3…`, a coarse logarithmic
-volume — plus a word the host supplies at `0x0100233A`. That host word is very likely where
-OctaMEDPlayer's own shift ends up: `0xB548`–`0xB5EA` derives one from the channel count and `voladj`
-and stores it at `0x24A`, and nothing in the host reads it back. This player still scales 16-bit
-samples linearly, like 8-bit ones. 1628 of the corpus instruments are 16-bit, so this is the next
-gain question worth reading.
-
 The table choice in `0x36A4` rounds `(16 ∓ pan) × vol` down to a multiple of 32 before dividing,
-which this player does not reproduce; it moves a voice by at most one volume step.
+which this player does not reproduce; it moves an 8-bit voice by at most one volume step.
+
+What remains of the ×1.27 is not predicted by any header field. How many voices sound at once
+varies from song to song, and envelope correlation is weak on repetitive music
+([23](23-timing.md)); together they are about the floor this method can reach.

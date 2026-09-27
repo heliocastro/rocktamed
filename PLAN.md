@@ -361,12 +361,10 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    `octamed_test.med`: the original has dynamics where our render is flat, and a voice that stops
    there keeps running here. That is the next thing to chase, and the harness is what will
    confirm the fix.
-2. **16-bit sample volume in the mixer.** The mixer's gain and pan law are read and in
-   ([27](docs/src/re/27-mixer-gain.md)): across 25 modules the level spread against the original
-   went from ×1.75 to ×1.38, the clipping went away, and mono, stereo and free-pan modules now
-   agree with each other. 16-bit samples are the part not done — the mixer sets a shift for them
-   from a volume table and a host word rather than using the tables, and 1628 corpus instruments
-   are 16-bit. Still parked: the echo buffer length
+2. **The mixer is done as far as these recordings can tell.** Gain, pan law and 16-bit volume are
+   read and in ([27](docs/src/re/27-mixer-gain.md)): across 25 modules the level spread against the
+   original went from ×1.75 to ×1.27, the clipping went away, and mono, stereo, free-pan and
+   16-bit modules all sit at the same constant. Still parked: the echo buffer length
    ([15](docs/src/re/15-echo.md)). The factor of four in the BPM tempo path
    ([19](docs/src/re/19-tempo-constants.md)) has left this list: it was fitted by ear, and the
    original now confirms it to 0.7%.
