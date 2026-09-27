@@ -37,6 +37,7 @@ Rules any agent (or human) working in this repository must follow.
 | Editor UI (optional) | `eframe` / `egui` on `wgpu` | MIT/Apache-2.0 |
 | File dialog in the editor | `rfd` | MIT |
 | SoundFont playback (optional) | `rustysynth` | MIT |
+| MIDI input (optional) | `midir` | MIT |
 | Documentation | `mdbook` | MPL-2.0 |
 | VCS | `git` | GPL-2.0 |
 

@@ -7,9 +7,14 @@
 //! The player lives on the audio thread and the UI never touches it. Position comes back through
 //! one atomic that the callback stores and the UI loads — wait-free in both directions, which is
 //! what `PLAN.md` requires of anything the realtime callback is involved in. Starting playback
-//! builds a stream; stopping drops it. That is the whole control protocol, and it needs no queue.
+//! builds a stream; stopping drops it.
+//!
+//! Notes played live, from a MIDI keyboard, are the one thing that has to reach a running stream,
+//! and they go through [`Live`]: a fixed ring of atomics, one writer and one reader, so neither
+//! side waits. While a keyboard is connected the stream stays open with the song stopped
+//! ([`Transport::listen`]), because a live note needs something to play it.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI8, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -19,10 +24,143 @@ use rocktamed::replay::{Player, Playhead};
 /// `u64::MAX` means "not playing", which no real playhead can encode.
 const IDLE: u64 = u64::MAX;
 
+/// The MIDI key that plays C-3. Fixed: a keyboard has octave buttons of its own, and tying it to
+/// the editor's octave (which a digit typed in the note column changes) moved it out from under
+/// the player.
+const C3_KEY: i16 = 48;
+
+/// Live notes the ring holds between two callbacks. A callback is a few milliseconds; nobody
+/// plays 256 notes in that.
+const LIVE: usize = 256;
+
+/// Notes on their way from the MIDI thread to the audio thread, and what the UI says they play.
+pub struct Live {
+    ring: [AtomicU64; LIVE],
+    written: AtomicUsize,
+    read: AtomicUsize,
+    /// The instrument slot a note plays, 1-based: the editor's current instrument.
+    pub slot: AtomicU8,
+    /// Semitones added to every key. A SoundFont preset sounds at its own pitch on its root key,
+    /// which is anywhere — GeneticFailure's SONAR has it on 72, its "Samples" on 48 — so where a
+    /// keyboard sounds right is the user's to set, not ours.
+    pub transpose: AtomicI8,
+    /// Notes received and the last key, for the toolbar: whether the keyboard gets through at
+    /// all is the first thing to know when nothing sounds.
+    pub received: AtomicUsize,
+    pub last_key: AtomicU8,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Live {
+            ring: std::array::from_fn(|_| AtomicU64::new(0)),
+            written: AtomicUsize::new(0),
+            read: AtomicUsize::new(0),
+            slot: AtomicU8::new(1),
+            transpose: AtomicI8::new(0),
+            received: AtomicUsize::new(0),
+            last_key: AtomicU8::new(0),
+        }
+    }
+}
+
+/// A live note as it crosses: on or off, the MIDI key, its velocity, and — fixed when the key
+/// went down, so changing instrument does not change a held note — the slot and MED note. The
+/// note can fall outside 1-63: what that means is the player's to decide, per instrument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    pub on: bool,
+    pub key: u8,
+    pub velocity: u8,
+    pub slot: u8,
+    pub note: i16,
+}
+
+// Only a MIDI input writes live notes.
+#[cfg_attr(not(feature = "midi-input"), allow(dead_code))]
+impl Key {
+    fn pack(self) -> u64 {
+        let [low, high] = self.note.to_le_bytes();
+        u64::from_le_bytes([
+            self.on as u8,
+            self.key,
+            self.velocity,
+            self.slot,
+            low,
+            high,
+            0,
+            0,
+        ])
+    }
+
+    fn unpack(v: u64) -> Self {
+        let [on, key, velocity, slot, low, high, ..] = v.to_le_bytes();
+        Key {
+            on: on != 0,
+            key,
+            velocity,
+            slot,
+            note: i16::from_le_bytes([low, high]),
+        }
+    }
+}
+
+// Only a MIDI input writes live notes.
+#[cfg_attr(not(feature = "midi-input"), allow(dead_code))]
+impl Live {
+    /// A key went down.
+    pub fn note_on(&self, key: u8, velocity: u8) {
+        self.received.fetch_add(1, Ordering::Relaxed);
+        self.last_key.store(key, Ordering::Relaxed);
+        let note = key as i16 + self.transpose.load(Ordering::Relaxed) as i16 - C3_KEY + 25;
+        self.push(Key {
+            on: true,
+            key,
+            velocity,
+            slot: self.slot.load(Ordering::Relaxed),
+            note,
+        });
+    }
+
+    pub fn note_off(&self, key: u8) {
+        self.push(Key {
+            on: false,
+            key,
+            velocity: 0,
+            slot: 0,
+            note: 0,
+        });
+    }
+
+    /// One writer only: the MIDI input thread. A full ring drops the note rather than wait.
+    fn push(&self, key: Key) {
+        let at = self.written.load(Ordering::Relaxed);
+        if at - self.read.load(Ordering::Acquire) >= LIVE {
+            return;
+        }
+        self.ring[at % LIVE].store(key.pack(), Ordering::Relaxed);
+        self.written.store(at + 1, Ordering::Release);
+    }
+
+    /// One reader only: the audio callback.
+    pub fn pop(&self) -> Option<Key> {
+        let at = self.read.load(Ordering::Relaxed);
+        if at == self.written.load(Ordering::Acquire) {
+            return None;
+        }
+        let key = Key::unpack(self.ring[at % LIVE].load(Ordering::Relaxed));
+        self.read.store(at + 1, Ordering::Release);
+        Some(key)
+    }
+}
+
 #[derive(Default)]
 pub struct Transport {
     stream: Option<cpal::Stream>,
+    /// The open stream plays the song, rather than only listening for live notes.
+    song: bool,
     head: Arc<AtomicU64>,
+    pub live: Arc<Live>,
     /// The SoundFont the MIDI instruments play through, if one is loaded, and the bank each MIDI
     /// channel takes its programs from. Read when playback starts.
     #[cfg(feature = "sf2")]
@@ -33,7 +171,7 @@ pub struct Transport {
 
 impl Transport {
     pub fn is_playing(&self) -> bool {
-        self.stream.is_some()
+        self.stream.is_some() && self.song
     }
 
     pub fn playhead(&self) -> Option<Playhead> {
@@ -46,6 +184,16 @@ impl Transport {
     }
 
     pub fn play(&mut self, module: Module) -> Result<(), Box<dyn std::error::Error>> {
+        self.start(module, true)
+    }
+
+    /// Open the stream with the song stopped, to play live notes only.
+    #[cfg_attr(not(feature = "midi-input"), allow(dead_code))]
+    pub fn listen(&mut self, module: Module) -> Result<(), Box<dyn std::error::Error>> {
+        self.start(module, false)
+    }
+
+    fn start(&mut self, module: Module, song: bool) -> Result<(), Box<dyn std::error::Error>> {
         self.stop();
         let device = cpal::default_host()
             .default_output_device()
@@ -53,6 +201,10 @@ impl Transport {
         let config = device.default_output_config()?;
         let channels = config.channels() as usize;
         let mut player = Player::new(module, config.sample_rate());
+        if !song {
+            player.stop();
+        }
+        let live = Arc::clone(&self.live);
         #[cfg(feature = "sf2")]
         let mut synth = match &self.font {
             Some(font) => {
@@ -70,6 +222,13 @@ impl Transport {
         let stream = device.build_output_stream(
             config.into(),
             move |out: &mut [f32], _| {
+                while let Some(key) = live.pop() {
+                    if key.on {
+                        player.jam_on(key.key, key.note, key.slot, key.velocity);
+                    } else {
+                        player.jam_off(key.key);
+                    }
+                }
                 let frames = out.len() / channels;
                 let mut done = 0;
                 while done < frames {
@@ -112,6 +271,7 @@ impl Transport {
 
         stream.play()?;
         self.stream = Some(stream);
+        self.song = song;
         Ok(())
     }
 }
@@ -141,6 +301,65 @@ fn unpack(packed: u64) -> Option<Playhead> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_note_survives_the_ring() {
+        let live = Live::default();
+        live.slot.store(7, Ordering::Relaxed);
+        live.note_on(50, 100);
+        live.slot.store(9, Ordering::Relaxed);
+        live.note_off(50);
+        assert_eq!(
+            live.pop(),
+            Some(Key {
+                on: true,
+                key: 50,
+                velocity: 100,
+                slot: 7,
+                note: 27
+            }),
+            "D under middle C is D-3, on the slot current when it went down"
+        );
+        assert_eq!(live.pop().map(|k| (k.on, k.key)), Some((false, 50)));
+        assert_eq!(live.pop(), None);
+    }
+
+    /// A full ring drops notes instead of overwriting ones not yet read, and keeps working.
+    #[test]
+    fn a_full_ring_drops_rather_than_overwrites() {
+        let live = Live::default();
+        for _ in 0..LIVE + 10 {
+            live.note_on(60, 1);
+        }
+        let mut n = 0;
+        while live.pop().is_some() {
+            n += 1;
+        }
+        assert_eq!(n, LIVE);
+        live.note_off(60);
+        assert_eq!(live.pop().map(|k| k.on), Some(false));
+    }
+
+    #[test]
+    fn transpose_moves_every_key() {
+        let live = Live::default();
+        live.transpose.store(24, Ordering::Relaxed);
+        live.note_on(48, 100);
+        assert_eq!(
+            live.pop().map(|k| (k.key, k.note)),
+            Some((48, 49)),
+            "C-3 up two octaves"
+        );
+    }
+
+    /// A key under C-1 still crosses, as a note below 1: for a MIDI instrument it is a key like
+    /// any other, and a sampled one plays its lowest note.
+    #[test]
+    fn a_key_below_note_one_still_crosses() {
+        let live = Live::default();
+        live.note_on(12, 100);
+        assert_eq!(live.pop().map(|k| k.note), Some(-11));
+    }
 
     #[test]
     fn a_playhead_survives_the_round_trip() {

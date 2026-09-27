@@ -6,6 +6,7 @@
 //!
 //!     cargo run --features gui --bin rocktamed-edit -- song.med
 //!     cargo run --features gui,audio,sf2 --bin rocktamed-edit -- song.med [--sf2 font.sf2]
+//!     cargo run --features gui,audio,sf2,midi-input --bin rocktamed-edit -- song.med
 //!
 //! A tracker screen is a large grid of monospace cells redrawn every frame, which is what
 //! immediate mode is for. The grid, the block list and the instrument list between them exercise
@@ -16,6 +17,9 @@
 //! The instrument panel sets a slot's MIDI channel and preset. Built with `sf2`, a SoundFont can
 //! be loaded (from the panel or with `--sf2`) and the MIDI instruments play through it; the preset
 //! is then picked from the font's own list, by name.
+//!
+//! Built with `midi-input`, the toolbar picks a MIDI input, and a keyboard on it plays the
+//! current instrument: key 48, the C under middle C, plays C-3.
 
 use eframe::egui;
 use rocktamed::mmd::{Block, Module, Note};
@@ -39,6 +43,13 @@ mod transport;
 #[cfg(all(feature = "sf2", not(feature = "audio")))]
 compile_error!("the editor plays SoundFonts through the audio device: build with gui,audio,sf2");
 
+#[cfg(all(feature = "midi-input", not(feature = "audio")))]
+compile_error!("a MIDI keyboard plays through the audio device: build with gui,audio,midi-input");
+
+#[cfg(feature = "midi-input")]
+#[path = "edit/keyboard.rs"]
+mod keyboard;
+
 /// The highest preset the song header can hold: the byte is read sign-extended, so 128 and up
 /// need the extension block's long preset.
 const HEADER_PRESETS: u16 = 127;
@@ -60,24 +71,22 @@ fn main() -> eframe::Result {
         }
         _ => None,
     };
-    let Some(path) = args.first().cloned() else {
-        eprintln!("usage: rocktamed-edit <module> [--sf2 font.sf2]");
-        std::process::exit(1);
-    };
-    let module = match std::fs::read(&path)
-        .map_err(|e| e.to_string())
-        .and_then(|raw| Module::parse(&raw).map_err(|e| e.to_string()))
-    {
-        Ok(module) => module,
-        Err(e) => {
-            eprintln!("{path}: {e}");
-            std::process::exit(1);
+    // No module on the command line opens an empty editor, to open one from.
+    let path = args.first().cloned().unwrap_or_default();
+    let module = if path.is_empty() {
+        Module::empty(rocktamed::mmd::Format::Mmd0)
+    } else {
+        match read_module(&path) {
+            Ok(module) => module,
+            Err(e) => {
+                eprintln!("{path}: {e}");
+                std::process::exit(1);
+            }
         }
     };
 
-    let title = module.name.clone().unwrap_or_else(|| path.clone());
     eframe::run_native(
-        &format!("rocktamed — {title}"),
+        &title(&module, &path),
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 720.0]),
             ..Default::default()
@@ -162,10 +171,14 @@ struct Editor {
     structural: bool,
     /// What the last save said, shown in the toolbar.
     status: String,
+    /// Opening another module was asked for once with unsaved edits; the next ask drops them.
+    discard: bool,
     #[cfg(feature = "audio")]
     transport: transport::Transport,
     #[cfg(feature = "sf2")]
     font: Option<Font>,
+    #[cfg(feature = "midi-input")]
+    keyboard: keyboard::Keyboard,
 }
 
 impl Editor {
@@ -188,11 +201,131 @@ impl Editor {
             saved: Some(0),
             structural: false,
             status: String::new(),
+            discard: false,
             #[cfg(feature = "audio")]
             transport: transport::Transport::default(),
             #[cfg(feature = "sf2")]
             font: None,
+            #[cfg(feature = "midi-input")]
+            keyboard: {
+                let mut keyboard = keyboard::Keyboard::default();
+                keyboard.refresh();
+                keyboard
+            },
         }
+    }
+
+    /// Everything the instrument panel can change that the keyboard would play differently.
+    #[cfg(feature = "audio")]
+    fn instrument_state(
+        &self,
+    ) -> (
+        Vec<rocktamed::mmd::Instrument>,
+        Vec<rocktamed::mmd::InstrumentExt>,
+        [Option<u8>; 16],
+    ) {
+        #[cfg(feature = "sf2")]
+        let banks = self.transport.banks;
+        #[cfg(not(feature = "sf2"))]
+        let banks = [None; 16];
+        (
+            self.module.song.instruments.clone(),
+            self.module.instrument_ext.clone(),
+            banks,
+        )
+    }
+
+    /// The MIDI input picker, for the toolbar. The list is read again each time it is opened,
+    /// since keyboards are plugged in and out.
+    #[cfg(feature = "midi-input")]
+    fn midi_picker(&mut self, ui: &mut egui::Ui) {
+        let current = self.keyboard.connected().unwrap_or("none").to_string();
+        let mut picked = None;
+        let response = egui::ComboBox::from_id_salt("midi input")
+            .selected_text(format!("MIDI in: {current}"))
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(self.keyboard.connected().is_none(), "none")
+                    .clicked()
+                {
+                    picked = Some(None);
+                }
+                for port in self.keyboard.ports() {
+                    if ui
+                        .selectable_label(current == *port, port.as_str())
+                        .clicked()
+                    {
+                        picked = Some(Some(port.clone()));
+                    }
+                }
+            });
+        if response.response.clicked() {
+            self.keyboard.refresh();
+        }
+        if self.keyboard.connected().is_some() {
+            use std::sync::atomic::Ordering::Relaxed;
+            let live = &self.transport.live;
+            let mut transpose = live.transpose.load(Relaxed);
+            if ui
+                .add(
+                    egui::DragValue::new(&mut transpose)
+                        .range(-48..=48)
+                        .prefix("transpose ")
+                        .suffix(" st"),
+                )
+                .on_hover_text(
+                    "Semitones added to every key. A SoundFont preset plays at its own pitch \
+                     on its root key, which differs from preset to preset.",
+                )
+                .changed()
+            {
+                live.transpose.store(transpose, Relaxed);
+            }
+            let received = live.received.load(Relaxed);
+            ui.label(if received == 0 {
+                "no notes yet".to_string()
+            } else {
+                format!("{received} notes, last key {}", live.last_key.load(Relaxed))
+            });
+            // The count moves without any input to the window, so keep drawing while connected.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        match picked {
+            Some(Some(port)) => {
+                match self
+                    .keyboard
+                    .connect(&port, std::sync::Arc::clone(&self.transport.live))
+                {
+                    Ok(()) => self.status = format!("MIDI in: {port}"),
+                    Err(e) => self.status = format!("cannot open {port}: {e}"),
+                }
+                self.idle();
+            }
+            Some(None) => {
+                self.keyboard.disconnect();
+                self.idle();
+            }
+            None => {}
+        }
+    }
+
+    /// With the song not playing, keep a stream open for the keyboard, playing the module as it
+    /// is now — or close it when no keyboard is connected. Called whenever either changes.
+    #[cfg(feature = "audio")]
+    fn idle(&mut self) {
+        if self.transport.is_playing() {
+            return;
+        }
+        #[cfg(feature = "midi-input")]
+        if self.keyboard.connected().is_some() {
+            if let Err(e) = self.transport.listen(self.module.clone()) {
+                self.status = format!("cannot open audio: {e}");
+            }
+            return;
+        }
+        self.transport.stop();
     }
 
     #[cfg(feature = "sf2")]
@@ -206,6 +339,7 @@ impl Editor {
                     path: path.to_string(),
                     presets,
                 });
+                self.idle();
             }
             Err(e) => self.status = format!("cannot load {path}: {e}"),
         }
@@ -503,7 +637,48 @@ impl Editor {
         self.revert(edit, edit.after);
     }
 
+    /// Replace the module with the one at `path`, keeping the SoundFont, the MIDI input and the
+    /// cursor settings. Unsaved edits are only dropped on the second ask.
+    fn open(&mut self, ctx: &egui::Context, path: &str) {
+        if self.dirty() && !self.discard {
+            self.discard = true;
+            self.status = "unsaved edits: open again to discard them".into();
+            return;
+        }
+        self.discard = false;
+        let module = match read_module(path) {
+            Ok(module) => module,
+            Err(e) => {
+                self.status = format!("cannot open {path}: {e}");
+                return;
+            }
+        };
+        #[cfg(feature = "audio")]
+        self.transport.stop();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title(&module, path)));
+        self.module = module;
+        self.path = path.to_string();
+        self.block = 0;
+        self.follow = true;
+        self.cursor = Cursor {
+            line: 0,
+            track: 0,
+            field: Field::Note,
+        };
+        self.history.clear();
+        self.applied = 0;
+        self.saved = Some(0);
+        self.structural = false;
+        self.status = format!("opened {path}");
+        #[cfg(feature = "audio")]
+        self.idle();
+    }
+
     fn save(&mut self) {
+        if self.path.is_empty() {
+            self.status = "nothing to save: open a module first".into();
+            return;
+        }
         match self
             .module
             .save()
@@ -615,6 +790,20 @@ impl Editor {
 /// Write a file without being able to lose the old one: the first save of a session keeps the
 /// original beside it as `.bak`, and the new bytes land in a temporary file that is renamed over
 /// the target, so an interrupted write cannot leave a half-written module behind.
+fn read_module(path: &str) -> Result<Module, String> {
+    std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| Module::parse(&raw).map_err(|e| e.to_string()))
+}
+
+fn title(module: &Module, path: &str) -> String {
+    match (&module.name, path) {
+        (_, "") => "rocktamed".to_string(),
+        (Some(name), _) => format!("rocktamed — {name}"),
+        (None, path) => format!("rocktamed — {path}"),
+    }
+}
+
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let side = |suffix: &str| {
         let mut name = path.as_os_str().to_os_string();
@@ -813,6 +1002,13 @@ impl eframe::App for Editor {
         for (key, modifiers) in keys {
             self.key(key, modifiers);
         }
+        // What a key on the MIDI keyboard plays, read by its thread when the key goes down.
+        #[cfg(feature = "audio")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let live = &self.transport.live;
+            live.slot.store(self.instrument, Relaxed);
+        }
 
         let mut add = false;
         egui::Panel::left("song")
@@ -891,7 +1087,14 @@ impl eframe::App for Editor {
                         };
                     });
                 }
+                #[cfg(feature = "audio")]
+                let before = self.instrument_state();
                 self.instrument_panel(ui);
+                // The keyboard plays a copy of the module; give it the new settings.
+                #[cfg(feature = "audio")]
+                if self.instrument_state() != before {
+                    self.idle();
+                }
                 let song = &self.module.song;
 
                 ui.separator();
@@ -953,11 +1156,14 @@ impl eframe::App for Editor {
                     {
                         if playing {
                             self.transport.stop();
+                            self.idle();
                         } else if let Err(e) = self.transport.play(self.module.clone()) {
                             eprintln!("cannot play: {e}");
                         }
                     }
                     ui.checkbox(&mut self.follow, "follow");
+                    #[cfg(feature = "midi-input")]
+                    self.midi_picker(ui);
                     if let Some(head) = self.transport.playhead() {
                         ui.label(format!(
                             "order {:02} block {:?} line {:02X} tick {}",
@@ -976,6 +1182,18 @@ impl eframe::App for Editor {
                         .range(0..=16)
                         .prefix("step "),
                 );
+                if ui.button("open…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter(
+                            "MED module",
+                            &["med", "mmd0", "mmd1", "mmd2", "mmd3", "MED"],
+                        )
+                        .add_filter("any file", &["*"])
+                        .pick_file()
+                    {
+                        self.open(ui.ctx(), &path.to_string_lossy());
+                    }
+                }
                 if ui.button("save").clicked() {
                     self.save();
                 }
@@ -1021,10 +1239,6 @@ impl eframe::App for Editor {
                 {
                     resize = Some(lines);
                 }
-                ui.separator();
-                // Measured, not assumed: the number is here so the 60 fps target is checkable.
-                let dt = ui.ctx().input(|i| i.stable_dt);
-                ui.label(format!("{:.1} fps", 1.0 / dt.max(1e-6)));
             });
             ui.separator();
             let playing = self.playing_line();
@@ -1184,6 +1398,30 @@ mod tests {
             shift_in(shift_in(0x0C, 4), 0),
             0x40,
             "and a third pushes the first out"
+        );
+    }
+
+    /// Opening a file that is not a module changes nothing but the status line.
+    #[test]
+    fn a_failed_open_keeps_the_module() {
+        let mut editor = editor();
+        editor.open(&egui::Context::default(), "/nonexistent/song.med");
+        assert_eq!(editor.path, "test");
+        assert_eq!(editor.module.blocks.len(), 1);
+        assert!(editor.status.starts_with("cannot open"));
+    }
+
+    /// Unsaved edits are only dropped on the second ask.
+    #[test]
+    fn opening_over_unsaved_edits_asks_first() {
+        let mut editor = editor();
+        editor.key(egui::Key::Z, egui::Modifiers::NONE);
+        editor.open(&egui::Context::default(), "/nonexistent/song.med");
+        assert!(editor.status.starts_with("unsaved edits"));
+        editor.open(&egui::Context::default(), "/nonexistent/song.med");
+        assert!(
+            editor.status.starts_with("cannot open"),
+            "the second ask goes ahead"
         );
     }
 

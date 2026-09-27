@@ -81,9 +81,18 @@ fi
 restore=""
 restore_input=""
 volumes=""
+# The devices to go back to are also written down, so that a run killed before it could put them
+# back does not make the next run take BlackHole for the user's own device and "restore" it.
+saved="${TMPDIR:-/tmp}/rocktamed-audio-restore"
 if [ -n "$record" ] && command -v SwitchAudioSource > /dev/null; then
-    restore=$(SwitchAudioSource -c -t output)
-    restore_input=$(SwitchAudioSource -c -t input)
+    if [ -s "$saved" ]; then
+        { read -r restore; read -r restore_input; } < "$saved"
+        echo "run.sh: an earlier run did not restore audio; will restore $restore / $restore_input" >&2
+    else
+        restore=$(SwitchAudioSource -c -t output)
+        restore_input=$(SwitchAudioSource -c -t input)
+        printf '%s\n%s\n' "$restore" "$restore_input" > "$saved"
+    fi
     SwitchAudioSource -t output -s "BlackHole 2ch" > /dev/null
     SwitchAudioSource -t input -s "BlackHole 2ch" > /dev/null
     # Unity gain both ways, or the recording is quieter than what played by however far the two
@@ -156,6 +165,7 @@ cleanup() {
     fi
     [ -n "$restore" ] && SwitchAudioSource -t output -s "$restore" > /dev/null 2>&1
     [ -n "$restore_input" ] && SwitchAudioSource -t input -s "$restore_input" > /dev/null 2>&1
+    [ -n "$restore" ] && rm -f "$saved"
     return 0
 }
 trap cleanup EXIT

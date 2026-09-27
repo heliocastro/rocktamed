@@ -10,6 +10,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 cargo run --features gui,audio --bin rocktamed-edit -- song.med
 ```
 
+The module is optional: without one the editor starts empty, and *open…* in the toolbar loads
+one from a file dialog. It keeps the SoundFont and the MIDI input, and if there are unsaved edits
+it asks once, on the status line, before dropping them.
+
 Built with `gui` alone the editor opens and edits; playback needs `audio` as well, and the toolbar
 says so when it is missing.
 
@@ -140,9 +144,52 @@ The same playback works offline:
 cargo run --release --features sf2 --bin rocktamed-render -- song.med out.wav 60 --sf2 font.sf2
 ```
 
+## Playing from a MIDI keyboard
+
+```
+cargo run --release --features gui,audio,sf2,midi-input --bin rocktamed-edit -- song.med
+```
+
+The toolbar's *MIDI in* picker lists the MIDI inputs, and reads the list again each time it
+opens, so a keyboard plugged in later shows up. Once an input is picked, its keys play the
+current instrument, the one typed notes get. Key 48, the C under middle C, plays C-3,
+whatever the editor's octave: a keyboard has octave buttons of its own, and an earlier version
+that followed the editor's octave was moved by any digit typed in the note column. Keys under
+C-1 play a sampled instrument's lowest note rather than nothing. Velocity scales the
+instrument's volume. A MIDI instrument sends the key pressed less an octave, so key 48 sends 36.
+That is set by ear on a keyboard against two SoundFonts. MED itself sends a note as its number
+less one (C-3 as key 24), and a live note on a MIDI instrument is lifted an octave from there.
+
+*transpose*, next to the input, adds semitones to every key. It is there because where a
+SoundFont sounds right is the preset's business: a preset plays its recording at its own pitch
+on its root key, and in GeneticFailure.sf2 SONAR has that on 72, "Samples" on 48 and "Bass Dragon
+Choir" on 78. Three rounds of moving the mapping by an octave to suit one preset were three
+rounds of getting it wrong for the next one.
+
+A preset is also silent outside the keys it has samples for, and RustySynth does not stretch the
+nearest sample to cover the gap. TS-10's GRAN-PIANO has one sample per key from 36 to 96, so on
+it key 48, which sends 36, is the piano's lowest note and everything under it is silent. That is
+the font, not the mapping.
+
+For a MIDI instrument, the velocity sent is worked out from the scaled volume by the same
+arithmetic as for a note in the song, so a SoundFont plays the key the way the song would. The
+keyboard is read on every MIDI channel.
+
+Live notes get voices of their own: eight past the song's tracks (`replay::JAM_VOICES`), so
+playing along never cuts off a note of the song. With the song stopped, the audio stream stays
+open while an input is connected, because a live note needs something to play it. The player
+simply renders with the song stopped. That stream plays the module as it was when opened, and
+it is opened again when an instrument's settings change. The notes cross from the MIDI thread to
+the audio thread through a fixed ring of atomics, with one writer and one reader, so neither side
+ever waits.
+
+Keys go down on the instrument current at that moment, and changing instrument while holding one
+does not move it.
+
 ## What is not here
 
-Undo for structural and instrument edits, and any editing of the sequence list or any name.
+Undo for structural and instrument edits, and any editing of the sequence list or any name. The
+MIDI keyboard plays notes, but does not record them into the block.
 
 Editing while playing changes the module on screen, not the one being played: the transport hands
 the player its own clone when playback starts. Stopping and starting again picks up the edits.
