@@ -231,7 +231,7 @@ pub struct PlaySeq {
     pub blocks: Vec<u16>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Song {
     pub instruments: Vec<Instrument>,
     pub sequences: Vec<PlaySeq>,
@@ -275,7 +275,7 @@ impl Note {
 }
 
 /// A pattern. `notes` is row-major: line 0's tracks first, then line 1's.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Block {
     pub name: String,
     pub tracks: u16,
@@ -744,7 +744,7 @@ impl Module {
     // ponytail: append-and-repoint. A laying-out writer only pays off if file size starts to
     // matter, and it would have to model every structure to avoid dropping one.
     ///
-    /// What it still cannot change: block and sequence names, and the annotation. Those are read, not written. Samples are written only when new or replaced,
+    /// Names — song, blocks, play sequences, instruments — and the annotation are written too. Those are read, not written. Samples are written only when new or replaced,
     /// and only plain 8- and 16-bit ones.
     pub fn save(&self) -> Result<Vec<u8>> {
         if self.image.is_empty() {
@@ -761,7 +761,10 @@ impl Module {
         self.save_samples(&mut out, song)?;
         self.save_blocks(&mut out, song)?;
         self.save_order(&mut out, song)?;
+        self.save_block_names(&mut out)?;
+        self.save_sequence_names(&mut out, song)?;
         self.save_name(&mut out)?;
+        self.save_annotation(&mut out)?;
         self.save_instrument_names(&mut out)?;
 
         // The length field is only touched when the file actually grew: a module whose header
@@ -954,7 +957,7 @@ impl Module {
             let field = &mut bytes[i * stride..i * stride + 40];
             field.fill(0);
             for (slot, c) in field.iter_mut().zip(name.chars().take(39)) {
-                *slot = u8::try_from(c as u32).unwrap_or(b'?');
+                *slot = latin1_bytes(&c.to_string())[0];
             }
         }
         let table = out.append(&bytes);
@@ -969,6 +972,7 @@ impl Module {
         Ok(())
     }
 
+    /// The song name, `MMD0exp` +44 (pointer) and +48 (length, the NUL included).
     fn save_name(&self, out: &mut Image) -> Result<()> {
         let at = out.u32(32)? as usize;
         let current = if at == 0 {
@@ -976,25 +980,120 @@ impl Module {
         } else {
             Self::parse_expdata(&Cursor { data: &out.bytes }, Some(at))?.0
         };
-        let wanted = self.name.as_deref().filter(|n| !n.is_empty());
-        if current.as_deref().filter(|n| !n.is_empty()) == wanted {
+        Self::save_text(out, 44, current.as_deref(), self.name.as_deref())
+    }
+
+    /// The annotation, `MMD0exp` +12 and +16, as the song name.
+    fn save_annotation(&self, out: &mut Image) -> Result<()> {
+        let at = out.u32(32)? as usize;
+        let current = if at == 0 {
+            None
+        } else {
+            Self::parse_expdata(&Cursor { data: &out.bytes }, Some(at))?.1
+        };
+        Self::save_text(out, 12, current.as_deref(), self.annotation.as_deref())
+    }
+
+    /// A string the extension block points at, from `field` (pointer) and `field + 4` (length):
+    /// appended with its NUL when it changed, or both cleared when it went empty.
+    fn save_text(
+        out: &mut Image,
+        field: usize,
+        current: Option<&str>,
+        wanted: Option<&str>,
+    ) -> Result<()> {
+        let wanted = wanted.filter(|t| !t.is_empty());
+        if current.filter(|t| !t.is_empty()) == wanted {
             return Ok(());
         }
         let expdata = Self::expdata(out)?;
-        match wanted {
-            Some(name) => {
-                let mut bytes: Vec<u8> = name
-                    .chars()
-                    .map(|c| u8::try_from(c as u32).unwrap_or(b'?'))
-                    .collect();
+        let (at, len) = match wanted {
+            Some(text) => {
+                let mut bytes = latin1_bytes(text);
                 bytes.push(0);
-                let at = out.append(&bytes);
-                out.put_u32(expdata + 44, at as u32)?;
-                out.put_u32(expdata + 48, bytes.len() as u32)?;
+                (out.append(&bytes) as u32, bytes.len() as u32)
             }
-            None => {
-                out.put_u32(expdata + 44, 0)?;
-                out.put_u32(expdata + 48, 0)?;
+            None => (0, 0),
+        };
+        out.put_u32(expdata + field, at)?;
+        out.put_u32(expdata + field + 4, len)
+    }
+
+    /// Block names, in `MMD1BlockInfo` (+4 pointer, +8 length), reached from the block header's
+    /// +4. A block with no info gets an empty one appended. `MMD0` blocks have nowhere to keep a
+    /// name, so naming one is refused rather than dropped.
+    fn save_block_names(&self, out: &mut Image) -> Result<()> {
+        let table = out.u32(16)? as usize;
+        for (b, block) in self.blocks.iter().enumerate() {
+            let at = out.u32(table + b * 4)? as usize;
+            if self.format == Format::Mmd0 {
+                if !block.name.is_empty() {
+                    return Err(Error::Unsupported {
+                        what: "a block name in an MMD0 module",
+                    });
+                }
+                continue;
+            }
+            let mut info = out.u32(at + 4)? as usize;
+            let current = if info == 0 {
+                String::new()
+            } else {
+                let c = Cursor { data: &out.bytes };
+                match c.ptr("block info", info + 4)? {
+                    Some(p) => {
+                        c.latin1("block name", p, c.u32("block info", info + 8)? as usize)?
+                    }
+                    None => String::new(),
+                }
+            };
+            if current == block.name {
+                continue;
+            }
+            if info == 0 {
+                // MMD1BlockInfo: five pointers and lengths, and four reserved longs.
+                info = out.append(&[0; 36]);
+                out.put_u32(at + 4, info as u32)?;
+            }
+            let (name, len) = if block.name.is_empty() {
+                (0, 0)
+            } else {
+                let mut bytes = latin1_bytes(&block.name);
+                bytes.push(0);
+                (out.append(&bytes) as u32, bytes.len() as u32)
+            };
+            out.put_u32(info + 4, name)?;
+            out.put_u32(info + 8, len)?;
+        }
+        Ok(())
+    }
+
+    /// Play sequence names: the first 32 bytes of each `MMD2` `PlaySeq`, patched in place. `MMD0`
+    /// and `MMD1` have one unnamed sequence, so naming it is refused.
+    fn save_sequence_names(&self, out: &mut Image, song: usize) -> Result<()> {
+        if !self.format.has_sections() {
+            if self.song.sequences.iter().any(|s| !s.name.is_empty()) {
+                return Err(Error::Unsupported {
+                    what: "a play sequence name in an MMD0 or MMD1 module",
+                });
+            }
+            return Ok(());
+        }
+        let table = out.u32(song + 508)? as usize;
+        for (i, sequence) in self.song.sequences.iter().enumerate() {
+            let at = out.u32(table + i * 4)? as usize;
+            if at == 0 {
+                continue;
+            }
+            let mut field = [0u8; 32];
+            for (slot, b) in field
+                .iter_mut()
+                .zip(latin1_bytes(&sequence.name).into_iter().take(31))
+            {
+                *slot = b;
+            }
+            let old = Cursor { data: &out.bytes }.latin1("play sequence", at, 32)?;
+            if old != sequence.name {
+                out.at(at, 32)?.copy_from_slice(&field);
             }
         }
         Ok(())
@@ -1307,6 +1406,13 @@ impl Image {
         self.bytes.extend_from_slice(bytes);
         at
     }
+}
+
+/// A string as the Amiga's Latin-1, a character it has no byte for as `?`.
+fn latin1_bytes(text: &str) -> Vec<u8> {
+    text.chars()
+        .map(|c| u8::try_from(c as u32).unwrap_or(b'?'))
+        .collect()
 }
 
 /// Repack one cell, or `None` when the format cannot hold it.
@@ -1878,5 +1984,37 @@ mod new_song_tests {
         let mut song = Module::new_song();
         song.instrument_names = vec!["x".repeat(60)];
         assert_eq!(reparse(&song).instrument_names[0], "x".repeat(39));
+    }
+
+    #[test]
+    fn block_and_sequence_names_and_the_annotation_are_saved() {
+        let mut song = Module::new_song();
+        song.blocks[0].name = "intro".into();
+        song.song.sequences[0].name = "main".into();
+        song.annotation = Some("line one\nline two".into());
+        let out = reparse(&song);
+        assert_eq!(out.blocks[0].name, "intro");
+        assert_eq!(out.song.sequences[0].name, "main");
+        assert_eq!(out.annotation.as_deref(), Some("line one\nline two"));
+        assert_eq!(out.save().unwrap(), out.image, "unchanged, it stays put");
+
+        let mut renamed = out.clone();
+        renamed.blocks[0].name = "verse".into();
+        renamed.song.sequences[0].name = "a much longer sequence name than fits".into();
+        renamed.annotation = None;
+        let again = reparse(&renamed);
+        assert_eq!(again.blocks[0].name, "verse");
+        assert_eq!(
+            again.song.sequences[0].name,
+            "a much longer sequence name tha"
+        );
+        assert_eq!(again.annotation, None);
+    }
+
+    #[test]
+    fn a_block_name_in_mmd0_is_refused() {
+        let mut module = Module::parse(&synthetic_mmd0()).unwrap();
+        module.blocks[0].name = "x".into();
+        assert!(matches!(module.save(), Err(Error::Unsupported { .. })));
     }
 }
