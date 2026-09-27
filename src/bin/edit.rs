@@ -1226,10 +1226,6 @@ impl eframe::App for Editor {
                 {
                     resize = Some(lines);
                 }
-                ui.separator();
-                // Measured, not assumed: the number is here so the 60 fps target is checkable.
-                let dt = ui.ctx().input(|i| i.stable_dt);
-                ui.label(format!("{:.1} fps", 1.0 / dt.max(1e-6)));
             });
             ui.separator();
             let playing = self.playing_line();
