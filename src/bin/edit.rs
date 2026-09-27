@@ -5,12 +5,17 @@
 //! The editor: a module viewer that can be typed into.
 //!
 //!     cargo run --features gui --bin rocktamed-edit -- song.med
+//!     cargo run --features gui,audio,sf2 --bin rocktamed-edit -- song.med [--sf2 font.sf2]
 //!
 //! A tracker screen is a large grid of monospace cells redrawn every frame, which is what
 //! immediate mode is for. The grid, the block list and the instrument list between them exercise
 //! every part of the parser a human can check by looking; the cursor and the keyboard entry on top
 //! of them make it an editor. `Ctrl+S` saves, by patching the edited cells into the file the
 //! module was read from — see [`rocktamed::mmd::Module::save`] for what that can and cannot do.
+//!
+//! The instrument panel sets a slot's MIDI channel and preset. Built with `sf2`, a SoundFont can
+//! be loaded (from the panel or with `--sf2`) and the MIDI instruments play through it; the preset
+//! is then picked from the font's own list, by name.
 
 use eframe::egui;
 use rocktamed::mmd::{Block, Module, Note};
@@ -31,9 +36,32 @@ const TOP_NOTE: u8 = 63;
 #[path = "edit/transport.rs"]
 mod transport;
 
+#[cfg(all(feature = "sf2", not(feature = "audio")))]
+compile_error!("the editor plays SoundFonts through the audio device: build with gui,audio,sf2");
+
+/// The highest preset the song header can hold: the byte is read sign-extended, so 128 and up
+/// need the extension block's long preset.
+const HEADER_PRESETS: u16 = 127;
+
+/// A loaded SoundFont, with its presets listed once rather than every frame.
+#[cfg(feature = "sf2")]
+struct Font {
+    path: String,
+    presets: Vec<rocktamed::sf2::Preset>,
+}
+
 fn main() -> eframe::Result {
-    let Some(path) = std::env::args().nth(1) else {
-        eprintln!("usage: rocktamed-edit <module>");
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let font = match args.iter().position(|a| a == "--sf2") {
+        Some(at) if at + 1 < args.len() => {
+            let font = args.remove(at + 1);
+            args.remove(at);
+            Some(font)
+        }
+        _ => None,
+    };
+    let Some(path) = args.first().cloned() else {
+        eprintln!("usage: rocktamed-edit <module> [--sf2 font.sf2]");
         std::process::exit(1);
     };
     let module = match std::fs::read(&path)
@@ -54,7 +82,19 @@ fn main() -> eframe::Result {
             viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 720.0]),
             ..Default::default()
         },
-        Box::new(|_| Ok(Box::new(Editor::new(module, path)))),
+        Box::new(move |_| {
+            #[allow(unused_mut)]
+            let mut editor = Editor::new(module, path);
+            #[cfg(feature = "sf2")]
+            if let Some(font) = font {
+                editor.load_font(&font);
+            }
+            #[cfg(not(feature = "sf2"))]
+            if font.is_some() {
+                eprintln!("built without SoundFont support: rebuild with --features gui,audio,sf2");
+            }
+            Ok(Box::new(editor))
+        }),
     )
 }
 
@@ -124,6 +164,8 @@ struct Editor {
     status: String,
     #[cfg(feature = "audio")]
     transport: transport::Transport,
+    #[cfg(feature = "sf2")]
+    font: Option<Font>,
 }
 
 impl Editor {
@@ -148,6 +190,154 @@ impl Editor {
             status: String::new(),
             #[cfg(feature = "audio")]
             transport: transport::Transport::default(),
+            #[cfg(feature = "sf2")]
+            font: None,
+        }
+    }
+
+    #[cfg(feature = "sf2")]
+    fn load_font(&mut self, path: &str) {
+        match rocktamed::sf2::load(path) {
+            Ok(font) => {
+                let presets = rocktamed::sf2::presets(&font);
+                self.status = format!("{path}: {} presets", presets.len());
+                self.transport.font = Some(font);
+                self.font = Some(Font {
+                    path: path.to_string(),
+                    presets,
+                });
+            }
+            Err(e) => self.status = format!("cannot load {path}: {e}"),
+        }
+    }
+
+    /// The preset an instrument slot (0-based) sends, 1-based, 0 for none: the extension block's
+    /// long preset where it has one, the header's otherwise — what the player reads.
+    fn preset(&self, slot: usize) -> u16 {
+        let header = self
+            .module
+            .song
+            .instruments
+            .get(slot)
+            .map_or(0, |i| i.midi_preset as i8 as i16 as u16);
+        self.module
+            .instrument_ext
+            .get(slot)
+            .and_then(|e| e.long_midi_preset)
+            .unwrap_or(header)
+    }
+
+    /// Set the preset a slot sends, where the player will read it. False when it does not fit:
+    /// past 127 with no long preset in the file to hold it.
+    fn set_preset(&mut self, slot: usize, preset: u16) -> bool {
+        if let Some(long) = self
+            .module
+            .instrument_ext
+            .get_mut(slot)
+            .and_then(|e| e.long_midi_preset.as_mut())
+        {
+            *long = preset;
+        } else if preset <= HEADER_PRESETS {
+            let Some(instrument) = self.module.song.instruments.get_mut(slot) else {
+                return false;
+            };
+            instrument.midi_preset = preset as u8;
+        } else {
+            return false;
+        }
+        self.structural = true;
+        true
+    }
+
+    /// The panel for the current instrument slot: its MIDI channel, and its preset — by name from
+    /// the SoundFont when one is loaded.
+    fn instrument_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("slot");
+            ui.add(
+                egui::DragValue::new(&mut self.instrument)
+                    .range(1..=63)
+                    .hexadecimal(2, false, true),
+            );
+        });
+        let slot = self.instrument as usize - 1;
+        let Some(mut channel) = self
+            .module
+            .song
+            .instruments
+            .get(slot)
+            .map(|i| i.midi_channel)
+        else {
+            return;
+        };
+        let changed = ui
+            .horizontal(|ui| {
+                ui.label("MIDI channel");
+                ui.add(
+                    egui::DragValue::new(&mut channel)
+                        .range(0..=16)
+                        .custom_formatter(|v, _| {
+                            if v == 0.0 {
+                                "off".into()
+                            } else {
+                                format!("{v}")
+                            }
+                        }),
+                )
+            })
+            .inner
+            .changed();
+        if changed {
+            self.module.song.instruments[slot].midi_channel = channel;
+            self.structural = true;
+        }
+        if channel == 0 {
+            ui.label("plays its sample");
+            return;
+        }
+
+        let mut preset = self.preset(slot);
+        #[cfg(feature = "sf2")]
+        if let Some(font) = &self.font {
+            let index = (channel as usize - 1) & 0x0F;
+            let bank = self.transport.banks[index].unwrap_or(0);
+            let current = font
+                .presets
+                .iter()
+                .find(|p| p.bank == bank && preset == p.program as u16 + 1)
+                .map_or_else(|| format!("preset {preset}"), label);
+            let mut picked = None;
+            egui::ComboBox::from_id_salt("preset")
+                .width(220.0)
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for p in &font.presets {
+                        let on = p.bank == bank && preset == p.program as u16 + 1;
+                        if ui.selectable_label(on, label(p)).clicked() {
+                            picked = Some((p.bank, p.program));
+                        }
+                    }
+                });
+            if let Some((bank, program)) = picked {
+                // MED sends no bank select, so a bank other than 0 is ours to remember, per
+                // channel, and not the module's.
+                self.transport.banks[index] = (bank != 0).then_some(bank);
+                if !self.set_preset(slot, program as u16 + 1) {
+                    self.status = format!("program {program} does not fit in this module");
+                }
+            }
+            if bank != 0 {
+                ui.label(format!("bank {bank}: this session only, not saved"));
+            }
+            return;
+        }
+        let was = preset;
+        ui.horizontal(|ui| {
+            ui.label("preset");
+            ui.add(egui::DragValue::new(&mut preset).range(0..=128));
+        });
+        if preset != was && !self.set_preset(slot, preset) {
+            self.status = format!("preset {preset} does not fit in this module");
         }
     }
 
@@ -679,20 +869,52 @@ impl eframe::App for Editor {
                 add = ui.button("add block").clicked();
 
                 ui.separator();
+                ui.heading("Instrument");
+                #[cfg(feature = "sf2")]
+                {
+                    ui.horizontal(|ui| {
+                        if ui.button("load soundfont…").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("SoundFont", &["sf2", "SF2"])
+                                .pick_file()
+                            {
+                                self.load_font(&path.to_string_lossy());
+                            }
+                        }
+                        match &self.font {
+                            Some(font) => ui.label(
+                                Path::new(&font.path)
+                                    .file_name()
+                                    .map_or(font.path.clone(), |n| n.to_string_lossy().into()),
+                            ),
+                            None => ui.label("no soundfont"),
+                        };
+                    });
+                }
+                self.instrument_panel(ui);
+                let song = &self.module.song;
+
+                ui.separator();
                 ui.heading("Instruments");
                 egui::ScrollArea::vertical()
                     .id_salt("instruments")
                     .show(ui, |ui| {
-                        for (i, sample) in self.module.samples.iter().enumerate() {
-                            let Some(sample) = sample else { continue };
-                            let settings = song.instruments.get(i).copied().unwrap_or_default();
+                        for (i, settings) in song.instruments.iter().enumerate() {
+                            let sample = self.module.samples.get(i).and_then(Option::as_ref);
+                            if sample.is_none() && !settings.is_midi() {
+                                continue;
+                            }
                             let slot = i as u8 + 1;
+                            let what = match sample {
+                                _ if settings.is_midi() => {
+                                    format!("midi {:>2}", settings.midi_channel)
+                                }
+                                Some(sample) => kind(sample).to_string(),
+                                None => String::new(),
+                            };
                             let text = egui::RichText::new(format!(
-                                "{:02X} {:<12} vol {:>2} {}",
-                                slot,
-                                kind(sample),
-                                settings.volume,
-                                if settings.is_midi() { "midi" } else { "" }
+                                "{:02X} {:<12} vol {:>2}",
+                                slot, what, settings.volume,
                             ))
                             .font(egui::FontId::monospace(CELL - 1.0));
                             if ui.selectable_label(self.instrument == slot, text).clicked() {
@@ -816,6 +1038,11 @@ impl eframe::App for Editor {
             self.resize_block(lines);
         }
     }
+}
+
+#[cfg(feature = "sf2")]
+fn label(p: &rocktamed::sf2::Preset) -> String {
+    format!("{:03}:{:03} {}", p.bank, p.program, p.name)
 }
 
 fn kind(sample: &rocktamed::mmd::Sample) -> &'static str {

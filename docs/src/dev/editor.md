@@ -108,9 +108,41 @@ the file on disk holds the other version.
 Undo did not need the writer, which an earlier version of this page claimed. It only needs the
 module in memory, and the module in memory is the thing the editor already owns.
 
+## MIDI instruments and SoundFonts
+
+```
+cargo run --release --features gui,audio,sf2 --bin rocktamed-edit -- song.med [--sf2 font.sf2]
+```
+
+The *Instrument* panel edits the current slot: the one typed notes get, picked in the list below
+it or with the slot number. A MIDI channel of 1 to 16 makes the slot a MIDI instrument, and it
+stops playing its sample, as in the original. `off` gives the sample back. The list shows MIDI
+slots even when they have no sample, since most don't.
+
+Without a SoundFont, the preset is a number from 1 to 128, and that number minus one is the
+program change sent. Built with `sf2`, *load soundfont…* (or `--sf2`) plays the MIDI instruments
+through the font with [RustySynth](https://github.com/sinshu/rustysynth), mixed with the samples.
+The preset then becomes a list of the font's presets by bank, program and name. The font is read
+when playback starts, like the rest of the song.
+
+The preset is written where the player reads it, so it plays and saves as picked. That place is
+the extension block's long preset when the file has one, which MMD3 files usually do, and the song
+header's preset byte otherwise. The header byte is read sign-extended, so without a long preset,
+presets above 127 do not fit, and the panel says so instead of saving something else.
+
+MED sends no bank select, so picking a preset outside bank 0 makes the editor send one before
+each program change on that channel. That choice lasts for the session and is not saved: the
+module has nowhere to keep it. Channel 10 plays the font's drum kit (bank 128), as in General MIDI.
+
+The same playback works offline:
+
+```
+cargo run --release --features sf2 --bin rocktamed-render -- song.med out.wav 60 --sf2 font.sf2
+```
+
 ## What is not here
 
-Undo for structural edits, and any editing of the instrument list, the sequence list or any name.
+Undo for structural and instrument edits, and any editing of the sequence list or any name.
 
 Editing while playing changes the module on screen, not the one being played: the transport hands
 the player its own clone when playback starts. Stopping and starting again picks up the edits.

@@ -698,6 +698,31 @@ impl Module {
                 out.bytes[at..at + 8].copy_from_slice(&bytes);
             }
         }
+        self.save_instrument_ext(out)
+    }
+
+    /// Write back the one extension field the player reads and the editor changes: the long MIDI
+    /// preset, which overrides the header's (see [`InstrumentExt`]). Entries the file does not
+    /// have, or that are too short to carry one, stay as they are — adding them would mean
+    /// growing a table other fields point into.
+    fn save_instrument_ext(&self, out: &mut Image) -> Result<()> {
+        let expdata = out.u32(32)? as usize;
+        if expdata == 0 || self.instrument_ext.is_empty() {
+            return Ok(());
+        }
+        let table = out.u32(expdata + 4)? as usize;
+        let size = out.u16(expdata + 10)? as usize;
+        if table == 0 || size <= 8 {
+            return Ok(());
+        }
+        for (i, ext) in self.instrument_ext.iter().enumerate() {
+            if let Some(preset) = ext.long_midi_preset {
+                let at = table + i * size + 6;
+                if out.u16(at)? != preset {
+                    out.put_u16(at, preset)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1455,5 +1480,35 @@ mod instrument_tests {
             out.song.instruments[0], module.song.instruments[0],
             "the rest untouched"
         );
+    }
+
+    /// A synthetic module with an extension block of two 18-byte instrument entries, long enough
+    /// for the long MIDI preset, which starts at `preset`.
+    fn with_instrument_ext(preset: u16) -> Vec<u8> {
+        let mut raw = synthetic_mmd0();
+        while !raw.len().is_multiple_of(4) {
+            raw.push(0);
+        }
+        let expdata = raw.len();
+        let table = expdata + 64;
+        raw.resize(table + 2 * 18, 0);
+        raw[32..36].copy_from_slice(&(expdata as u32).to_be_bytes());
+        raw[expdata + 4..expdata + 8].copy_from_slice(&(table as u32).to_be_bytes());
+        raw[expdata + 8..expdata + 10].copy_from_slice(&2u16.to_be_bytes());
+        raw[expdata + 10..expdata + 12].copy_from_slice(&18u16.to_be_bytes());
+        raw[table + 6..table + 8].copy_from_slice(&preset.to_be_bytes());
+        raw
+    }
+
+    #[test]
+    fn a_long_midi_preset_is_saved() {
+        let mut module = Module::parse(&with_instrument_ext(7)).unwrap();
+        assert_eq!(module.instrument_ext[0].long_midi_preset, Some(7));
+        module.instrument_ext[0].long_midi_preset = Some(300);
+        let saved = module.save().unwrap();
+        let out = Module::parse(&saved).unwrap();
+        assert_eq!(out.instrument_ext[0].long_midi_preset, Some(300));
+        assert_eq!(out.instrument_ext[1].long_midi_preset, Some(0));
+        assert_eq!(saved.len(), module.image.len(), "patched in place");
     }
 }

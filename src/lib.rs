@@ -11,4 +11,6 @@ pub mod flac;
 pub mod midi;
 pub mod mmd;
 pub mod replay;
+#[cfg(feature = "sf2")]
+pub mod sf2;
 pub mod wav;

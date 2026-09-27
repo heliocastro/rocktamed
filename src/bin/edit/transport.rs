@@ -23,6 +23,12 @@ const IDLE: u64 = u64::MAX;
 pub struct Transport {
     stream: Option<cpal::Stream>,
     head: Arc<AtomicU64>,
+    /// The SoundFont the MIDI instruments play through, if one is loaded, and the bank each MIDI
+    /// channel takes its programs from. Read when playback starts.
+    #[cfg(feature = "sf2")]
+    pub font: Option<Arc<rocktamed::sf2::SoundFont>>,
+    #[cfg(feature = "sf2")]
+    pub banks: [Option<u8>; 16],
 }
 
 impl Transport {
@@ -47,6 +53,17 @@ impl Transport {
         let config = device.default_output_config()?;
         let channels = config.channels() as usize;
         let mut player = Player::new(module, config.sample_rate());
+        #[cfg(feature = "sf2")]
+        let mut synth = match &self.font {
+            Some(font) => {
+                let mut synth = rocktamed::sf2::Synth::new(font, config.sample_rate())?;
+                for (channel, bank) in self.banks.iter().enumerate() {
+                    synth.set_bank(channel as u8, *bank);
+                }
+                Some(synth)
+            }
+            None => None,
+        };
         let head = Arc::clone(&self.head);
         let mut scratch = vec![0.0f32; 8192 * 2];
 
@@ -58,6 +75,12 @@ impl Transport {
                 while done < frames {
                     let run = (frames - done).min(scratch.len() / 2);
                     let stereo = &mut scratch[..run * 2];
+                    #[cfg(feature = "sf2")]
+                    match &mut synth {
+                        Some(synth) => synth.render(&mut player, stereo),
+                        None => player.render(stereo),
+                    }
+                    #[cfg(not(feature = "sf2"))]
                     player.render(stereo);
                     let block = &mut out[done * channels..(done + run) * channels];
                     for (frame, pair) in block.chunks_mut(channels).zip(stereo.as_chunks::<2>().0) {
