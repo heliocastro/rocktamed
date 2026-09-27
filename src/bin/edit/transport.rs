@@ -74,12 +74,18 @@ pub struct Key {
     pub velocity: u8,
     pub slot: u8,
     pub note: i16,
+    /// Anything else the keyboard sent — a controller, pitch bend, a program change, pressure —
+    /// for the instrument in `slot` to have. `on`, `key` and the rest mean nothing then.
+    pub message: Option<[u8; 3]>,
 }
 
 // Only a MIDI input writes live notes.
 #[cfg_attr(not(feature = "midi-input"), allow(dead_code))]
 impl Key {
     fn pack(self) -> u64 {
+        if let Some([status, first, second]) = self.message {
+            return u64::from_le_bytes([2, status, first, self.slot, second, 0, 0, 0]);
+        }
         let [low, high] = self.note.to_le_bytes();
         u64::from_le_bytes([
             self.on as u8,
@@ -94,13 +100,24 @@ impl Key {
     }
 
     fn unpack(v: u64) -> Self {
-        let [on, key, velocity, slot, low, high, ..] = v.to_le_bytes();
+        let [tag, key, velocity, slot, low, high, ..] = v.to_le_bytes();
+        if tag == 2 {
+            return Key {
+                on: false,
+                key: 0,
+                velocity: 0,
+                slot,
+                note: 0,
+                message: Some([key, velocity, low]),
+            };
+        }
         Key {
-            on: on != 0,
+            on: tag != 0,
             key,
             velocity,
             slot,
             note: i16::from_le_bytes([low, high]),
+            message: None,
         }
     }
 }
@@ -119,6 +136,19 @@ impl Live {
             velocity,
             slot: self.slot.load(Ordering::Relaxed),
             note,
+            message: None,
+        });
+    }
+
+    /// Any other channel message from the keyboard, for the current instrument.
+    pub fn message(&self, message: [u8; 3]) {
+        self.push(Key {
+            on: false,
+            key: 0,
+            velocity: 0,
+            slot: self.slot.load(Ordering::Relaxed),
+            note: 0,
+            message: Some(message),
         });
     }
 
@@ -129,6 +159,7 @@ impl Live {
             velocity: 0,
             slot: 0,
             note: 0,
+            message: None,
         });
     }
 
@@ -243,7 +274,9 @@ impl Transport {
             config.into(),
             move |out: &mut [f32], _| {
                 while let Some(key) = live.pop() {
-                    if key.on {
+                    if let Some(message) = key.message {
+                        player.jam_message(key.slot, message);
+                    } else if key.on {
                         player.jam_on(key.key, key.note, key.slot, key.velocity);
                     } else {
                         player.jam_off(key.key);
@@ -348,12 +381,22 @@ mod tests {
                 key: 50,
                 velocity: 100,
                 slot: 7,
-                note: 27
+                note: 27,
+                message: None,
             }),
             "D under middle C is D-3, on the slot current when it went down"
         );
         assert_eq!(live.pop().map(|k| (k.on, k.key)), Some((false, 50)));
         assert_eq!(live.pop(), None);
+    }
+
+    #[test]
+    fn a_controller_crosses_the_ring_with_the_slot_it_was_meant_for() {
+        let live = Live::default();
+        live.slot.store(4, Ordering::Relaxed);
+        live.message([0xE3, 0x00, 0x60]);
+        let key = live.pop().unwrap();
+        assert_eq!((key.message, key.slot), (Some([0xE3, 0x00, 0x60]), 4));
     }
 
     /// A full ring drops notes instead of overwriting ones not yet read, and keeps working.

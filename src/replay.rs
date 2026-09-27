@@ -949,6 +949,45 @@ impl Player {
         channel.step = PAL_CLOCK / channel.period.max(1) as f64 / rate;
     }
 
+    /// Send a message from outside the song — a controller, pitch bend, a program change or
+    /// pressure from a keyboard — to instrument `slot` (1-based), on its MIDI channel whatever
+    /// channel it came in on, as a live note is. A sampled instrument has nowhere to take one.
+    ///
+    /// A program change stays: it becomes the instrument's preset for as long as the player
+    /// lives, so the instrument's next note does not send its own preset over it.
+    pub fn jam_message(&mut self, slot: u8, message: [u8; 3]) {
+        if slot == 0 {
+            return;
+        }
+        let slot = slot as usize - 1;
+        let instrument = self.instrument(slot).unwrap_or_default();
+        if !instrument.is_midi() {
+            return;
+        }
+        let raw = self
+            .midi_bytes
+            .get(slot)
+            .copied()
+            .unwrap_or(instrument.midi_channel);
+        let channel = (raw & 0x1F).saturating_sub(1) & 0x0F;
+        let [status, first, second] = message;
+        let kind = status & 0xF0;
+        match kind {
+            0xC0 => {
+                let preset = first as u16 + 1;
+                self.programs[channel as usize] = preset;
+                if let Some(p) = self.presets.get_mut(slot) {
+                    *p = preset;
+                }
+            }
+            0xE0 => self.bends[channel as usize] = first as u16 | (second as u16) << 7,
+            _ => {}
+        }
+        self.now = self.frames_done;
+        let len = if matches!(kind, 0xC0 | 0xD0) { 2 } else { 3 };
+        self.send_midi(&[kind | channel, first, second][..len]);
+    }
+
     /// Release the live note played for MIDI key `key`, if one is sounding.
     pub fn jam_off(&mut self, key: u8) {
         let Some(index) = self.jam_keys.iter().position(|k| *k == Some(key)) else {
@@ -2888,6 +2927,35 @@ pub(crate) mod tests {
             sent.iter().filter(|m| m[0] == 0xF0).count(),
             1,
             "dump 7 does not exist, and sends nothing"
+        );
+    }
+
+    /// A keyboard's controllers, bends and programs reach the instrument on its own channel, and
+    /// a program chosen there is not undone by the instrument's next note.
+    #[test]
+    fn a_keyboards_messages_go_to_the_instrument_and_a_program_stays() {
+        let mut p = Player::new(midi_module(), 44_100);
+        p.stop();
+        let mut recorder = crate::midi::Recorder::default();
+        let mut out = vec![0.0f32; 2 * 512];
+        p.render_midi(&mut out, &mut recorder);
+        recorder.events.clear();
+
+        p.jam_message(1, [0xB0, 1, 64]); // modulation, sent on channel 1
+        p.jam_message(1, [0xE5, 0, 0x50]); // a bend, on channel 6
+        p.jam_message(1, [0xC0, 9, 0]); // program 10
+        p.jam_on(60, 37, 1, 127);
+        p.render_midi(&mut out, &mut recorder);
+        let sent: Vec<_> = recorder.events.into_iter().map(|(_, m)| m).collect();
+        assert_eq!(
+            sent,
+            vec![
+                vec![0xB2, 1, 64],
+                vec![0xE2, 0, 0x50],
+                vec![0xC2, 9],
+                vec![0x92, 48, 127],
+            ],
+            "all on the instrument's channel 3, and no program change back to its preset"
         );
     }
 

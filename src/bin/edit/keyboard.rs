@@ -109,6 +109,13 @@ fn handle(message: &[u8], live: &Live) -> Option<(u8, u8)> {
             live.note_off(key & 0x7F);
             None
         }
+        // Everything else a channel sends — pressure, controllers, program changes, pitch bend —
+        // goes to the instrument as it is. System messages (clock, SysEx) do not.
+        [status, first, ref rest @ ..] if (0xA0..0xF0).contains(&status) => {
+            let second = rest.first().copied().unwrap_or(0);
+            live.message([status, first & 0x7F, second & 0x7F]);
+            None
+        }
         _ => None,
     }
 }
@@ -124,9 +131,9 @@ mod tests {
         assert_eq!(handle(&[0x83, 64, 40], &live), None);
         assert_eq!(handle(&[0x9F, 65, 1], &live), Some((65, 1)));
         assert_eq!(handle(&[0x9F, 65, 0], &live), None);
-        assert_eq!(handle(&[0xB0, 1, 64], &live), None, "a controller: ignored");
         assert_eq!(handle(&[0xF8], &live), None, "clock: ignored");
         let got: Vec<_> = std::iter::from_fn(|| live.pop())
+            .filter(|k| k.message.is_none())
             .map(|k| (k.on, k.key, k.velocity))
             .collect();
         assert_eq!(
@@ -137,6 +144,27 @@ mod tests {
                 (true, 65, 1),
                 (false, 65, 0)
             ]
+        );
+    }
+
+    #[test]
+    fn controllers_bends_and_programs_pass_through_and_clock_does_not() {
+        let live = Live::default();
+        for message in [
+            &[0xB2, 1, 64][..],
+            &[0xE2, 0, 0x50],
+            &[0xC2, 7],
+            &[0xD2, 90],
+            &[0xF8],
+        ] {
+            handle(message, &live);
+        }
+        let got: Vec<_> = std::iter::from_fn(|| live.pop())
+            .filter_map(|k| k.message)
+            .collect();
+        assert_eq!(
+            got,
+            [[0xB2, 1, 64], [0xE2, 0, 0x50], [0xC2, 7, 0], [0xD2, 90, 0]]
         );
     }
 }
