@@ -63,16 +63,26 @@ enum End {
     End,
 }
 
+/// The width of every box in the SoundFont panel, so they stack in one even column.
+#[cfg(feature = "sf2")]
+const BOX: f32 = 440.0;
+
 /// A titled box, as the plugin groups its controls, with an on/off switch before the title when
-/// `on` is given. The switch is on the left so the box is only as wide as what is in it.
+/// `on` is given. Every box is [`BOX`] wide and stacked under the last, each on its own muted
+/// background — a track colour, `color`, laid over the panel — so they are told apart at a
+/// glance; its text is the theme's strong colour, which the track colours are checked to carry.
 #[cfg(feature = "sf2")]
 fn group(
     ui: &mut egui::Ui,
     title: &str,
+    color: u8,
     on: Option<&mut bool>,
     body: impl FnOnce(&mut egui::Ui, bool),
 ) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    let fill = super::tint(ui.visuals().panel_fill, color);
+    egui::Frame::group(ui.style()).fill(fill).show(ui, |ui| {
+        ui.set_width(BOX);
+        ui.visuals_mut().override_text_color = Some(ui.visuals().strong_text_color());
         let enabled = ui
             .horizontal(|ui| {
                 let enabled = match on {
@@ -127,7 +137,7 @@ fn knob(
     let (lo, hi) = (*range.start(), *range.end());
     let before = *value;
     ui.vertical(|ui| {
-        ui.set_width(56.0);
+        ui.set_width(68.0);
         let (rect, response) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::drag());
         if response.dragged() {
             *value = (*value - response.drag_delta().y * (hi - lo) / 150.0).clamp(lo, hi);
@@ -1167,8 +1177,9 @@ impl Editor {
                 self.window.shown_patch = Some((slot, bank, program));
             });
             ui.vertical(|ui| {
-                ui.horizontal_wrapped(|ui| {
-                    group(ui, "Tuning", None, |ui, _| {
+                egui::ScrollArea::vertical().id_salt("tone").show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    group(ui, "Tuning", 0, None, |ui, _| {
                         ui.horizontal(|ui| {
                             ui.label("Reference pitch A4 =");
                             let mut hz = t.pitch as f32 / 10.0;
@@ -1201,7 +1212,7 @@ impl Editor {
                                 );
                         });
                     });
-                    group(ui, "Velocity", None, |ui, _| {
+                    group(ui, "Velocity", 1, None, |ui, _| {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label("Curve");
@@ -1218,45 +1229,50 @@ impl Editor {
                             });
                         });
                     });
-                });
-                group(
-                    ui,
-                    "Temperaments and scales",
-                    Some(&mut t.temper),
-                    |ui, _| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                let names = rocktamed::tone::TEMPERAMENTS;
-                                egui::ComboBox::from_id_salt("temperament")
-                                    .width(200.0)
-                                    .selected_text(names[t.temperament as usize % names.len()].0)
-                                    .show_ui(ui, |ui| {
-                                        for (i, (name, _)) in names.iter().enumerate() {
-                                            ui.selectable_value(&mut t.temperament, i as u8, *name);
-                                        }
-                                    });
-                                ui.horizontal(|ui| {
-                                    ui.label("Tonality");
-                                    egui::ComboBox::from_id_salt("tonality")
-                                        .width(48.0)
-                                        .selected_text(NOTES[t.tonality as usize % 12])
+                    group(
+                        ui,
+                        "Temperaments and scales",
+                        5,
+                        Some(&mut t.temper),
+                        |ui, _| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    let names = rocktamed::tone::TEMPERAMENTS;
+                                    egui::ComboBox::from_id_salt("temperament")
+                                        .width(200.0)
+                                        .selected_text(
+                                            names[t.temperament as usize % names.len()].0,
+                                        )
                                         .show_ui(ui, |ui| {
-                                            for (i, name) in NOTES.iter().enumerate() {
+                                            for (i, (name, _)) in names.iter().enumerate() {
                                                 ui.selectable_value(
-                                                    &mut t.tonality,
+                                                    &mut t.temperament,
                                                     i as u8,
                                                     *name,
                                                 );
                                             }
                                         });
+                                    ui.horizontal(|ui| {
+                                        ui.label("Tonality");
+                                        egui::ComboBox::from_id_salt("tonality")
+                                            .width(48.0)
+                                            .selected_text(NOTES[t.tonality as usize % 12])
+                                            .show_ui(ui, |ui| {
+                                                for (i, name) in NOTES.iter().enumerate() {
+                                                    ui.selectable_value(
+                                                        &mut t.tonality,
+                                                        i as u8,
+                                                        *name,
+                                                    );
+                                                }
+                                            });
+                                    });
                                 });
+                                temperament_keys(ui, t.temperament, t.tonality);
                             });
-                            temperament_keys(ui, t.temperament, t.tonality);
-                        });
-                    },
-                );
-                ui.horizontal_wrapped(|ui| {
-                    group(ui, "Reverb", Some(&mut t.reverb), |ui, _| {
+                        },
+                    );
+                    group(ui, "Reverb", 4, Some(&mut t.reverb), |ui, _| {
                         ui.horizontal(|ui| {
                             percent_knob(ui, &mut t.reverb_level, "Level");
                             percent_knob(ui, &mut t.reverb_size, "Size");
@@ -1264,28 +1280,26 @@ impl Editor {
                             percent_knob(ui, &mut t.reverb_damping, "Damping");
                         });
                     });
-                    group(ui, "Chorus", Some(&mut t.chorus), |ui, _| {
+                    group(ui, "Chorus", 2, Some(&mut t.chorus), |ui, _| {
                         ui.horizontal(|ui| {
                             percent_knob(ui, &mut t.chorus_level, "Level");
                             percent_knob(ui, &mut t.chorus_depth, "Depth");
                             percent_knob(ui, &mut t.chorus_frequency, "Frequency");
                         });
                     });
+                    ui.horizontal(|ui| {
+                        panic = ui
+                            .button("Panic")
+                            .on_hover_text("silence every note now")
+                            .clicked();
+                        ui.label(
+                        egui::RichText::new(
+                            "Not a MIDI instrument: its notes go to its own font, on no channel.",
+                        )
+                        .weak(),
+                    );
+                    });
                 });
-            });
-        });
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(
-                    "Not a MIDI instrument: its notes go to its own font, on no channel.",
-                )
-                .weak(),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                panic = ui
-                    .button("Panic")
-                    .on_hover_text("silence every note now")
-                    .clicked();
             });
         });
 
