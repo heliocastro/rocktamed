@@ -308,8 +308,9 @@ impl Transport {
         self.head.store(IDLE, Ordering::Relaxed);
     }
 
-    pub fn play(&mut self, module: Module) -> Result<(), Box<dyn std::error::Error>> {
-        self.start(module, true, None)
+    /// Play the song from `from`, a position in its order.
+    pub fn play(&mut self, module: Module, from: usize) -> Result<(), Box<dyn std::error::Error>> {
+        self.start(module, true, None, from)
     }
 
     /// Play one block, looped, instead of the song.
@@ -318,12 +319,12 @@ impl Transport {
         module: Module,
         block: u16,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.start(module, true, Some(block))
+        self.start(module, true, Some(block), 0)
     }
 
     /// Open the stream with the song stopped, to play live notes only.
     pub fn listen(&mut self, module: Module) -> Result<(), Box<dyn std::error::Error>> {
-        self.start(module, false, None)
+        self.start(module, false, None, 0)
     }
 
     fn start(
@@ -331,14 +332,16 @@ impl Transport {
         module: Module,
         song: bool,
         block: Option<u16>,
+        from: usize,
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.stop();
         let device = self.device().ok_or("no audio output device")?;
         let config = device.default_output_config()?;
         let channels = config.channels() as usize;
         let mut player = Player::new(module, config.sample_rate());
-        if let Some(block) = block {
-            player.play_block(block);
+        match block {
+            Some(block) => player.play_block(block),
+            None => player.start_at(from),
         }
         if !song {
             player.stop();
