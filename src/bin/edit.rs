@@ -3312,3 +3312,57 @@ mod tests {
         assert!(!editor.dirty());
     }
 }
+
+/// Pictures of the editor's panels, compared against the ones kept in `tests/snapshots`: a change
+/// of layout shows up as a failing test with a `.diff.png` beside the picture, rather than on
+/// someone's screen. Rendered with wgpu by egui_kittest, behind the `snapshot` feature:
+///
+///     cargo test --features snapshot --bin rocktamed-edit snapshot
+///
+/// `UPDATE_SNAPSHOTS=1` in front writes new pictures where the old ones no longer match.
+#[cfg(all(test, feature = "snapshot"))]
+mod snapshot {
+    use super::*;
+
+    /// The SoundFont instrument's panel, every box switched on so all of it is drawn, playing the
+    /// library's tiny test font. The font is written under `target/`, by a path relative to the
+    /// crate, so the path the panel shows is the same on every machine.
+    #[test]
+    fn the_soundfont_panel() {
+        let path = "target/snapshot-tiny.sf2";
+        std::fs::write(path, rocktamed::sf2::tiny_font(4)).unwrap();
+        let mut editor = Editor::new(Module::new_song(), String::new());
+        editor.take_slot(0, 0);
+        editor.module.instrument_names = vec!["Square".into()];
+        editor.dests.insert(
+            0,
+            sidecar::Dest::Font {
+                path: path.into(),
+                bank: 0,
+                program: 4,
+            },
+        );
+        editor.tones.insert(
+            0,
+            sidecar::Tone {
+                temper: true,
+                temperament: 4,
+                tonality: 2,
+                reverb: true,
+                chorus: true,
+                curve: 2,
+                ..sidecar::Tone::default()
+            },
+        );
+        editor.instrument = 1;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(780.0, 790.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, editor: &mut Editor| editor.instrument_window(ui),
+                editor,
+            );
+        harness.run();
+        harness.snapshot("soundfont_panel");
+    }
+}

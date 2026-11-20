@@ -173,6 +173,94 @@ fn read_presets(data: &[u8]) -> Vec<Preset> {
     list
 }
 
+/// The smallest SoundFont there is: one preset, "Square", program `program` in bank 0, playing
+/// one looped square wave over the whole keyboard. For tests, here and in the editor's, which
+/// cannot count on the fonts in `assets/` being there.
+#[doc(hidden)]
+pub fn tiny_font(program: u16) -> Vec<u8> {
+    fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = id.to_vec();
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+
+    fn list(kind: &[u8; 4], chunks: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = kind.to_vec();
+        for c in chunks {
+            body.extend_from_slice(c);
+        }
+        chunk(b"LIST", &body)
+    }
+
+    fn name(s: &str) -> Vec<u8> {
+        let mut out = s.as_bytes().to_vec();
+        out.resize(20, 0);
+        out
+    }
+
+    fn words(values: &[u16]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    let wave: Vec<i16> = (0..100)
+        .map(|i| if i < 50 { 8000 } else { -8000 })
+        .collect();
+    let mut smpl: Vec<u8> = wave.iter().flat_map(|v| v.to_le_bytes()).collect();
+    smpl.extend_from_slice(&[0; 92]); // the 46 zero samples the format asks for after each
+
+    let mut phdr = name("Square");
+    phdr.extend(words(&[program, 0, 0]));
+    phdr.extend_from_slice(&[0; 12]);
+    phdr.extend(name("EOP"));
+    phdr.extend(words(&[0, 0, 1]));
+    phdr.extend_from_slice(&[0; 12]);
+
+    let mut inst = name("Square");
+    inst.extend(words(&[0]));
+    inst.extend(name("EOI"));
+    inst.extend(words(&[1]));
+
+    let mut shdr = name("Square");
+    for v in [0u32, 100, 0, 100, 44_100] {
+        shdr.extend_from_slice(&v.to_le_bytes());
+    }
+    shdr.extend_from_slice(&[60, 0]);
+    shdr.extend(words(&[0, 1]));
+    shdr.extend(name("EOS"));
+    shdr.extend_from_slice(&[0; 26]);
+
+    let body = [
+        b"sfbk".to_vec(),
+        list(
+            b"INFO",
+            &[chunk(b"ifil", &words(&[2, 1])), chunk(b"INAM", b"test\0\0")],
+        ),
+        list(b"sdta", &[chunk(b"smpl", &smpl)]),
+        list(
+            b"pdta",
+            &[
+                chunk(b"phdr", &phdr),
+                chunk(b"pbag", &words(&[0, 0, 1, 0])),
+                chunk(b"pmod", &[0; 10]),
+                // instrument 0, then the terminal record
+                chunk(b"pgen", &words(&[41, 0, 0, 0])),
+                chunk(b"inst", &inst),
+                chunk(b"ibag", &words(&[0, 0, 2, 0])),
+                chunk(b"imod", &[0; 10]),
+                // loop continuously, sample 0, then the terminal record
+                chunk(b"igen", &words(&[54, 1, 53, 0, 0, 0])),
+                chunk(b"shdr", &shdr),
+            ],
+        ),
+    ]
+    .concat();
+    chunk(b"RIFF", &body)
+}
+
 pub use crate::tone::{curve, tuning, Tone, TEMPERAMENTS};
 
 pub struct Synth {
@@ -395,94 +483,8 @@ mod tests {
     use super::*;
     use crate::mmd::{Module, Note};
 
-    fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
-        let mut out = id.to_vec();
-        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        out.extend_from_slice(body);
-        if body.len() % 2 == 1 {
-            out.push(0);
-        }
-        out
-    }
-
-    fn list(kind: &[u8; 4], chunks: &[Vec<u8>]) -> Vec<u8> {
-        let mut body = kind.to_vec();
-        for c in chunks {
-            body.extend_from_slice(c);
-        }
-        chunk(b"LIST", &body)
-    }
-
-    fn name(s: &str) -> Vec<u8> {
-        let mut out = s.as_bytes().to_vec();
-        out.resize(20, 0);
-        out
-    }
-
-    fn words(values: &[u16]) -> Vec<u8> {
-        values.iter().flat_map(|v| v.to_le_bytes()).collect()
-    }
-
-    /// The smallest SoundFont there is: one preset, program `program` in bank 0, playing one
-    /// looped square wave over the whole keyboard.
-    fn font(program: u16) -> Vec<u8> {
-        let wave: Vec<i16> = (0..100)
-            .map(|i| if i < 50 { 8000 } else { -8000 })
-            .collect();
-        let mut smpl: Vec<u8> = wave.iter().flat_map(|v| v.to_le_bytes()).collect();
-        smpl.extend_from_slice(&[0; 92]); // the 46 zero samples the format asks for after each
-
-        let mut phdr = name("Square");
-        phdr.extend(words(&[program, 0, 0]));
-        phdr.extend_from_slice(&[0; 12]);
-        phdr.extend(name("EOP"));
-        phdr.extend(words(&[0, 0, 1]));
-        phdr.extend_from_slice(&[0; 12]);
-
-        let mut inst = name("Square");
-        inst.extend(words(&[0]));
-        inst.extend(name("EOI"));
-        inst.extend(words(&[1]));
-
-        let mut shdr = name("Square");
-        for v in [0u32, 100, 0, 100, 44_100] {
-            shdr.extend_from_slice(&v.to_le_bytes());
-        }
-        shdr.extend_from_slice(&[60, 0]);
-        shdr.extend(words(&[0, 1]));
-        shdr.extend(name("EOS"));
-        shdr.extend_from_slice(&[0; 26]);
-
-        let body = [
-            b"sfbk".to_vec(),
-            list(
-                b"INFO",
-                &[chunk(b"ifil", &words(&[2, 1])), chunk(b"INAM", b"test\0\0")],
-            ),
-            list(b"sdta", &[chunk(b"smpl", &smpl)]),
-            list(
-                b"pdta",
-                &[
-                    chunk(b"phdr", &phdr),
-                    chunk(b"pbag", &words(&[0, 0, 1, 0])),
-                    chunk(b"pmod", &[0; 10]),
-                    // instrument 0, then the terminal record
-                    chunk(b"pgen", &words(&[41, 0, 0, 0])),
-                    chunk(b"inst", &inst),
-                    chunk(b"ibag", &words(&[0, 0, 2, 0])),
-                    chunk(b"imod", &[0; 10]),
-                    // loop continuously, sample 0, then the terminal record
-                    chunk(b"igen", &words(&[54, 1, 53, 0, 0, 0])),
-                    chunk(b"shdr", &shdr),
-                ],
-            ),
-        ]
-        .concat();
-        chunk(b"RIFF", &body)
-    }
-
     fn loaded(program: u16) -> Arc<SoundFont> {
-        read(font(program)).expect("the test font parses").0
+        read(tiny_font(program)).expect("the test font parses").0
     }
 
     fn slot_synth(program: u8, slot: u8) -> Synth {
@@ -494,7 +496,7 @@ mod tests {
     /// A sample past the end of the data is pointed at silence and named, and the font loads.
     #[test]
     fn a_sample_outside_the_data_is_silenced_rather_than_the_font_refused() {
-        let mut bytes = font(4);
+        let mut bytes = tiny_font(4);
         let pdta = super::chunk(&bytes, 12..bytes.len(), b"pdta", true).unwrap();
         let shdr = super::chunk(&bytes, pdta, b"shdr", false).unwrap();
         // "Square", the first record: start, end, loop start, loop end.
@@ -505,12 +507,12 @@ mod tests {
         let (repaired, silenced) = read(bytes).expect("repaired, read");
         assert_eq!(silenced, ["Square"]);
         assert_eq!(repaired.presets.len(), 1);
-        let mut good = font(4);
+        let mut good = tiny_font(4);
         assert!(
             silence_bad_samples(&mut good).is_empty(),
             "a sound font is left alone"
         );
-        assert_eq!(good, font(4));
+        assert_eq!(good, tiny_font(4));
     }
 
     #[test]

@@ -387,6 +387,11 @@ result is handed over for testing before step 2 starts.
    they stretched the Reverb box and pushed Chorus off the window — and its rows of boxes wrap.
    The editor plays 6 dB above the original's level by default, with a soft limiter; see "Audio
    output" in [The editor](docs/src/dev/editor.md).
+   **Snapshot tests (2026-11-20).** The panel's layout went round four times on descriptions of
+   screenshots, twice made worse. `egui_kittest` (MIT/Apache-2.0, egui's own) renders a panel to
+   a PNG kept in `tests/snapshots/` and fails on any change, behind a `snapshot` feature so plain
+   `cargo test` stays dependency-free: the dependency is justified by layout being checked by
+   looking at it, by the agent as well as the user.
 3. **MIDI device:** list the host's MIDI outputs, choose one. A third `midi::Voice`, sending
    bytes out through `midir` (already a dependency of `midi-input`) rather than synthesising.
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per

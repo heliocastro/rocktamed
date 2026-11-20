@@ -10,3 +10,8 @@ emu/dh0/fs-uae.out
 emu/dh0/TYPED
 emu/dh0/*.uaem
 emu/dh0/OctaMEDPlayer
+
+# What a failing snapshot test leaves beside the picture it was compared against.
+tests/snapshots/*.new.png
+tests/snapshots/*.diff.png
+tests/snapshots/*.old.png

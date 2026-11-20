@@ -1155,7 +1155,7 @@ impl Editor {
                 ui.label(egui::RichText::new(path).weak().small());
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button("▾", |ui| {
+                ui.menu_button("Recent", |ui| {
                     if self.settings.recent_fonts.is_empty() {
                         ui.label("no recent SoundFonts");
                     }
