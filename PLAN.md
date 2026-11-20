@@ -491,6 +491,13 @@ instruments between them.
 cargo run --release -q --example survey -- tracks
 ```
 
+SoundFonts to test against live in `assets/`, as `*.sf2`, **excluded locally** the same way and
+for the same reason: test and checks only, never committed. Two so far. `Activate.sf2` has five
+presets in bank 0 and loads as it is. `Trance.sf2` has eight, and one sample, `*Crash5`, that
+points past the end of the sample data: RustySynth refused the whole font for it until
+`sf2::load_checked` learned to silence such a sample. Neither has a drum bank, so channel 10's
+kit is still unchecked against a real font.
+
 The survey parses and renders the lot in process and reports parse failures, modules that render
 silence, and a census of every command real music uses. Every correction since it arrived was
 found by running it.
