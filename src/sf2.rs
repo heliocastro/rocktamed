@@ -16,6 +16,7 @@
 //! [`Synth::set_bank`] picks another bank for a channel; the choice is ours, not the module's, so
 //! it is not saved in it.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 pub use rustysynth::SoundFont;
@@ -32,10 +33,90 @@ const EVENTS: usize = 1024;
 
 /// Read a SoundFont file.
 pub fn load(path: impl AsRef<std::path::Path>) -> Result<Arc<SoundFont>, String> {
-    let mut file = std::io::BufReader::new(std::fs::File::open(path).map_err(|e| e.to_string())?);
-    SoundFont::new(&mut file)
-        .map(Arc::new)
-        .map_err(|e| format!("{e:?}"))
+    load_checked(path).map(|(font, _)| font)
+}
+
+/// Read a SoundFont file, and name the samples that had to be silenced to read it.
+///
+/// RustySynth refuses a whole font when one sample header points outside the font's sample data,
+/// where FluidSynth and most players drop that one sample. Trance.sf2 has one: `*Crash5` starts
+/// at word 378 707 of 104 050. Such a sample is pointed at the silence the format requires after
+/// the last sample instead, so the rest of the font plays.
+pub fn load_checked(
+    path: impl AsRef<std::path::Path>,
+) -> Result<(Arc<SoundFont>, Vec<String>), String> {
+    let mut bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let silenced = silence_bad_samples(&mut bytes);
+    SoundFont::new(&mut &bytes[..])
+        .map(|font| (Arc::new(font), silenced))
+        .map_err(|e| e.to_string())
+}
+
+/// The body of the first chunk `id` within `range` of a RIFF file, or of the first `LIST` of type
+/// `id` (past its type) when `list` is set.
+fn chunk(data: &[u8], range: Range<usize>, id: &[u8; 4], list: bool) -> Option<Range<usize>> {
+    let mut at = range.start;
+    while at + 8 <= range.end {
+        let size = u32::from_le_bytes(data[at + 4..at + 8].try_into().ok()?) as usize;
+        let body = at + 8..(at + 8).saturating_add(size).min(range.end);
+        let found = if list {
+            &data[at..at + 4] == b"LIST" && data.get(body.start..body.start + 4) == Some(&id[..])
+        } else {
+            &data[at..at + 4] == id
+        };
+        if found {
+            return Some(if list { body.start + 4..body.end } else { body });
+        }
+        at = body.end + (size & 1);
+    }
+    None
+}
+
+/// Point every sample header that reaches outside the sample data, or whose ends are out of
+/// order, at silence, and name them. A font too malformed to find its way around in is left as
+/// it is, for RustySynth to say what is wrong with it.
+fn silence_bad_samples(data: &mut [u8]) -> Vec<String> {
+    let mut silenced = Vec::new();
+    let Some(words) = (|| {
+        let sdta = chunk(data, 12..data.len(), b"sdta", true)?;
+        Some(chunk(data, sdta, b"smpl", false)?.len() / 2)
+    })() else {
+        return silenced;
+    };
+    let Some(shdr) = chunk(data, 12..data.len(), b"pdta", true)
+        .and_then(|pdta| chunk(data, pdta, b"shdr", false))
+    else {
+        return silenced;
+    };
+    // The format leaves 46 zero words after every sample, the last one included: silence that
+    // is always there to point at.
+    if words < 48 {
+        return silenced;
+    }
+    let quiet = [words as u32 - 40, words as u32 - 8];
+    let records = shdr.len() / 46;
+    // The last record is the terminal "EOS", not a sample.
+    for record in 0..records.saturating_sub(1) {
+        let at = shdr.start + record * 46;
+        let word = |i: usize| {
+            u32::from_le_bytes(data[at + 20 + i * 4..at + 24 + i * 4].try_into().unwrap())
+        };
+        let [start, end, start_loop, end_loop] = [word(0), word(1), word(2), word(3)];
+        let past = |w: u32| w as usize >= words;
+        if !(past(end) || past(end_loop) || end <= start || end_loop < start_loop) {
+            continue;
+        }
+        for (i, value) in [quiet[0], quiet[1], quiet[0], quiet[1]]
+            .into_iter()
+            .enumerate()
+        {
+            data[at + 20 + i * 4..at + 24 + i * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let name = &data[at..at + 20];
+        let name = &name[..name.iter().position(|b| *b == 0).unwrap_or(20)];
+        silenced.push(String::from_utf8_lossy(name).trim().to_string());
+    }
+    silenced
 }
 
 /// One preset of a SoundFont, as a picker lists it.
@@ -270,6 +351,32 @@ mod tests {
 
     fn loaded(program: u16) -> Arc<SoundFont> {
         Arc::new(SoundFont::new(&mut &font(program)[..]).expect("the test font parses"))
+    }
+
+    /// A sample past the end of the data, which RustySynth refuses a whole font for, is pointed
+    /// at silence and named, and the font loads.
+    #[test]
+    fn a_sample_outside_the_data_is_silenced_rather_than_the_font_refused() {
+        let mut bytes = font(4);
+        let pdta = super::chunk(&bytes, 12..bytes.len(), b"pdta", true).unwrap();
+        let shdr = super::chunk(&bytes, pdta, b"shdr", false).unwrap();
+        // "Square", the first record: start, end, loop start, loop end.
+        for (i, v) in [10_000u32, 10_100, 10_000, 10_100].into_iter().enumerate() {
+            let at = shdr.start + 20 + i * 4;
+            bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        assert!(
+            SoundFont::new(&mut &bytes[..]).is_err(),
+            "as it is, refused"
+        );
+        assert_eq!(silence_bad_samples(&mut bytes), ["Square"]);
+        assert!(SoundFont::new(&mut &bytes[..]).is_ok(), "repaired, read");
+        let mut good = font(4);
+        assert!(
+            silence_bad_samples(&mut good).is_empty(),
+            "a sound font is left alone"
+        );
+        assert_eq!(good, font(4));
     }
 
     #[test]
