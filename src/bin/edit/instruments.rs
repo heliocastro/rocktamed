@@ -1,0 +1,840 @@
+// SPDX-FileCopyrightText: 2026 Helio Castro <dev@heliocastro.info>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The instrument window: the screen the tracker switches to for managing instruments, one slot at
+//! a time, with a keyboard along the bottom that plays the slot being edited.
+//!
+//! A sampled slot gets a sample editor in the manner of OctaMED's: the waveform, a range selected
+//! by dragging across it, cut, copy, paste and delete of the range, and the loop. Only mono 8- and
+//! 16-bit PCM is cut; stereo, multi-octave and synthetic samples are shown and keep their settings
+//! editable, but their data is left alone.
+
+use eframe::egui;
+use rocktamed::mmd::{Instrument, Sample, SampleData};
+
+use super::Editor;
+
+/// Which of the two screens the editor shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Screen {
+    #[default]
+    Tracker,
+    Instruments,
+}
+
+/// What the instrument window keeps between frames.
+#[derive(Default)]
+pub struct Window {
+    pub screen: Screen,
+    /// The frames selected, start before end, and where the drag making it began.
+    pub selection: Option<(usize, usize)>,
+    anchor: Option<usize>,
+    /// What was last cut or copied: 8- or 16-bit PCM, converted on paste into the other.
+    clipboard: Option<SampleData>,
+    /// The key the mouse holds down on the on-screen keyboard.
+    mouse_key: Option<u8>,
+    /// Computer keys held down, and the MIDI key each one plays.
+    pub held: Vec<(egui::Key, u8)>,
+}
+
+/// Frames of a sample the editor can cut, or none: mono 8- or 16-bit PCM only.
+pub fn frames(sample: &Sample) -> Option<usize> {
+    if sample.stereo {
+        return None;
+    }
+    match &sample.data {
+        SampleData::Pcm8(d) => Some(d.len()),
+        SampleData::Pcm16(d) => Some(d.len()),
+        _ => None,
+    }
+}
+
+/// Frames to one loop word: Paula counts loops in words, two frames of 8-bit, one of 16-bit.
+fn frames_per_word(data: &SampleData) -> usize {
+    match data {
+        SampleData::Pcm16(_) => 1,
+        _ => 2,
+    }
+}
+
+/// The frames `a..b` of a sample, as a clipboard holds them.
+pub fn copy(data: &SampleData, (a, b): (usize, usize)) -> Option<SampleData> {
+    match data {
+        SampleData::Pcm8(d) => Some(SampleData::Pcm8(d.get(a..b)?.to_vec())),
+        SampleData::Pcm16(d) => Some(SampleData::Pcm16(d.get(a..b)?.to_vec())),
+        _ => None,
+    }
+}
+
+/// Replace the frames `a..b` with `with` (empty to delete, `a == b` to insert), converting
+/// between 8 and 16 bits as needed, and keep the loop on the same sound: shifted when the edit is
+/// before it, stretched when it is inside it, dropped when it cuts across an end. False, and
+/// nothing changed, for a sample that is not plain PCM or a range past its end.
+pub fn splice(
+    data: &mut SampleData,
+    instrument: &mut Instrument,
+    (a, b): (usize, usize),
+    with: &SampleData,
+) -> bool {
+    let inserted = match (&mut *data, with) {
+        (SampleData::Pcm8(d), SampleData::Pcm8(w)) if a <= b && b <= d.len() => {
+            d.splice(a..b, w.iter().copied());
+            w.len()
+        }
+        (SampleData::Pcm8(d), SampleData::Pcm16(w)) if a <= b && b <= d.len() => {
+            d.splice(a..b, w.iter().map(|v| (v >> 8) as i8));
+            w.len()
+        }
+        (SampleData::Pcm16(d), SampleData::Pcm16(w)) if a <= b && b <= d.len() => {
+            d.splice(a..b, w.iter().copied());
+            w.len()
+        }
+        (SampleData::Pcm16(d), SampleData::Pcm8(w)) if a <= b && b <= d.len() => {
+            d.splice(a..b, w.iter().map(|v| (*v as i16) << 8));
+            w.len()
+        }
+        _ => return false,
+    };
+    if instrument.loop_len > 1 {
+        let per = frames_per_word(data);
+        let start = instrument.loop_start as usize * per;
+        let end = start + instrument.loop_len as usize * per;
+        let delta = inserted as isize - (b - a) as isize;
+        let words = |frames: isize| u16::try_from(frames / per as isize).ok();
+        let moved = if b <= start {
+            words(start as isize + delta).map(|s| (s, instrument.loop_len))
+        } else if a >= end {
+            Some((instrument.loop_start, instrument.loop_len))
+        } else if a >= start && b <= end {
+            words((end - start) as isize + delta).map(|l| (instrument.loop_start, l))
+        } else {
+            None
+        };
+        match moved {
+            Some((s, l)) if l > 1 => (instrument.loop_start, instrument.loop_len) = (s, l),
+            _ => (instrument.loop_start, instrument.loop_len) = (0, 1),
+        }
+    }
+    true
+}
+
+/// The MIDI key the on-screen keyboard and the piano rows start at, for the editor's octave:
+/// octave 3 starts on key 48, which plays C-3.
+fn base_key(octave: u8) -> u8 {
+    octave.saturating_mul(12).saturating_add(12).min(127 - 24)
+}
+
+/// Semitone to white-key index, and whether the key is black.
+const LAYOUT: [(u8, bool); 12] = [
+    (0, false),
+    (0, true),
+    (1, false),
+    (1, true),
+    (2, false),
+    (3, false),
+    (3, true),
+    (4, false),
+    (4, true),
+    (5, false),
+    (5, true),
+    (6, false),
+];
+
+/// Two octaves and the C above them.
+const KEYS: u8 = 25;
+
+fn key_rect(rect: egui::Rect, semitone: u8) -> egui::Rect {
+    let whites = 15.0;
+    let w = rect.width() / whites;
+    let (white, black) = LAYOUT[(semitone % 12) as usize];
+    let x = rect.left() + ((semitone / 12) as f32 * 7.0 + white as f32) * w;
+    if black {
+        egui::Rect::from_min_size(
+            egui::pos2(x + w * 0.65, rect.top()),
+            egui::vec2(w * 0.7, rect.height() * 0.6),
+        )
+    } else {
+        egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, rect.height()))
+    }
+}
+
+/// The semitone under `pos`: black keys sit on top, so they are tried first.
+fn key_at(rect: egui::Rect, pos: egui::Pos2) -> Option<u8> {
+    let black = (0..KEYS).filter(|s| LAYOUT[(s % 12) as usize].1);
+    let white = (0..KEYS).filter(|s| !LAYOUT[(s % 12) as usize].1);
+    black
+        .chain(white)
+        .find(|s| key_rect(rect, *s).contains(pos))
+}
+
+impl Editor {
+    /// Switch screens. The instrument window keeps a stream open, so its keyboard has something
+    /// to play through.
+    pub(super) fn show(&mut self, screen: Screen) {
+        self.window.screen = screen;
+        #[cfg(feature = "audio")]
+        self.idle();
+    }
+
+    fn note_on(&mut self, key: u8) {
+        #[cfg(feature = "audio")]
+        {
+            if !self.transport.is_open() {
+                self.idle();
+            }
+            self.transport
+                .screen
+                .slot
+                .store(self.instrument, std::sync::atomic::Ordering::Relaxed);
+            self.transport.screen.note_on(key, 100);
+        }
+        #[cfg(not(feature = "audio"))]
+        let _ = key;
+    }
+
+    fn note_off(&mut self, key: u8) {
+        #[cfg(feature = "audio")]
+        self.transport.screen.note_off(key);
+        #[cfg(not(feature = "audio"))]
+        let _ = key;
+    }
+
+    /// A key pressed or released on the computer keyboard while the instrument window shows: the
+    /// piano rows play, the number keys pick the octave. True when the key was taken.
+    pub(super) fn piano_key(&mut self, key: egui::Key, pressed: bool) -> bool {
+        if pressed {
+            if let Some(digit) = super::digit(key) {
+                self.octave = digit.clamp(1, 5);
+                return true;
+            }
+            let Some(semitone) = super::semitone(key) else {
+                return false;
+            };
+            if self.window.held.iter().any(|(k, _)| *k == key) {
+                return true;
+            }
+            let midi = base_key(self.octave) + semitone;
+            self.window.held.push((key, midi));
+            self.note_on(midi);
+            true
+        } else if let Some(at) = self.window.held.iter().position(|(k, _)| *k == key) {
+            let (_, midi) = self.window.held.remove(at);
+            self.note_off(midi);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Empty a slot: its sample, its settings and its name go, in one undo.
+    pub(super) fn remove_instrument(&mut self, slot: usize) {
+        let before = self.parts();
+        let old = self.module.samples.get(slot).cloned().flatten();
+        if let Some(sample) = self.module.samples.get_mut(slot) {
+            *sample = None;
+        }
+        if let Some(instrument) = self.module.song.instruments.get_mut(slot) {
+            *instrument = Instrument::default();
+        }
+        if let Some(name) = self.module.instrument_names.get_mut(slot) {
+            name.clear();
+        }
+        self.window.selection = None;
+        self.record_sample(before, None, Some((slot, old, None)));
+        self.status = format!("instrument {:02X} removed", slot + 1);
+        #[cfg(feature = "audio")]
+        self.idle();
+    }
+
+    /// Change the current slot's sample data, with its loop, as one undo.
+    fn edit_sample(
+        &mut self,
+        slot: usize,
+        f: impl FnOnce(&mut SampleData, &mut Instrument) -> bool,
+    ) {
+        let before = self.parts();
+        let Some(old) = self.module.samples.get(slot).cloned().flatten() else {
+            return;
+        };
+        let mut sample = old.clone();
+        let Some(instrument) = self.module.song.instruments.get_mut(slot) else {
+            return;
+        };
+        if !f(&mut sample.data, instrument) {
+            return;
+        }
+        self.module.samples[slot] = Some(sample.clone());
+        self.record_sample(before, None, Some((slot, Some(old), Some(sample))));
+        #[cfg(feature = "audio")]
+        self.idle();
+    }
+
+    pub(super) fn cut(&mut self, slot: usize, delete_only: bool) {
+        let Some(range) = self.window.selection else {
+            return;
+        };
+        let mut clip = None;
+        self.edit_sample(slot, |data, instrument| {
+            clip = copy(data, range);
+            splice(data, instrument, range, &SampleData::Pcm8(Vec::new()))
+        });
+        if !delete_only {
+            self.window.clipboard = clip.or(self.window.clipboard.take());
+        }
+        self.window.selection = Some((range.0, range.0));
+    }
+
+    pub(super) fn copy_selection(&mut self, slot: usize) {
+        let Some(range) = self.window.selection else {
+            return;
+        };
+        if let Some(clip) = self
+            .module
+            .samples
+            .get(slot)
+            .and_then(Option::as_ref)
+            .and_then(|s| copy(&s.data, range))
+        {
+            self.window.clipboard = Some(clip);
+        }
+    }
+
+    /// Paste over the selection, or at its start when it is empty.
+    pub(super) fn paste(&mut self, slot: usize) {
+        let (Some(range), Some(clip)) = (self.window.selection, self.window.clipboard.clone())
+        else {
+            return;
+        };
+        let len = match &clip {
+            SampleData::Pcm8(d) => d.len(),
+            SampleData::Pcm16(d) => d.len(),
+            _ => 0,
+        };
+        self.edit_sample(slot, |data, instrument| {
+            splice(data, instrument, range, &clip)
+        });
+        self.window.selection = Some((range.0, range.0 + len));
+    }
+
+    /// Set a slot's settings, merging a drag into one undo per field.
+    fn set_instrument(&mut self, slot: usize, field: &str, f: impl FnOnce(&mut Instrument)) {
+        let before = self.parts();
+        if let Some(instrument) = self.module.song.instruments.get_mut(slot) {
+            f(instrument);
+        }
+        self.record(before, Some(format!("{field} {slot}")));
+    }
+
+    /// The list of slots, for the panel on the window's left, with add and remove above it.
+    pub(super) fn instrument_list(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("+ sample…")
+                .on_hover_text("load a sample (WAV, AIFF, IFF 8SVX/16SV or raw) into a free slot")
+                .clicked()
+            {
+                self.pick_sample(None);
+            }
+            if ui
+                .button("+ MIDI")
+                .on_hover_text("a MIDI instrument on channel 1 in a free slot")
+                .clicked()
+            {
+                self.add_midi();
+            }
+            let slot = self.instrument as usize - 1;
+            if ui
+                .add_enabled(self.slot_used(slot), egui::Button::new("remove"))
+                .on_hover_text("empty this slot: sample, settings and name")
+                .clicked()
+            {
+                self.remove_instrument(slot);
+            }
+        });
+        ui.separator();
+        let mut picked = None;
+        egui::ScrollArea::vertical()
+            .id_salt("instrument slots")
+            .show(ui, |ui| {
+                for i in 0..rocktamed::mmd::NUM_INSTRUMENTS {
+                    let Some(settings) = self.module.song.instruments.get(i) else {
+                        break;
+                    };
+                    let sample = self.module.samples.get(i).and_then(Option::as_ref);
+                    let what = match sample {
+                        _ if settings.is_midi() => format!("midi {:>2}", settings.midi_channel),
+                        Some(sample) => super::kind(sample).to_string(),
+                        None => "—".to_string(),
+                    };
+                    let name = self
+                        .module
+                        .instrument_names
+                        .get(i)
+                        .map_or("", String::as_str);
+                    let slot = i as u8 + 1;
+                    let text = egui::RichText::new(format!("{slot:02X} {what:<8} {name}"))
+                        .font(egui::FontId::monospace(super::CELL - 1.0));
+                    if ui.selectable_label(self.instrument == slot, text).clicked() {
+                        picked = Some(slot);
+                    }
+                }
+            });
+        if let Some(slot) = picked {
+            if slot != self.instrument {
+                self.window.selection = None;
+            }
+            self.instrument = slot;
+        }
+    }
+
+    fn slot_used(&self, slot: usize) -> bool {
+        self.module.samples.get(slot).is_some_and(Option::is_some)
+            || self
+                .module
+                .song
+                .instruments
+                .get(slot)
+                .is_some_and(|i| i.is_midi())
+    }
+
+    /// The current slot, edited.
+    pub(super) fn instrument_window(&mut self, ui: &mut egui::Ui) {
+        let slot = self.instrument as usize - 1;
+        ui.heading(format!("Instrument {:02X}", slot + 1));
+        let Some(settings) = self.module.song.instruments.get(slot).copied() else {
+            ui.label("this module has no instrument table");
+            return;
+        };
+        let sample = self.module.samples.get(slot).cloned().flatten();
+        if sample.is_none() && !settings.is_midi() {
+            ui.label("empty slot");
+            ui.horizontal(|ui| {
+                if ui.button("load sample…").clicked() {
+                    self.pick_sample(Some(slot));
+                }
+                if ui.button("make MIDI").clicked() {
+                    let before = self.parts();
+                    self.take_slot(slot, 1);
+                    self.record(before, None);
+                }
+            });
+            return;
+        }
+
+        let mut name = self
+            .module
+            .instrument_names
+            .get(slot)
+            .cloned()
+            .unwrap_or_default();
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut name)
+                    .hint_text("instrument name")
+                    .char_limit(39)
+                    .desired_width(320.0),
+            )
+            .changed()
+        {
+            let before = self.parts();
+            let names = &mut self.module.instrument_names;
+            if names.len() <= slot {
+                names.resize(slot + 1, String::new());
+            }
+            names[slot] = name;
+            self.record(before, Some(format!("instrument name {slot}")));
+        }
+
+        ui.horizontal(|ui| {
+            let mut volume = settings.volume;
+            ui.label("volume");
+            if ui
+                .add(egui::DragValue::new(&mut volume).range(0..=64))
+                .changed()
+            {
+                self.set_instrument(slot, "volume", |i| i.volume = volume);
+            }
+            let mut transpose = settings.transpose;
+            ui.label("transpose");
+            if ui
+                .add(egui::DragValue::new(&mut transpose).range(-24..=24))
+                .on_hover_text("semitones added to every note this instrument plays")
+                .changed()
+            {
+                self.set_instrument(slot, "transpose", |i| i.transpose = transpose);
+            }
+        });
+        ui.separator();
+
+        if settings.is_midi() {
+            #[cfg(feature = "sf2")]
+            self.font_picker(ui);
+            #[cfg(feature = "vst3")]
+            self.plugin_panel(ui);
+            self.instrument_panel(ui);
+            return;
+        }
+        let Some(sample) = sample else {
+            return;
+        };
+        self.sample_editor(ui, slot, &sample, settings);
+    }
+
+    fn sample_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        slot: usize,
+        sample: &Sample,
+        settings: Instrument,
+    ) {
+        let editable = frames(sample);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "{}{}",
+                super::kind(sample),
+                if sample.stereo { ", stereo" } else { "" }
+            ));
+            if let Some(n) = editable {
+                ui.label(format!("{n} frames"));
+            }
+            if ui
+                .button("load sample…")
+                .on_hover_text("replace this slot's sample")
+                .clicked()
+            {
+                self.pick_sample(Some(slot));
+            }
+        });
+        let Some(n) = editable else {
+            ui.label("this kind of sample is shown, not cut");
+            return;
+        };
+        let per = frames_per_word(&sample.data);
+        let selection = self.window.selection.filter(|(_, b)| *b <= n);
+        let has_range = selection.is_some_and(|(a, b)| b > a);
+
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(has_range, egui::Button::new("cut"))
+                .clicked()
+            {
+                self.cut(slot, false);
+            }
+            if ui
+                .add_enabled(has_range, egui::Button::new("copy"))
+                .clicked()
+            {
+                self.copy_selection(slot);
+            }
+            if ui
+                .add_enabled(
+                    selection.is_some() && self.window.clipboard.is_some(),
+                    egui::Button::new("paste"),
+                )
+                .on_hover_text("over the selection, or at its start")
+                .clicked()
+            {
+                self.paste(slot);
+            }
+            if ui
+                .add_enabled(has_range, egui::Button::new("delete"))
+                .clicked()
+            {
+                self.cut(slot, true);
+            }
+            if ui.button("select all").clicked() {
+                self.window.selection = Some((0, n));
+            }
+            if ui
+                .add_enabled(has_range, egui::Button::new("loop selection"))
+                .clicked()
+            {
+                if let Some((a, b)) = selection {
+                    let start = u16::try_from(a / per).ok();
+                    let len = u16::try_from((b - a) / per).ok();
+                    match (start, len) {
+                        (Some(s), Some(l)) if l > 1 => self.set_instrument(slot, "loop", |i| {
+                            i.loop_start = s;
+                            i.loop_len = l;
+                        }),
+                        _ => self.status = "the selection is too short or too long to loop".into(),
+                    }
+                }
+            }
+        });
+
+        let words = u16::try_from(n / per).unwrap_or(u16::MAX);
+        ui.horizontal(|ui| {
+            let mut looped = settings.loop_len > 1;
+            if ui.checkbox(&mut looped, "loop").changed() {
+                self.set_instrument(slot, "loop", |i| {
+                    (i.loop_start, i.loop_len) = if looped { (0, words) } else { (0, 1) };
+                });
+            }
+            if settings.loop_len > 1 {
+                let (mut start, mut len) = (settings.loop_start, settings.loop_len);
+                ui.label("start");
+                let a = ui.add(egui::DragValue::new(&mut start).range(0..=words.saturating_sub(2)));
+                ui.label("length");
+                let b = ui.add(
+                    egui::DragValue::new(&mut len).range(2..=words.saturating_sub(start).max(2)),
+                );
+                if a.changed() || b.changed() {
+                    self.set_instrument(slot, "loop", |i| {
+                        i.loop_start = start;
+                        i.loop_len = len;
+                    });
+                }
+                ui.label("words");
+            }
+        });
+
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), ui.available_height().max(120.0)),
+            egui::Sense::click_and_drag(),
+        );
+        let frame_at = |x: f32| {
+            (((x - rect.left()) / rect.width()).clamp(0.0, 1.0) * n as f32).round() as usize
+        };
+        if let Some(pos) = response.interact_pointer_pos() {
+            let at = frame_at(pos.x);
+            if response.drag_started() || response.clicked() {
+                self.window.anchor = Some(at);
+            }
+            if let Some(anchor) = self.window.anchor {
+                self.window.selection = Some((anchor.min(at), anchor.max(at)));
+            }
+        }
+        if response.drag_stopped() {
+            self.window.anchor = None;
+        }
+        draw_wave(ui, rect, sample, n, self.window.selection, settings, per);
+    }
+
+    /// The SoundFont loader that used to sit in the tracker's side panel. Step 2 of Phase 7 gives
+    /// each slot a font of its own; until then there is one for all MIDI slots.
+    #[cfg(feature = "sf2")]
+    fn font_picker(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("load soundfont…").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("SoundFont", &["sf2", "SF2"])
+                    .pick_file()
+                {
+                    self.load_font(&path.to_string_lossy());
+                }
+            }
+            match &self.font {
+                Some(font) => ui.label(
+                    std::path::Path::new(&font.path)
+                        .file_name()
+                        .map_or(font.path.clone(), |n| n.to_string_lossy().into()),
+                ),
+                None => ui.label("no soundfont"),
+            };
+        });
+    }
+
+    /// Two octaves from the editor's octave, played with the mouse.
+    pub(super) fn virtual_keyboard(&mut self, ui: &mut egui::Ui) {
+        let base = base_key(self.octave);
+        ui.horizontal(|ui| {
+            ui.label(format!("octave {}", self.octave));
+            if ui.small_button("−").clicked() {
+                self.octave = self.octave.saturating_sub(1).max(1);
+            }
+            if ui.small_button("+").clicked() {
+                self.octave = (self.octave + 1).min(5);
+            }
+            ui.label("ZSXDCVGBHNJM and QWERTYU play it; the number keys pick the octave");
+            #[cfg(not(feature = "audio"))]
+            ui.label("— built without audio, so nothing sounds");
+        });
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 64.0),
+            egui::Sense::click_and_drag(),
+        );
+        let under = response
+            .is_pointer_button_down_on()
+            .then(|| response.interact_pointer_pos())
+            .flatten()
+            .and_then(|p| key_at(rect, p))
+            .map(|s| base + s);
+        if under != self.window.mouse_key {
+            if let Some(old) = self.window.mouse_key.take() {
+                self.note_off(old);
+            }
+            if let Some(new) = under {
+                self.note_on(new);
+                self.window.mouse_key = Some(new);
+            }
+        }
+        let down = |s: u8| {
+            let key = base + s;
+            self.window.mouse_key == Some(key) || self.window.held.iter().any(|(_, k)| *k == key)
+        };
+        let painter = ui.painter_at(rect);
+        let accent = ui.visuals().selection.bg_fill;
+        let edge = egui::Stroke::new(1.0, egui::Color32::DARK_GRAY);
+        for black in [false, true] {
+            for s in (0..KEYS).filter(|s| LAYOUT[(s % 12) as usize].1 == black) {
+                let r = key_rect(rect, s);
+                let fill = match (down(s), black) {
+                    (true, _) => accent,
+                    (false, true) => egui::Color32::from_gray(30),
+                    (false, false) => egui::Color32::from_gray(230),
+                };
+                painter.rect_filled(r, 2.0, fill);
+                painter.rect_stroke(r, 2.0, edge, egui::StrokeKind::Inside);
+            }
+        }
+    }
+}
+
+fn draw_wave(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    sample: &Sample,
+    n: usize,
+    selection: Option<(usize, usize)>,
+    settings: Instrument,
+    per: usize,
+) {
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+    let x_of = |frame: usize| rect.left() + frame as f32 / n.max(1) as f32 * rect.width();
+    if let Some((a, b)) = selection {
+        let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.5);
+        let r = egui::Rect::from_x_y_ranges(x_of(a)..=x_of(b).max(x_of(a) + 1.0), rect.y_range());
+        painter.rect_filled(r, 0.0, fill);
+    }
+    let mid = rect.center().y;
+    let half = rect.height() / 2.0;
+    painter.line_segment(
+        [egui::pos2(rect.left(), mid), egui::pos2(rect.right(), mid)],
+        egui::Stroke::new(1.0, egui::Color32::from_gray(70)),
+    );
+    let level = |i: usize| -> f32 {
+        match &sample.data {
+            SampleData::Pcm8(d) => d[i] as f32 / 128.0,
+            SampleData::Pcm16(d) => d[i] as f32 / 32768.0,
+            _ => 0.0,
+        }
+    };
+    let stroke = egui::Stroke::new(1.0, ui.visuals().text_color());
+    let columns = rect.width().max(1.0) as usize;
+    if n > 0 {
+        for x in 0..columns {
+            let a = x * n / columns;
+            let b = ((x + 1) * n / columns).max(a + 1).min(n);
+            if a >= n {
+                break;
+            }
+            let (lo, hi) = (a..b)
+                .map(level)
+                .fold((1.0f32, -1.0f32), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            let px = rect.left() + x as f32 + 0.5;
+            painter.line_segment(
+                [
+                    egui::pos2(px, mid - hi * half),
+                    egui::pos2(px, mid - lo * half + 0.5),
+                ],
+                stroke,
+            );
+        }
+    }
+    if settings.loop_len > 1 {
+        let start = settings.loop_start as usize * per;
+        let end = start + settings.loop_len as usize * per;
+        let loop_stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(230, 160, 40));
+        for frame in [start, end.min(n)] {
+            let x = x_of(frame);
+            painter.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                loop_stroke,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn looped(start: u16, len: u16) -> Instrument {
+        Instrument {
+            loop_start: start,
+            loop_len: len,
+            ..Instrument::default()
+        }
+    }
+
+    fn pcm8(d: &[i8]) -> SampleData {
+        SampleData::Pcm8(d.to_vec())
+    }
+
+    #[test]
+    fn a_cut_and_a_paste_put_the_sample_back() {
+        let mut data = pcm8(&[1, 2, 3, 4, 5, 6]);
+        let mut instrument = looped(0, 1);
+        let clip = copy(&data, (2, 4)).unwrap();
+        assert!(splice(&mut data, &mut instrument, (2, 4), &pcm8(&[])));
+        assert_eq!(data, pcm8(&[1, 2, 5, 6]));
+        assert!(splice(&mut data, &mut instrument, (2, 2), &clip));
+        assert_eq!(data, pcm8(&[1, 2, 3, 4, 5, 6]));
+    }
+
+    #[test]
+    fn a_paste_converts_between_8_and_16_bits() {
+        let mut data = SampleData::Pcm16(vec![0, 0]);
+        let mut instrument = looped(0, 1);
+        splice(&mut data, &mut instrument, (1, 1), &pcm8(&[-128, 64]));
+        assert_eq!(data, SampleData::Pcm16(vec![0, -32768, 16384, 0]));
+        let mut data = pcm8(&[0]);
+        splice(
+            &mut data,
+            &mut instrument,
+            (0, 1),
+            &SampleData::Pcm16(vec![0x4000]),
+        );
+        assert_eq!(data, pcm8(&[0x40]));
+    }
+
+    #[test]
+    fn a_range_past_the_end_changes_nothing() {
+        let mut data = pcm8(&[1, 2]);
+        let mut instrument = looped(0, 1);
+        assert!(!splice(&mut data, &mut instrument, (1, 3), &pcm8(&[])));
+        assert_eq!(data, pcm8(&[1, 2]));
+    }
+
+    /// The loop is in words, two frames of 8-bit: frames 4..12 are start 2, length 4.
+    #[test]
+    fn the_loop_follows_the_sound_it_was_on() {
+        let sixteen = pcm8(&[0; 16]);
+        let edit = |range, with: &[i8]| {
+            let mut data = sixteen.clone();
+            let mut instrument = looped(2, 4);
+            splice(&mut data, &mut instrument, range, &pcm8(with));
+            (instrument.loop_start, instrument.loop_len)
+        };
+        assert_eq!(edit((0, 2), &[]), (1, 4), "cut before it: moved back");
+        assert_eq!(edit((0, 0), &[0, 0]), (3, 4), "pasted before it: moved on");
+        assert_eq!(edit((14, 16), &[]), (2, 4), "cut after it: untouched");
+        assert_eq!(edit((6, 8), &[]), (2, 3), "cut inside it: shorter");
+        assert_eq!(edit((2, 6), &[]), (0, 1), "cut across its start: gone");
+        assert_eq!(edit((4, 12), &[]), (0, 1), "cut whole: gone");
+    }
+
+    #[test]
+    fn the_keyboard_starts_on_the_octave_and_hits_black_keys_first() {
+        assert_eq!(base_key(3), 48, "C-3 is MIDI key 48");
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(150.0, 60.0));
+        // White keys are 10 wide; C# sits over the C/D edge, in the top part only.
+        assert_eq!(key_at(rect, egui::pos2(10.0, 10.0)), Some(1));
+        assert_eq!(key_at(rect, egui::pos2(12.0, 50.0)), Some(2), "below it, D");
+        assert_eq!(key_at(rect, egui::pos2(2.0, 50.0)), Some(0));
+        assert_eq!(key_at(rect, egui::pos2(145.0, 50.0)), Some(24), "the top C");
+    }
+}

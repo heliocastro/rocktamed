@@ -891,6 +891,17 @@ impl Module {
             .map_or(0, |i| i + 1)
             .min(NUM_INSTRUMENTS);
         let mut grown = false;
+        // A slot emptied in the editor loses its pointer; the sample's bytes stay where they are,
+        // unreferenced, as everything this writer replaces does.
+        for (i, pointer) in pointers.iter_mut().enumerate() {
+            let had = was.get(i).is_some_and(Option::is_some);
+            if *pointer != 0 && had && self.samples.get(i).is_some_and(Option::is_none) {
+                *pointer = 0;
+                if table != 0 {
+                    out.put_u32(table + i * 4, 0)?;
+                }
+            }
+        }
         for (i, sample) in self.samples.iter().enumerate().take(used) {
             let Some(sample) = sample else {
                 continue;
@@ -2080,6 +2091,14 @@ mod new_song_tests {
         let out = reparse(&module);
         assert_eq!(out.samples[0], first);
         assert_eq!(out.samples[1], module.samples[1]);
+    }
+
+    #[test]
+    fn a_removed_sample_is_saved_as_an_empty_slot() {
+        let mut module = Module::parse(&synthetic_mmd0()).unwrap();
+        assert!(module.samples[0].is_some());
+        module.samples[0] = None;
+        assert!(reparse(&module).samples[0].is_none());
     }
 
     #[test]

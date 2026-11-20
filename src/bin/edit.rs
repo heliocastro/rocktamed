@@ -14,7 +14,7 @@
 //! of them make it an editor. `Ctrl+S` saves, by patching the edited cells into the file the
 //! module was read from — see [`rocktamed::mmd::Module::save`] for what that can and cannot do.
 //!
-//! The instrument panel sets a slot's MIDI channel and preset. Built with `sf2`, a SoundFont can
+//! `F2` shows the instrument window (see `edit/instruments.rs`), which sets a slot's MIDI channel and preset. Built with `sf2`, a SoundFont can
 //! be loaded (from the panel or with `--sf2`) and the MIDI instruments play through it; the preset
 //! is then picked from the font's own list, by name.
 //!
@@ -55,6 +55,9 @@ mod keyboard;
 
 #[path = "edit/settings.rs"]
 mod settings;
+
+#[path = "edit/instruments.rs"]
+mod instruments;
 
 /// The highest preset the song header can hold: the byte is read sign-extended, so 128 and up
 /// need the extension block's long preset.
@@ -267,6 +270,8 @@ struct Editor {
     keyboard: keyboard::Keyboard,
     #[cfg(feature = "vst3")]
     plugins: Plugins,
+    /// The screen shown, and the instrument window's own state.
+    window: instruments::Window,
 }
 
 impl Editor {
@@ -300,6 +305,7 @@ impl Editor {
             font: None,
             #[cfg(feature = "vst3")]
             plugins: Plugins::default(),
+            window: instruments::Window::default(),
             #[cfg(feature = "midi-input")]
             keyboard: {
                 let mut keyboard = keyboard::Keyboard::default();
@@ -419,7 +425,10 @@ impl Editor {
             return;
         }
         #[cfg(feature = "midi-input")]
-        if self.keyboard.connected().is_some() {
+        let keyboard = self.keyboard.connected().is_some();
+        #[cfg(not(feature = "midi-input"))]
+        let keyboard = false;
+        if keyboard || self.window.screen == instruments::Screen::Instruments {
             if let Err(e) = self.transport.listen(self.module.clone()) {
                 self.status = format!("cannot open audio: {e}");
             }
@@ -836,17 +845,9 @@ impl Editor {
         self.status = format!("instrument {:02X} is MIDI channel 1", slot + 1);
     }
 
-    /// The panel for the current instrument slot: its MIDI channel, and its preset — by name from
-    /// the SoundFont when one is loaded.
+    /// A MIDI slot's channel and preset, in the instrument window — the preset by name from the
+    /// SoundFont when one is loaded.
     fn instrument_panel(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label("slot");
-            ui.add(
-                egui::DragValue::new(&mut self.instrument)
-                    .range(1..=63)
-                    .hexadecimal(2, false, true),
-            );
-        });
         let slot = self.instrument as usize - 1;
         let Some(mut channel) = self
             .module
@@ -857,36 +858,6 @@ impl Editor {
         else {
             return;
         };
-        let mut name = self
-            .module
-            .instrument_names
-            .get(slot)
-            .cloned()
-            .unwrap_or_default();
-        if ui
-            .add(
-                egui::TextEdit::singleline(&mut name)
-                    .hint_text("instrument name")
-                    .char_limit(39)
-                    .desired_width(f32::INFINITY),
-            )
-            .changed()
-        {
-            let before = self.parts();
-            let names = &mut self.module.instrument_names;
-            if names.len() <= slot {
-                names.resize(slot + 1, String::new());
-            }
-            names[slot] = name;
-            self.record(before, Some(format!("instrument name {slot}")));
-        }
-        if ui
-            .button("load sample…")
-            .on_hover_text("load a sample into this slot, replacing what it had")
-            .clicked()
-        {
-            self.pick_sample(Some(slot));
-        }
         let changed = ui
             .horizontal(|ui| {
                 ui.label("MIDI channel");
@@ -1663,16 +1634,34 @@ impl eframe::App for Editor {
                 .filter_map(|e| match e {
                     egui::Event::Key {
                         key,
-                        pressed: true,
+                        pressed,
+                        repeat: false,
                         modifiers,
                         ..
-                    } => Some((*key, *modifiers)),
+                    } => Some((*key, *pressed, *modifiers)),
                     _ => None,
                 })
                 .collect()
         });
-        for (key, modifiers) in keys {
-            self.key(key, modifiers);
+        let typing = root.ctx().egui_wants_keyboard_input();
+        for (key, pressed, modifiers) in keys {
+            match key {
+                egui::Key::F1 if pressed => self.show(instruments::Screen::Tracker),
+                egui::Key::F2 if pressed => self.show(instruments::Screen::Instruments),
+                // On the instrument window the piano rows play rather than enter notes, and a
+                // name being typed keeps its letters.
+                _ if self.window.screen == instruments::Screen::Instruments => {
+                    if modifiers.command {
+                        if pressed {
+                            self.key(key, modifiers);
+                        }
+                    } else if !typing || !pressed {
+                        self.piano_key(key, pressed);
+                    }
+                }
+                _ if pressed => self.key(key, modifiers),
+                _ => {}
+            }
         }
         #[cfg(feature = "midi-input")]
         for (key, _) in self.keyboard.keys() {
@@ -1695,200 +1684,116 @@ impl eframe::App for Editor {
         }
 
         let mut add = false;
-        egui::Panel::left("song")
-            .default_size(260.0)
-            .show(root, |ui| {
-                ui.heading("Song");
-                let mut name = self.module.name.clone().unwrap_or_default();
-                let edited = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut name)
-                            .hint_text("song name")
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed();
-                if edited {
-                    let before = self.parts();
-                    self.module.name = (!name.is_empty()).then_some(name);
-                    self.record(before, Some("song name".into()));
-                    self.retitle = Some(title(&self.module, &self.path));
-                }
-                let song = &self.module.song;
-                ui.label(format!("{:?}", self.module.format));
-                ui.label(if self.path.is_empty() {
-                    "not saved yet"
-                } else {
-                    &self.path
-                });
-                ui.label(format!(
-                    "tempo {} / {} ticks",
-                    song.default_tempo, song.tempo2
-                ));
-                ui.label(format!(
-                    "{} tracks, master volume {}",
-                    song.num_tracks, song.master_volume
-                ));
-                ui.label(format!(
-                    "{} blocks, {} sequences, {} sections",
-                    self.module.blocks.len(),
-                    song.sequences.len(),
-                    song.sections.len()
-                ));
-
-                if self.module.format != rocktamed::mmd::Format::Mmd0
-                    && self.module.format != rocktamed::mmd::Format::Mmd1
-                {
-                    ui.collapsing("Play sequences", |ui| {
-                        for i in 0..self.module.song.sequences.len() {
-                            let mut name = self.module.song.sequences[i].name.clone();
-                            let changed = ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut name)
-                                        .hint_text(format!("sequence {i}"))
-                                        .char_limit(31)
-                                        .desired_width(f32::INFINITY),
-                                )
-                                .changed();
-                            if changed {
-                                let before = self.parts();
-                                self.module.song.sequences[i].name = name;
-                                self.record(before, Some(format!("sequence name {i}")));
-                            }
-                        }
-                    });
-                }
-                ui.collapsing("Annotation", |ui| {
-                    let mut text = self.module.annotation.clone().unwrap_or_default();
-                    let changed = ui
+        let tracker = self.window.screen == instruments::Screen::Tracker;
+        if tracker {
+            egui::Panel::left("song")
+                .default_size(260.0)
+                .show(root, |ui| {
+                    ui.heading("Song");
+                    let mut name = self.module.name.clone().unwrap_or_default();
+                    let edited = ui
                         .add(
-                            egui::TextEdit::multiline(&mut text)
-                                .hint_text("notes about the song")
-                                .desired_rows(4)
+                            egui::TextEdit::singleline(&mut name)
+                                .hint_text("song name")
                                 .desired_width(f32::INFINITY),
                         )
                         .changed();
-                    if changed {
+                    if edited {
                         let before = self.parts();
-                        self.module.annotation = (!text.is_empty()).then_some(text);
-                        self.record(before, Some("annotation".into()));
+                        self.module.name = (!name.is_empty()).then_some(name);
+                        self.record(before, Some("song name".into()));
+                        self.retitle = Some(title(&self.module, &self.path));
                     }
-                });
-
-                ui.separator();
-                ui.heading("Blocks");
-                egui::ScrollArea::vertical()
-                    .max_height(220.0)
-                    .id_salt("blocks")
-                    .show(ui, |ui| {
-                        for (i, block) in self.module.blocks.iter().enumerate() {
-                            let label = if block.name.is_empty() {
-                                format!("{i:02} — {}x{}", block.tracks, block.lines)
-                            } else {
-                                format!("{i:02} — {}", block.name)
-                            };
-                            if ui.selectable_label(self.block == i, label).clicked() {
-                                self.block = i;
-                                self.cursor = Cursor {
-                                    line: 0,
-                                    track: 0,
-                                    field: Field::Note,
-                                };
-                                // Picking a block by hand means the user wants to look at it,
-                                // not to be dragged back to whatever is playing.
-                                self.follow = false;
-                            }
-                        }
+                    let song = &self.module.song;
+                    ui.label(format!("{:?}", self.module.format));
+                    ui.label(if self.path.is_empty() {
+                        "not saved yet"
+                    } else {
+                        &self.path
                     });
+                    ui.label(format!(
+                        "tempo {} / {} ticks",
+                        song.default_tempo, song.tempo2
+                    ));
+                    ui.label(format!(
+                        "{} tracks, master volume {}",
+                        song.num_tracks, song.master_volume
+                    ));
+                    ui.label(format!(
+                        "{} blocks, {} sequences, {} sections",
+                        self.module.blocks.len(),
+                        song.sequences.len(),
+                        song.sections.len()
+                    ));
 
-                add = ui.button("add block").clicked();
-
-                ui.separator();
-                ui.heading("Instrument");
-                #[cfg(feature = "sf2")]
-                {
-                    ui.horizontal(|ui| {
-                        if ui.button("load soundfont…").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("SoundFont", &["sf2", "SF2"])
-                                .pick_file()
-                            {
-                                self.load_font(&path.to_string_lossy());
-                            }
-                        }
-                        match &self.font {
-                            Some(font) => ui.label(
-                                Path::new(&font.path)
-                                    .file_name()
-                                    .map_or(font.path.clone(), |n| n.to_string_lossy().into()),
-                            ),
-                            None => ui.label("no soundfont"),
-                        };
-                    });
-                }
-                #[cfg(feature = "vst3")]
-                self.plugin_panel(ui);
-                #[cfg(feature = "audio")]
-                let before = self.instrument_state();
-                self.instrument_panel(ui);
-                // The keyboard plays a copy of the module; give it the new settings.
-                #[cfg(feature = "audio")]
-                if self.instrument_state() != before {
-                    self.idle();
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.heading("Instruments");
-                    if ui
-                        .button("+ sample…")
-                        .on_hover_text(
-                            "load a sample (WAV, AIFF, IFF 8SVX/16SV or raw) into the first \
-                             free slot",
-                        )
-                        .clicked()
+                    if self.module.format != rocktamed::mmd::Format::Mmd0
+                        && self.module.format != rocktamed::mmd::Format::Mmd1
                     {
-                        self.pick_sample(None);
-                    }
-                    if ui
-                        .button("+ MIDI")
-                        .on_hover_text("a MIDI instrument on channel 1 in the first free slot")
-                        .clicked()
-                    {
-                        self.add_midi();
-                    }
-                });
-                let song = &self.module.song;
-                egui::ScrollArea::vertical()
-                    .id_salt("instruments")
-                    .show(ui, |ui| {
-                        for (i, settings) in song.instruments.iter().enumerate() {
-                            let sample = self.module.samples.get(i).and_then(Option::as_ref);
-                            if sample.is_none() && !settings.is_midi() {
-                                continue;
-                            }
-                            let slot = i as u8 + 1;
-                            let what = match sample {
-                                _ if settings.is_midi() => {
-                                    format!("midi {:>2}", settings.midi_channel)
+                        ui.collapsing("Play sequences", |ui| {
+                            for i in 0..self.module.song.sequences.len() {
+                                let mut name = self.module.song.sequences[i].name.clone();
+                                let changed = ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut name)
+                                            .hint_text(format!("sequence {i}"))
+                                            .char_limit(31)
+                                            .desired_width(f32::INFINITY),
+                                    )
+                                    .changed();
+                                if changed {
+                                    let before = self.parts();
+                                    self.module.song.sequences[i].name = name;
+                                    self.record(before, Some(format!("sequence name {i}")));
                                 }
-                                Some(sample) => kind(sample).to_string(),
-                                None => String::new(),
-                            };
-                            let name = self
-                                .module
-                                .instrument_names
-                                .get(i)
-                                .map_or("", String::as_str);
-                            let text = egui::RichText::new(format!(
-                                "{:02X} {:<8} {:>2} {}",
-                                slot, what, settings.volume, name
-                            ))
-                            .font(egui::FontId::monospace(CELL - 1.0));
-                            if ui.selectable_label(self.instrument == slot, text).clicked() {
-                                self.instrument = slot;
                             }
+                        });
+                    }
+                    ui.collapsing("Annotation", |ui| {
+                        let mut text = self.module.annotation.clone().unwrap_or_default();
+                        let changed = ui
+                            .add(
+                                egui::TextEdit::multiline(&mut text)
+                                    .hint_text("notes about the song")
+                                    .desired_rows(4)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed();
+                        if changed {
+                            let before = self.parts();
+                            self.module.annotation = (!text.is_empty()).then_some(text);
+                            self.record(before, Some("annotation".into()));
                         }
                     });
-            });
+
+                    ui.separator();
+                    ui.heading("Blocks");
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .id_salt("blocks")
+                        .show(ui, |ui| {
+                            for (i, block) in self.module.blocks.iter().enumerate() {
+                                let label = if block.name.is_empty() {
+                                    format!("{i:02} — {}x{}", block.tracks, block.lines)
+                                } else {
+                                    format!("{i:02} — {}", block.name)
+                                };
+                                if ui.selectable_label(self.block == i, label).clicked() {
+                                    self.block = i;
+                                    self.cursor = Cursor {
+                                        line: 0,
+                                        track: 0,
+                                        field: Field::Note,
+                                    };
+                                    // Picking a block by hand means the user wants to look at it,
+                                    // not to be dragged back to whatever is playing.
+                                    self.follow = false;
+                                }
+                            }
+                        });
+
+                    add = ui.button("add block").clicked();
+                });
+        }
 
         if add {
             self.add_block();
@@ -1910,6 +1815,19 @@ impl eframe::App for Editor {
 
         egui::Panel::top("transport").show(root, |ui| {
             ui.horizontal_wrapped(|ui| {
+                for (screen, name, key) in [
+                    (instruments::Screen::Tracker, "tracker", "F1"),
+                    (instruments::Screen::Instruments, "instruments", "F2"),
+                ] {
+                    if ui
+                        .selectable_label(self.window.screen == screen, name)
+                        .on_hover_text(key)
+                        .clicked()
+                    {
+                        self.show(screen);
+                    }
+                }
+                ui.separator();
                 #[cfg(feature = "audio")]
                 {
                     let playing = self.transport.is_playing();
@@ -2008,6 +1926,24 @@ impl eframe::App for Editor {
                 }
             });
         });
+
+        if !tracker {
+            egui::Panel::left("instrument slots")
+                .default_size(260.0)
+                .show(root, |ui| self.instrument_list(ui));
+            egui::Panel::bottom("keyboard").show(root, |ui| self.virtual_keyboard(ui));
+            egui::CentralPanel::default_margins().show(root, |ui| {
+                #[cfg(feature = "audio")]
+                let before = self.instrument_state();
+                self.instrument_window(ui);
+                // The keyboard plays a copy of the module; give it the new settings.
+                #[cfg(feature = "audio")]
+                if self.instrument_state() != before {
+                    self.idle();
+                }
+            });
+            return;
+        }
 
         let mut resize = None;
         let mut rename = None;
@@ -2350,6 +2286,57 @@ mod tests {
         );
         editor.redo();
         assert!(editor.module.samples[0].is_some());
+    }
+
+    /// Removing an instrument empties its slot in one undo, and the save drops its sample.
+    #[test]
+    fn a_removed_instrument_undoes_and_saves_empty() {
+        let mut editor = Editor::new(Module::new_song(), String::new());
+        editor.module.samples[0] = Some(rocktamed::mmd::Sample::pcm16(vec![1, 2, 3, 4]));
+        editor.module.song.instruments[0].volume = 40;
+        editor.module.instrument_names = vec!["kick".into()];
+        let image = editor.module.save().unwrap();
+        editor.module = Module::parse(&image).unwrap();
+
+        editor.remove_instrument(0);
+        assert!(editor.module.samples[0].is_none());
+        assert_eq!(editor.module.song.instruments[0].volume, 0);
+        assert_eq!(editor.module.instrument_names[0], "");
+        let saved = Module::parse(&editor.module.save().unwrap()).unwrap();
+        assert!(saved.samples[0].is_none());
+
+        editor.undo();
+        assert!(editor.module.samples[0].is_some());
+        assert_eq!(editor.module.song.instruments[0].volume, 40);
+        assert_eq!(editor.module.instrument_names[0], "kick");
+        assert_eq!(
+            editor.module.save().unwrap(),
+            image,
+            "undone, it saves as it was"
+        );
+    }
+
+    /// A sample cut and undone saves byte for byte as it was.
+    #[test]
+    fn a_cut_sample_undoes_byte_for_byte() {
+        let mut editor = Editor::new(Module::new_song(), String::new());
+        editor.module.samples[0] = Some(rocktamed::mmd::Sample::pcm16(vec![1, 2, 3, 4]));
+        let image = editor.module.save().unwrap();
+        editor.module = Module::parse(&image).unwrap();
+        editor.window.selection = Some((1, 3));
+        editor.cut(0, false);
+        assert_eq!(
+            editor.module.samples[0].as_ref().unwrap().data,
+            rocktamed::mmd::SampleData::Pcm16(vec![1, 4])
+        );
+        editor.paste(0);
+        assert_eq!(
+            editor.module.samples[0].as_ref().unwrap().data,
+            rocktamed::mmd::SampleData::Pcm16(vec![1, 2, 3, 4])
+        );
+        editor.undo();
+        editor.undo();
+        assert_eq!(editor.module.save().unwrap(), image);
     }
 
     /// Typing a name is one undo, not one per letter.

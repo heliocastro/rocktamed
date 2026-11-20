@@ -12,7 +12,7 @@ cargo run --features gui,audio --bin rocktamed-edit -- song.med
 
 The module is optional: without one the editor starts a new song. Names are edited where they are shown: the song's at the top of the left panel, the play
 sequences' and the annotation in the sections under it, a block's beside its number, and an
-instrument's in the instrument panel. `MMD0` has nowhere to keep a block name, and `MMD0` and
+instrument's in the instrument window. `MMD0` has nowhere to keep a block name, and `MMD0` and
 `MMD1` none for a sequence name, so those fields are not shown there. The toolbar has *new*,
 *open…*, *recent* (the last five songs opened or saved) and *save as…*. A new song has no file
 until it is saved, so its first *save* asks where to put it. Opening or starting a song keeps the
@@ -146,8 +146,7 @@ module in memory, and the module in memory is the thing the editor already owns.
 cargo run --release --features gui,audio,sf2 --bin rocktamed-edit -- song.med [--sf2 font.sf2]
 ```
 
-The *Instrument* panel edits the current slot: the one typed notes get, picked in the list below
-it or with the slot number. A MIDI channel of 1 to 16 makes the slot a MIDI instrument, and it
+The instrument window (below) edits a MIDI slot's channel and preset. A MIDI channel of 1 to 16 makes the slot a MIDI instrument, and it
 stops playing its sample, as in the original. `off` gives the sample back. The list shows MIDI
 slots even when they have no sample, since most don't.
 
@@ -295,10 +294,39 @@ name an 8SVX gives itself. A loop the file marks becomes the instrument's loop, 
 long for the loop fields to hold.
 
 *+ sample…* above the instrument list loads into the first free slot, and *load sample…* in the
-instrument panel into the current one, replacing what it had. Either way the slot becomes the
+instrument window into the current one, replacing what it had. Either way the slot becomes the
 current instrument, at full volume and with no transpose. *+ MIDI* makes the first free slot a
-MIDI instrument on channel 1, for the instrument panel to set up. The panel also edits the
-current instrument's name, up to 39 characters, which the list shows and the save writes.
+MIDI instrument on channel 1. *remove* empties the current slot — sample, settings and name — in
+one undo; the save then writes the slot with no sample, and the old sample's bytes stay in the
+file unreferenced, as everything the writer replaces does.
+
+## The instrument window
+
+*instruments* in the toolbar, or `F2`, switches to it; *tracker*, or `F1`, back. The slots are
+listed on the left, and the one picked there is the current instrument, the one typed notes get.
+The window edits that one: its name (up to 39 characters), volume and transpose, and then
+whatever its kind has. A MIDI slot has the channel, the preset and, built with `sf2` and `vst3`,
+the SoundFont and the plugin — one for all MIDI slots, until Phase 7 gives each slot its own.
+
+A sampled slot has the sample editor, in the manner of OctaMED's:
+
+- The waveform, with the loop's ends marked. Dragging across it selects a range; a click puts an
+  empty selection where a paste goes in.
+- *cut*, *copy*, *paste* and *delete*. Paste replaces the selection, or goes in at it when it is
+  empty, and converts between 8 and 16 bits. Each is one undo.
+- The loop, in words as the file keeps it (two frames of an 8-bit sample, one of a 16-bit one):
+  on or off, start and length, or *loop selection*. An edit before the loop moves it with the
+  sound, one inside it stretches it, and one across either end drops it.
+
+Only mono 8- and 16-bit PCM is cut. Stereo, multi-octave and synthetic samples show their kind and
+keep their settings editable; their data is left alone.
+
+Along the bottom is a keyboard of two octaves from the current octave. The mouse plays it, and so
+do the tracker's piano rows (`ZSXDCVGBHNJM`, `QWERTYU`) while the window shows, with the number
+keys picking the octave. They play the current slot, through whatever it plays through, without
+entering anything into a block. A name being typed keeps its letters. The window keeps the audio
+stream open while it shows, so a key sounds at once; the on-screen keys reach it through a ring of
+their own beside the MIDI keyboard's, because each ring takes one writer.
 
 ## What is not here
 

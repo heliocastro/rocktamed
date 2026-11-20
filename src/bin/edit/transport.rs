@@ -79,8 +79,6 @@ pub struct Key {
     pub message: Option<[u8; 3]>,
 }
 
-// Only a MIDI input writes live notes.
-#[cfg_attr(not(feature = "midi-input"), allow(dead_code))]
 impl Key {
     fn pack(self) -> u64 {
         if let Some([status, first, second]) = self.message {
@@ -122,8 +120,6 @@ impl Key {
     }
 }
 
-// Only a MIDI input writes live notes.
-#[cfg_attr(not(feature = "midi-input"), allow(dead_code))]
 impl Live {
     /// A key went down.
     pub fn note_on(&self, key: u8, velocity: u8) {
@@ -163,7 +159,8 @@ impl Live {
         });
     }
 
-    /// One writer only: the MIDI input thread. A full ring drops the note rather than wait.
+    /// One writer only — the MIDI input thread for [`Transport::live`], the UI for
+    /// [`Transport::screen`]. A full ring drops the note rather than wait.
     fn push(&self, key: Key) {
         let at = self.written.load(Ordering::Relaxed);
         if at - self.read.load(Ordering::Acquire) >= LIVE {
@@ -192,6 +189,9 @@ pub struct Transport {
     song: bool,
     head: Arc<AtomicU64>,
     pub live: Arc<Live>,
+    /// Notes from the on-screen keyboard. A ring of their own, because a ring takes one writer
+    /// and the UI is not the MIDI thread.
+    pub screen: Arc<Live>,
     /// The SoundFont the MIDI instruments play through, if one is loaded, and the bank each MIDI
     /// channel takes its programs from. Read when playback starts.
     #[cfg(feature = "sf2")]
@@ -216,6 +216,11 @@ impl Transport {
         self.stream.is_some() && self.song
     }
 
+    /// A stream is open, playing the song or listening.
+    pub fn is_open(&self) -> bool {
+        self.stream.is_some()
+    }
+
     pub fn playhead(&self) -> Option<Playhead> {
         unpack(self.head.load(Ordering::Relaxed))
     }
@@ -230,7 +235,6 @@ impl Transport {
     }
 
     /// Open the stream with the song stopped, to play live notes only.
-    #[cfg_attr(not(feature = "midi-input"), allow(dead_code))]
     pub fn listen(&mut self, module: Module) -> Result<(), Box<dyn std::error::Error>> {
         self.start(module, false)
     }
@@ -247,6 +251,7 @@ impl Transport {
             player.stop();
         }
         let live = Arc::clone(&self.live);
+        let screen = Arc::clone(&self.screen);
         #[cfg(feature = "vst3")]
         let plugin = self.plugin.clone();
         #[cfg(feature = "vst3")]
@@ -273,7 +278,7 @@ impl Transport {
         let stream = device.build_output_stream(
             config.into(),
             move |out: &mut [f32], _| {
-                while let Some(key) = live.pop() {
+                while let Some(key) = live.pop().or_else(|| screen.pop()) {
                     if let Some(message) = key.message {
                         player.jam_message(key.slot, message);
                     } else if key.on {
