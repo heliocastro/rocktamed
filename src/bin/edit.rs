@@ -347,53 +347,44 @@ impl Editor {
         )
     }
 
-    /// Tell the transport what each MIDI channel plays through, from the slots' destinations:
-    /// a slot's SoundFont or the plugin plays what arrives on the slot's channel. Read when a
-    /// stream opens, so this goes before every start.
+    /// Tell the transport what the SoundFont instruments are, and which MIDI channels the
+    /// plugin plays: those of the MIDI slots set to it. Read when a stream opens, so this goes
+    /// before every start.
     #[cfg(feature = "audio")]
     fn route(&mut self) {
-        // Each slot's channel as a bit, taken first: loading a font below needs the editor.
-        let bits: Vec<Option<u16>> = self
-            .module
-            .song
-            .instruments
-            .iter()
-            .map(|i| {
-                (1..=16)
-                    .contains(&i.midi_channel)
-                    .then(|| 1u16 << (i.midi_channel - 1))
-            })
-            .collect();
-        let channel = |slot: usize| bits.get(slot).copied().flatten();
         #[cfg(feature = "sf2")]
         {
-            let mut fonts: Vec<(String, u8, u16)> = Vec::new();
-            for (slot, dest) in &self.dests {
-                if let (sidecar::Dest::Font { path, bank }, Some(bit)) = (dest, channel(*slot)) {
-                    match fonts.iter_mut().find(|(p, b, _)| p == path && b == bank) {
-                        Some((_, _, channels)) => *channels |= bit,
-                        None => fonts.push((path.clone(), *bank, bit)),
-                    }
-                }
-            }
-            self.transport.fonts = fonts
+            let wanted: Vec<(usize, String, u8, u8)> = self
+                .dests
+                .iter()
+                .filter_map(|(slot, dest)| match dest {
+                    sidecar::Dest::Font {
+                        path,
+                        bank,
+                        program,
+                    } => Some((*slot, path.clone(), *bank, *program)),
+                    _ => None,
+                })
+                .collect();
+            self.transport.fonts = wanted
                 .into_iter()
-                .filter_map(|(path, bank, channels)| {
+                .filter_map(|(slot, path, bank, program)| {
                     let font = std::sync::Arc::clone(&self.font(&path)?.font);
-                    Some((channels, font, (bank != 0).then_some(bank)))
+                    Some((slot as u8, font, bank, program))
                 })
                 .collect();
         }
         #[cfg(feature = "vst3")]
         {
+            let instruments = &self.module.song.instruments;
             self.transport.vst_channels = self
                 .dests
                 .iter()
                 .filter(|(_, d)| **d == sidecar::Dest::Vst3)
-                .filter_map(|(slot, _)| channel(*slot))
-                .fold(0, |all, bit| all | bit);
+                .filter_map(|(slot, _)| instruments.get(*slot).map(|i| i.midi_channel))
+                .filter(|c| (1..=16).contains(c))
+                .fold(0, |all, c| all | 1 << (c - 1));
         }
-        let _ = channel;
     }
 
     /// The MIDI input picker, for the toolbar. The list is read again each time it is opened,
@@ -627,16 +618,6 @@ impl Editor {
     /// past 127 with no long preset in the file to hold it.
     fn set_preset(&mut self, slot: usize, preset: u16) -> bool {
         let before = self.parts();
-        if !self.put_preset(slot, preset) {
-            return false;
-        }
-        self.record(before, None);
-        true
-    }
-
-    /// [`Editor::set_preset`] without the undo step, for an edit that records several changes as
-    /// one.
-    fn put_preset(&mut self, slot: usize, preset: u16) -> bool {
         if let Some(long) = self
             .module
             .instrument_ext
@@ -652,6 +633,7 @@ impl Editor {
         } else {
             return false;
         }
+        self.record(before, None);
         true
     }
 
@@ -892,7 +874,8 @@ impl Editor {
     /// The first slot with neither a sample nor a MIDI channel, 0-based.
     fn free_slot(&self) -> Option<usize> {
         (0..rocktamed::mmd::NUM_INSTRUMENTS).find(|&i| {
-            self.module.samples.get(i).is_none_or(Option::is_none)
+            !self.dests.contains_key(&i)
+                && self.module.samples.get(i).is_none_or(Option::is_none)
                 && self
                     .module
                     .song
@@ -2879,15 +2862,12 @@ mod tests {
             .collect();
         assert_eq!(channels, [1, 2], "each on a channel of its own");
 
-        let font = sidecar::Dest::Font {
-            path: "/fonts/a.sf2".into(),
-            bank: 3,
-        };
-        editor.set_dest(1, Some(font.clone()));
+        let dest = sidecar::Dest::Vst3;
+        editor.set_dest(1, Some(dest.clone()));
         editor.undo();
         assert!(editor.dests.is_empty(), "undone");
         editor.redo();
-        assert_eq!(editor.dests.get(&1), Some(&font));
+        assert_eq!(editor.dests.get(&1), Some(&dest));
         editor.colors[2] = Some(1);
 
         editor.save();
@@ -2896,9 +2876,48 @@ mod tests {
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(format!("{path}.bak")).ok();
         std::fs::remove_file(sidecar::path(&path)).ok();
-        assert_eq!(opened.dests.get(&1), Some(&font));
+        assert_eq!(opened.dests.get(&1), Some(&dest));
         assert_eq!(opened.colors[2], Some(1));
         assert!(opened.module.song.instruments[1].is_midi());
+    }
+
+    /// A SoundFont instrument is a slot of its own kind: no sample, no MIDI channel, taken so new
+    /// instruments go elsewhere, saved beside the song, and emptied by remove.
+    #[test]
+    fn a_soundfont_instrument_is_its_own_slot() {
+        let path = std::env::temp_dir()
+            .join(format!("rocktamed-font-{}.med", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let mut editor = Editor::new(Module::new_song(), path.clone());
+        let font = sidecar::Dest::Font {
+            path: "/fonts/a.sf2".into(),
+            bank: 0,
+            program: 3,
+        };
+        let before = editor.parts();
+        editor.take_slot(0, 0);
+        editor.dests.insert(0, font.clone());
+        editor.record(before, None);
+        assert!(!editor.module.song.instruments[0].is_midi(), "no channel");
+        assert!(editor.module.samples[0].is_none(), "no sample");
+        assert_eq!(editor.free_slot(), Some(1), "but the slot is taken");
+        editor.add_midi();
+        assert_eq!(
+            editor.module.song.instruments[1].midi_channel, 1,
+            "and it takes no channel from MIDI"
+        );
+
+        editor.save();
+        let opened = Editor::new(read_module(&path).unwrap(), path.clone());
+        assert_eq!(opened.dests.get(&0), Some(&font), "read back");
+        editor.remove_instrument(0);
+        assert!(editor.dests.is_empty(), "remove empties it");
+        editor.undo();
+        assert_eq!(editor.dests.get(&0), Some(&font), "and undo brings it back");
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(format!("{path}.bak")).ok();
+        std::fs::remove_file(sidecar::path(&path)).ok();
     }
 
     /// Typing a name is one undo, not one per letter.

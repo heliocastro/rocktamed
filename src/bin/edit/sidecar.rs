@@ -3,14 +3,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What a song needs that the MMD format has no place for, kept beside it in
-//! `song.med.instruments`: what each MIDI instrument plays through, and the track colours. A
+//! `song.med.instruments`: the SoundFont instruments, what each MIDI instrument plays through,
+//! and the track colours. A
 //! module saved by Rocktamed stays one OctaMED opens; a song without the file plays as OctaMED
 //! would play it.
 //!
 //! One line per entry, words separated by single spaces, a path last so it may hold spaces:
 //!
 //! ```text
-//! sf2 05 0 /Users/me/fonts/Piano.sf2
+//! sf2 05 0 12 /Users/me/fonts/Piano.sf2
 //! vst3 06
 //! color 3 2
 //! ```
@@ -21,12 +22,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// What a MIDI instrument plays through.
+/// What a slot plays that the module does not say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dest {
-    /// A SoundFont file, with the bank its programs are taken from: MED sends no bank select.
-    Font { path: String, bank: u8 },
-    /// The VST3 plugin loaded in the editor.
+    /// A SoundFont instrument: the slot plays this font's patch at `bank` and `program`. It is
+    /// not a MIDI instrument, has no channel, and in the module is an empty slot.
+    Font { path: String, bank: u8, program: u8 },
+    /// A MIDI instrument played by the VST3 plugin loaded in the editor.
     Vst3,
 }
 
@@ -47,7 +49,7 @@ impl Sidecar {
     pub fn parse(text: &str) -> Self {
         let mut out = Sidecar::default();
         for line in text.lines() {
-            let mut words = line.splitn(4, ' ');
+            let mut words = line.splitn(5, ' ');
             let slot = |w: Option<&str>| {
                 usize::from_str_radix(w?, 16)
                     .ok()
@@ -56,9 +58,10 @@ impl Sidecar {
             };
             match words.next() {
                 Some("sf2") => {
-                    let (Some(slot), Some(Ok(bank)), Some(path)) = (
+                    let (Some(slot), Some(Ok(bank)), Some(Ok(program)), Some(path)) = (
                         slot(words.next()),
                         words.next().map(str::parse),
+                        words.next().map(str::parse::<u8>),
                         words.next(),
                     ) else {
                         continue;
@@ -68,6 +71,7 @@ impl Sidecar {
                         Dest::Font {
                             path: path.into(),
                             bank,
+                            program: program & 0x7F,
                         },
                     );
                 }
@@ -95,9 +99,11 @@ impl Sidecar {
         let mut out = String::new();
         for (slot, dest) in &self.dests {
             match dest {
-                Dest::Font { path, bank } => {
-                    out += &format!("sf2 {:02X} {bank} {path}\n", slot + 1)
-                }
+                Dest::Font {
+                    path,
+                    bank,
+                    program,
+                } => out += &format!("sf2 {:02X} {bank} {program} {path}\n", slot + 1),
                 Dest::Vst3 => out += &format!("vst3 {:02X}\n", slot + 1),
             }
         }
@@ -150,13 +156,14 @@ mod tests {
             Dest::Font {
                 path: "/fonts/Grand Piano.sf2".into(),
                 bank: 8,
+                program: 12,
             },
         );
         sidecar.dests.insert(62, Dest::Vst3);
         sidecar.colors.insert(3, 2);
         let text = sidecar.format();
         assert_eq!(
-            text, "sf2 05 8 /fonts/Grand Piano.sf2\nvst3 3F\ncolor 3 2\n",
+            text, "sf2 05 8 12 /fonts/Grand Piano.sf2\nvst3 3F\ncolor 3 2\n",
             "slots as the tracker shows them"
         );
         assert_eq!(Sidecar::parse(&text), sidecar);
@@ -164,12 +171,13 @@ mod tests {
 
     #[test]
     fn lines_it_does_not_know_are_skipped() {
-        let sidecar =
-            Sidecar::parse("sf2 00 0 /x.sf2\nsf2 40 0 /x.sf2\nmidi 01 port\ncolor 99 1\n");
+        let sidecar = Sidecar::parse(
+            "sf2 00 0 0 /x.sf2\nsf2 40 0 0 /x.sf2\nsf2 05 0 /old.sf2\nmidi 01 port\ncolor 99 1\n",
+        );
         assert_eq!(
             sidecar,
             Sidecar::default(),
-            "slot 0, slot 64, a future kind, track 99"
+            "slot 0, slot 64, no program, a future kind, track 99"
         );
     }
 

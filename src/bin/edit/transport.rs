@@ -200,11 +200,10 @@ pub struct Transport {
     /// Song tracks silenced by mute and solo, one bit each, read by every callback so a change
     /// is heard while the song plays.
     pub silenced: Arc<AtomicU64>,
-    /// The SoundFonts MIDI instruments play through: each with the MIDI channels it plays, one
-    /// bit each, and the bank its programs come from (none for the font's own choice). Read when
-    /// a stream opens.
+    /// The SoundFont instruments: each one's slot (0-based), font, bank and program. Read when a
+    /// stream opens.
     #[cfg(feature = "sf2")]
-    pub fonts: Vec<(u16, Arc<rocktamed::sf2::SoundFont>, Option<u8>)>,
+    pub fonts: Vec<(u8, Arc<rocktamed::sf2::SoundFont>, u8, u8)>,
     /// A VST3 instrument, kept loaded across streams: loading one takes seconds. It plays the
     /// channels in `vst_channels`.
     #[cfg(feature = "vst3")]
@@ -367,15 +366,17 @@ impl Transport {
         let mut fonts = self
             .fonts
             .iter()
-            .map(|(channels, font, bank)| {
-                let mut synth = rocktamed::sf2::Synth::new(font, config.sample_rate())?;
-                synth.set_channels(*channels);
-                for channel in (0..16u8).filter(|c| channels >> c & 1 != 0) {
-                    synth.set_bank(channel, *bank);
-                }
-                Ok(synth)
+            .map(|(slot, font, bank, program)| {
+                rocktamed::sf2::Synth::for_slot(font, config.sample_rate(), *slot, *bank, *program)
             })
             .collect::<Result<Vec<_>, String>>()?;
+        #[cfg(feature = "sf2")]
+        player.set_font_slots(
+            self.fonts
+                .iter()
+                .filter(|(slot, ..)| *slot < 64)
+                .fold(0, |all, (slot, ..)| all | 1 << slot),
+        );
         let head = Arc::clone(&self.head);
         let mut scratch = vec![0.0f32; 8192 * 2];
 
@@ -464,13 +465,16 @@ struct Rig<'a> {
 
 impl MidiSink for Rig<'_> {
     fn event(&mut self, _frame: u64, _message: &[u8]) {
-        #[cfg(feature = "sf2")]
-        for font in self.fonts.iter_mut() {
-            font.event(_frame, _message);
-        }
         #[cfg(feature = "vst3")]
         if let Some(plugin) = &mut self.plugin {
             plugin.event(_frame, _message);
+        }
+    }
+
+    fn slot_event(&mut self, _frame: u64, _slot: u8, _message: &[u8]) {
+        #[cfg(feature = "sf2")]
+        for font in self.fonts.iter_mut() {
+            font.slot_event(_frame, _slot, _message);
         }
     }
 }

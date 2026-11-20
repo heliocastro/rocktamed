@@ -18,6 +18,11 @@ pub trait MidiSink: Send {
     /// One complete message — status byte and all, never running status — at `frame`, counted in
     /// output frames from the start of playback.
     fn event(&mut self, frame: u64, message: &[u8]);
+
+    /// A note for instrument `slot` (0-based), which plays through a SoundFont of its own rather
+    /// than MIDI (see [`crate::replay::Player::set_font_slots`]). Not part of the MIDI stream:
+    /// a sink that is a cable ignores it, which is the default.
+    fn slot_event(&mut self, _frame: u64, _slot: u8, _message: &[u8]) {}
 }
 
 /// A sink that sounds: it is handed a piece's messages through [`MidiSink::event`], and then
@@ -48,6 +53,11 @@ pub fn render(player: &mut crate::replay::Player, out: &mut [f32], voices: &mut 
         fn event(&mut self, frame: u64, message: &[u8]) {
             for voice in self.0.iter_mut() {
                 voice.event(frame, message);
+            }
+        }
+        fn slot_event(&mut self, frame: u64, slot: u8, message: &[u8]) {
+            for voice in self.0.iter_mut() {
+                voice.slot_event(frame, slot, message);
             }
         }
     }

@@ -152,8 +152,9 @@ pub struct Synth {
     right: Vec<f32>,
     /// Frames rendered so far: where the next buffer starts, in the player's frame count.
     frame: u64,
-    /// The MIDI channels this font plays, one bit each; the others' messages are not for it.
-    channels: u16,
+    /// The instrument slot this font plays, when it is one slot's own; none plays the MIDI
+    /// stream, every channel of it.
+    slot: Option<u8>,
 }
 
 impl Synth {
@@ -166,14 +167,27 @@ impl Synth {
             left: vec![0.0; SCRATCH],
             right: vec![0.0; SCRATCH],
             frame: 0,
-            channels: 0xFFFF,
+            slot: None,
         })
     }
 
-    /// Play only `channels`, one bit per MIDI channel (bit 0 is channel 1): what an instrument
-    /// slot plays through this font is what arrives on its channel.
-    pub fn set_channels(&mut self, channels: u16) {
-        self.channels = channels;
+    /// A synth that is instrument `slot`'s own (0-based): it plays that slot's notes only (see
+    /// [`crate::replay::Player::set_font_slots`]) and none of the MIDI stream, with the patch at
+    /// `bank` and `program`, chosen once here.
+    pub fn for_slot(
+        font: &Arc<SoundFont>,
+        rate: u32,
+        slot: u8,
+        bank: u8,
+        program: u8,
+    ) -> Result<Self, String> {
+        let mut synth = Self::new(font, rate)?;
+        synth.slot = Some(slot);
+        synth.synth.process_midi_message(0, 0xB0, 0x00, bank as i32);
+        synth
+            .synth
+            .process_midi_message(0, 0xC0, program as i32 & 0x7F, 0);
+        Ok(synth)
     }
 
     /// Play `channel`'s (0-15) programs from `bank` rather than bank 0.
@@ -247,13 +261,27 @@ impl Voice for Synth {
     }
 }
 
-impl MidiSink for Synth {
-    fn event(&mut self, frame: u64, message: &[u8]) {
-        if self.events.len() < EVENTS && crate::midi::on(self.channels, message) {
+impl Synth {
+    fn keep(&mut self, frame: u64, message: &[u8]) {
+        if self.events.len() < EVENTS {
             let mut bytes = [0u8; 3];
             let len = message.len().min(3);
             bytes[..len].copy_from_slice(&message[..len]);
             self.events.push((frame, bytes, len as u8));
+        }
+    }
+}
+
+impl MidiSink for Synth {
+    fn event(&mut self, frame: u64, message: &[u8]) {
+        if self.slot.is_none() {
+            self.keep(frame, message);
+        }
+    }
+
+    fn slot_event(&mut self, frame: u64, slot: u8, message: &[u8]) {
+        if self.slot == Some(slot) {
+            self.keep(frame, message);
         }
     }
 }
@@ -399,35 +427,26 @@ mod tests {
         module
     }
 
-    /// A font kept to other channels hears nothing of this one; two fonts on two channels play
-    /// together, each its own.
+    /// A slot's own font plays that slot's notes, and nothing of the MIDI stream or of any other
+    /// slot. (A program the font lacks falls back to its first preset, RustySynth's choice.)
     #[test]
-    fn a_font_plays_only_its_channels() {
+    fn a_slot_font_plays_its_slot_only() {
         let rate = 44_100;
-        let play = |channels: &[u16]| {
-            let mut player = Player::new(song(), rate);
-            let mut synths: Vec<Synth> = channels
-                .iter()
-                .map(|c| {
-                    let mut s = Synth::new(&loaded(4), rate).unwrap();
-                    s.set_channels(*c);
-                    s
-                })
-                .collect();
-            let mut voices: Vec<&mut dyn Voice> =
-                synths.iter_mut().map(|s| s as &mut dyn Voice).collect();
+        let peak = |slot: u8, font_slot: bool, program: u8| {
+            let mut module = song();
+            module.song.instruments[0].midi_channel = if font_slot { 0 } else { 3 };
+            let mut player = Player::new(module, rate);
+            if font_slot {
+                player.set_font_slots(1);
+            }
+            let mut synth = Synth::for_slot(&loaded(4), rate, slot, 0, program).unwrap();
             let mut out = vec![0.0f32; 20_000 * 2];
-            crate::midi::render(&mut player, &mut out, &mut voices);
+            crate::midi::render(&mut player, &mut out, &mut [&mut synth]);
             out.iter().map(|s| s.abs()).fold(0.0f32, f32::max)
         };
-        // song() plays on MIDI channel 3: bit 2.
-        let alone = play(&[1 << 2]);
-        assert!(alone > 1e-3, "its own channel sounds");
-        assert_eq!(play(&[!(1 << 2)]), 0.0, "every other channel: silence");
-        assert!(
-            (play(&[1 << 2, 1 << 5]) - alone).abs() < 1e-6,
-            "a second font on another channel adds nothing to this one"
-        );
+        assert!(peak(0, true, 4) > 1e-3, "slot 0's font plays slot 0");
+        assert_eq!(peak(1, true, 4), 0.0, "slot 1's font does not");
+        assert_eq!(peak(0, false, 4), 0.0, "nor the MIDI stream");
     }
 
     /// The note sounds from the frame the player sent it, and not before, however the buffer is

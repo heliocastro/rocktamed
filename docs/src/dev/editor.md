@@ -166,65 +166,77 @@ and names, the song name and the annotation), and a loaded sample records its sl
 sample. The audio itself is never copied into the history otherwise. A text field merges its
 keystrokes into one step, so typing a name is one undo. It stops merging at a save, so the saved
 point stays reachable. Shortening a block no longer loses anything: an undo brings back the cells
-it dropped. What a MIDI slot plays through, and its SoundFont bank, live in the sidecar rather than
+it dropped. The SoundFont instruments and what a MIDI slot plays through live in the sidecar rather than
 the module, and undo with everything else; track colours are not in the history.
 
 Undo did not need the writer, which an earlier version of this page claimed. It only needs the
 module in memory, and the module in memory is the thing the editor already owns.
 
-## MIDI instruments
+## SoundFont instruments
 
 ```
-cargo run --release --features gui,audio,sf2,vst3 --bin rocktamed-edit -- song.med
+cargo run --release --features gui,audio,sf2 --bin rocktamed-edit -- song.med
 ```
+
+A SoundFont instrument is a slot of its own kind, beside samples and MIDI: it plays a patch from
+an `.sf2` with [RustySynth](https://github.com/sinshu/rustysynth), mixed with the samples. It is
+not a MIDI instrument and has no channel, so any number of them play side by side, each its own
+font or the same one, and none takes a channel from the MIDI instruments. *+ SoundFont…* in the
+instrument list, or *make SoundFont…* on an empty slot, asks for the font and starts at its first
+patch, named after it. The window then has the font, with *change…*, and *patch*: the font's
+presets by bank, program and name. A font file is read once however many slots play it.
+
+The player sends a SoundFont slot's notes to that slot's font alone, tagged with the slot rather
+than put on a channel, and nothing of them enters the MIDI stream — that stays exactly what
+`Player_midi` sends. The key is the MED note plus 23, transposes included, so C-3 is key 48: the
+key a keyboard plays C-3 with, so a keyboard plays the font at the keys pressed. Velocity is made
+from the volume as for a MIDI note, once, when the note starts. A note ends at the track's next
+note, at a note-off, and when playing stops. MED has no such instrument: in the module the slot
+is empty, and OctaMED plays the song without it.
+
+A sample header pointing outside a font's sample data would make RustySynth refuse the whole font;
+it is silenced instead, the status line names it, and the rest plays. `Trance.sf2` has one,
+`*Crash5`, which its "Rev.&Norm. Cymbals" preset plays: that preset comes out all but silent.
+
+## MIDI instruments
 
 A MIDI instrument is a slot with a MIDI channel, 1 to 16: it plays no sample, as in the original,
 and sends its notes on that channel instead. *+ MIDI* adds one on the first channel no other MIDI
 slot uses. What is on the other end of the channel is picked in the instrument window, under
-*plays through*, and the rest of the window follows the choice:
+*plays through*:
 
-- **nothing** — the notes go nowhere, as from an Amiga with nothing on its serial port. The
-  preset is a number from 1 to 128, one more than the program change sent.
-- **SoundFont** — asks for an `.sf2`, and plays the slot through it with
-  [RustySynth](https://github.com/sinshu/rustysynth), mixed with the samples. *patch* lists the
-  font's presets by bank, program and name. Every slot can have a font of its own; one font file
-  is read once however many slots play it. A sample header pointing outside the font's sample data
-  would make RustySynth refuse the whole font; it is silenced instead, the status line names it,
-  and the rest plays. `Trance.sf2` has one, `*Crash5`, which its "Rev.&Norm. Cymbals" preset
-  plays: that preset comes out all but silent.
+- **nothing** — the notes go nowhere, as from an Amiga with nothing on its serial port.
 - **VST3** — the loaded plugin (below). One plugin plays every VST3 slot for now.
 - **MIDI device** — not yet: a MIDI port on the machine is next.
 
-A destination plays what arrives on its slot's channel, because that is all a MIDI stream says:
-the player sends exactly what `Player_midi` sends, by channel, and what is on the other end is
-not the player's business. So two slots on one channel hear each other's notes, and the window
-says so when they share one.
+The preset is a number from 1 to 128, one more than the program change sent, written where the
+player reads it, so it plays and saves as set. That place is the extension block's long preset
+when the file has one, which MMD3 files usually do, and the song header's preset byte otherwise.
+The header byte is read sign-extended, so without a long preset, programs above 127 do not fit,
+and the window says so instead of saving something else.
 
-The program is the slot's preset, written where the player reads it, so it plays and saves as
-picked. That place is the extension block's long preset when the file has one, which MMD3 files
-usually do, and the song header's preset byte otherwise. The header byte is read sign-extended,
-so without a long preset, programs above 127 do not fit, and the window says so instead of saving
-something else. MED sends no bank select, so a patch outside bank 0 makes the editor send one
-before each program change on the slot's channel; a font's channel 10 is its drum kit (bank 128),
-as in General MIDI, unless a bank is picked.
+A destination plays what arrives on its slot's channel, because that is all a MIDI stream says.
+So two MIDI slots on one channel hear each other's notes, and the window says so when they share
+one.
 
-### The sidecar
+## The sidecar
 
 The MMD format has no place for a SoundFont or a plugin, and a module saved by Rocktamed has to
-stay one OctaMED opens. So what each MIDI slot plays through, its bank, and the track colours are
-saved beside the song, in `song.med.instruments`, one line each:
+stay one OctaMED opens. So the SoundFont instruments (slot, bank, program, font), what each MIDI
+slot plays through, and the track colours are saved beside the song, in
+`song.med.instruments`, one line each:
 
 ```text
-sf2 05 0 /Users/me/fonts/Piano.sf2
+sf2 05 0 12 /Users/me/fonts/Piano.sf2
 vst3 06
 color 3 2
 ```
 
 It is written with the module and read when the song opens; a song with nothing to keep there has
 no such file, and an old one is removed. A font's path is kept absolute, so the song finds it from
-anywhere on the same machine.
+anywhere on the same machine. The first form of `sf2` lines, with no program, is no longer read.
 
-The same playback works offline:
+Offline, the renderer still plays a song's MIDI instruments through one font, by channel:
 
 ```
 cargo run --release --features sf2 --bin rocktamed-render -- song.med out.wav 60 --sf2 font.sf2
@@ -377,7 +389,8 @@ and says so; the pick stays, for when the device is back.
 *instruments* in the toolbar, or `F2`, switches to it; *tracker*, or `F1`, back. The slots are
 listed on the left, and the one picked there is the current instrument, the one typed notes get.
 The window edits that one: its name (up to 39 characters), volume and transpose, and then
-whatever its kind has. A MIDI slot has its channel and what it plays through (above).
+whatever its kind has. A SoundFont slot has its font and patch, a MIDI slot its channel and what it plays through
+(above).
 
 A sampled slot has the sample editor, in the manner of OctaMED's:
 

@@ -445,6 +445,8 @@ struct Channel {
     midi_held: u8,
     /// The MIDI channel, 0–15, of the note in `midi_held` — `0x03(a5)`.
     midi_channel: u8,
+    /// The SoundFont note this track holds: its slot and key. See [`Player::set_font_slots`].
+    font_held: Option<(u8, u8)>,
     /// Pitch as an Amiga period. Spec §1.4 requires a declared representation; this is ours.
     period: u16,
     volume: u8,
@@ -594,6 +596,10 @@ pub struct Player {
     controllers: [u8; 16],
     /// MIDI messages made during the current `render` call, flushed to the sink at its end.
     midi_out: Vec<(u64, [u8; 3], u8)>,
+    /// Slots played by a SoundFont of their own, one bit each (slot 0 is bit 0), and the notes
+    /// made for them during the current `render` call: frame, slot, message.
+    font_slots: u64,
+    font_out: Vec<(u64, u8, [u8; 3])>,
     /// Note-ons made during the current tick. `Player_midi` queues them at `0x158(a6)` and sends
     /// them only after every track has been triggered (`0x1440`), so a tick's releases and program
     /// changes all reach the wire before any of its notes.
@@ -866,6 +872,8 @@ impl Player {
             mix_volume: None,
             mix_pan: None,
             silenced: 0,
+            font_slots: 0,
+            font_out: Vec::with_capacity(64),
         };
         player.mix_volume = MixVolume::of(&player.module.song);
         player.mix_pan = MixPan::of(&player.module.song);
@@ -947,6 +955,46 @@ impl Player {
         self.line = 0;
     }
 
+    /// Play `slots` (one bit each, slot 0 is bit 0) through SoundFonts of their own rather than
+    /// as samples or MIDI: a note on one becomes a note for [`MidiSink::slot_event`], tagged
+    /// with its slot, and never enters the MIDI stream. MED has no such instrument; it is the
+    /// editor's, and in the module the slot is empty.
+    ///
+    /// The key is the MED note, transposes included, plus 23: C-3 is key 48, the key a keyboard
+    /// plays C-3 with. Velocity is made as for a MIDI note, from the volume.
+    pub fn set_font_slots(&mut self, slots: u64) {
+        self.font_slots = slots;
+    }
+
+    fn is_font(&self, slot: usize) -> bool {
+        slot < 64 && self.font_slots >> slot & 1 != 0
+    }
+
+    /// A SoundFont note on `track`, for `slot`.
+    fn font_note_on(&mut self, track: usize, slot: usize, note: i16) {
+        if self.is_silenced(track) {
+            return;
+        }
+        let key = (note + 23).clamp(0, 127) as u8;
+        let velocity = self.velocity(track);
+        if velocity == 0 {
+            return;
+        }
+        self.font_out
+            .push((self.now, slot as u8, [0x90, key, velocity]));
+        self.channels[track].font_held = Some((slot as u8, key));
+    }
+
+    /// The MIDI velocity of a note on `track`: its volume times the track's scale,
+    /// `0x70(a5)` = track volume times master volume over 16 (`0x1BD6`), then >> 7, less one,
+    /// floored at zero. Full volume everywhere gives 64 * 256 >> 7 = 128, less one: 127.
+    fn velocity(&self, track: usize) -> u8 {
+        let song = &self.module.song;
+        let track_volume = song.track_volumes.get(track).copied().unwrap_or(64) as u32;
+        let scale = (track_volume * song.master_volume as u32) >> 4;
+        ((self.channels[track].volume as u32 * scale) >> 7).saturating_sub(1) as u8
+    }
+
     /// Play one block over and over instead of the song's order, from its first line.
     pub fn play_block(&mut self, block: u16) {
         self.order = vec![block];
@@ -1011,6 +1059,12 @@ impl Player {
 
         let volume =
             (instrument.volume.min(MAX_VOLUME) as u16 * velocity.min(127) as u16 / 127) as u8;
+        if self.is_font(slot) {
+            self.channels[voice].instrument = slot;
+            self.channels[voice].volume = volume;
+            self.font_note_on(voice, slot, note + transposes);
+            return;
+        }
         if instrument.is_midi() {
             self.channels[voice].instrument = slot;
             self.channels[voice].volume = volume;
@@ -1110,6 +1164,9 @@ impl Player {
     /// Release the MIDI note a track holds, as a note-on with velocity zero — which is what
     /// `0x01EA` and `0x02CC` both send; there is no `0x8n` anywhere in the player.
     fn midi_release(&mut self, track: usize) {
+        if let Some((slot, key)) = self.channels[track].font_held.take() {
+            self.font_out.push((self.now, slot, [0x80, key, 0]));
+        }
         let channel = &mut self.channels[track];
         let held = std::mem::take(&mut channel.midi_held);
         if held != 0 && held & 0x80 == 0 {
@@ -1128,13 +1185,7 @@ impl Player {
         // byte for a module that transposes past the top.
         let key = ((note - 1) as u8) & 0x7F;
 
-        // Velocity: channel volume times the track's scale, `0x70(a5)` = track volume times
-        // master volume over 16 (`0x1BD6`), then >> 7, less one, floored at zero. Full volume
-        // everywhere gives 64 * 256 >> 7 = 128, less one: 127.
-        let song = &self.module.song;
-        let track_volume = song.track_volumes.get(track).copied().unwrap_or(64) as u32;
-        let scale = (track_volume * song.master_volume as u32) >> 4;
-        let velocity = ((self.channels[track].volume as u32 * scale) >> 7).saturating_sub(1) as u8;
+        let velocity = self.velocity(track);
 
         let raw = self
             .midi_bytes
@@ -1704,7 +1755,8 @@ impl Player {
         // `Player_midi` 0x0288, each a plain `rts`). Whatever was sounding keeps sounding, and a
         // held MIDI note is not released. Found by the MIDI capture, where the release it would
         // have sent was missing (docs/src/re/25-midi-capture.md).
-        if self.sample(slot).is_none() && !instrument.is_midi() {
+        let font = self.is_font(slot);
+        if self.sample(slot).is_none() && !instrument.is_midi() && !font {
             return;
         }
         let transposed =
@@ -1714,6 +1766,12 @@ impl Player {
         // new note is (`0x02CC`), so a Paula note after a MIDI one ends it too.
         if note.command != 0x03 {
             self.midi_release(track);
+            if font {
+                self.channels[track].volume = instrument.volume.min(MAX_VOLUME);
+                self.channels[track].playing = false;
+                self.font_note_on(track, slot, transposed);
+                return;
+            }
             if instrument.is_midi() {
                 // The instrument's default volume, as the Paula path loads it; velocity is made
                 // from it. Whether a 0C on the same line lands before or after is for the
@@ -2078,6 +2136,9 @@ impl Player {
                 sink.event(frame, &bytes[..len as usize]);
             }
         }
+        for (frame, slot, bytes) in self.font_out.drain(..) {
+            sink.slot_event(frame, slot, &bytes);
+        }
         self.frames_done += (out.len() / 2) as u64;
     }
 
@@ -2248,6 +2309,61 @@ pub(crate) mod tests {
         assert_eq!(p.playhead().order, 2);
         p.start_at(7);
         assert_eq!(p.playhead().order, 0, "past the end is the beginning");
+    }
+
+    /// A slot played by a SoundFont sends its notes tagged with the slot, keyed so C-3 is 48,
+    /// each released by the next, and nothing of it goes into the MIDI stream.
+    #[test]
+    fn a_soundfont_slot_sends_its_notes_by_slot_and_not_as_midi() {
+        #[derive(Default)]
+        struct Tap {
+            midi: Vec<Vec<u8>>,
+            font: Vec<(u8, [u8; 3])>,
+        }
+        impl MidiSink for Tap {
+            fn event(&mut self, _: u64, message: &[u8]) {
+                self.midi.push(message.to_vec());
+            }
+            fn slot_event(&mut self, _: u64, slot: u8, message: &[u8]) {
+                self.font.push((slot, message.try_into().unwrap()));
+            }
+        }
+        let mut module = midi_module();
+        module.song.instruments[0].midi_channel = 0;
+        module.samples[0] = None;
+        let mut p = Player::new(module.clone(), 44_100);
+        p.set_font_slots(1);
+        let mut tap = Tap::default();
+        let mut out = vec![0.0f32; 2 * 44_100];
+        p.render_midi(&mut out, &mut tap);
+        assert!(tap.midi.is_empty(), "no MIDI: {:?}", tap.midi);
+        assert_eq!(
+            tap.font[..3],
+            [
+                (0, [0x90, 48, 127]),
+                (0, [0x80, 48, 0]),
+                (0, [0x90, 51, 127])
+            ],
+            "C-3 on, off when D#-3 comes, D#-3 on"
+        );
+        assert!(out.iter().all(|s| *s == 0.0), "and no sample plays");
+
+        // Without the bit the slot is empty, and its notes are ignored, as in the original.
+        let mut p = Player::new(module, 44_100);
+        let mut tap = Tap::default();
+        p.render_midi(&mut out, &mut tap);
+        assert!(tap.font.is_empty() && tap.midi.is_empty());
+
+        // Live, key 48 plays key 48.
+        let mut p = Player::new(midi_module(), 44_100);
+        p.module.song.instruments[0].midi_channel = 0;
+        p.set_font_slots(1);
+        p.stop();
+        p.jam_on(48, 25, 1, 127);
+        p.jam_off(48);
+        let mut tap = Tap::default();
+        p.render_midi(&mut out[..64], &mut tap);
+        assert_eq!(tap.font, [(0, [0x90, 48, 127]), (0, [0x80, 48, 0])]);
     }
 
     /// Playing a block plays that block, round and round, and nothing else.
