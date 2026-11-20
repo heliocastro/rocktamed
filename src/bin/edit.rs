@@ -276,6 +276,9 @@ struct Editor {
     /// song is being listened to, not part of it.
     mute: u64,
     solo: u64,
+    /// Each track's colour, as an index into [`TRACK_COLORS`]; none for no colour. Not saved yet:
+    /// it belongs in the sidecar Phase 7 step 2 writes.
+    colors: [Option<u8>; 64],
     /// What is playing is one block, looped, rather than the song.
     block_only: bool,
     /// The order position the sequence strip last scrolled to, so it scrolls once per position
@@ -317,6 +320,7 @@ impl Editor {
             window: instruments::Window::default(),
             mute: 0,
             solo: 0,
+            colors: [None; 64],
             block_only: false,
             sequence_seen: None,
             #[cfg(feature = "midi-input")]
@@ -1591,6 +1595,30 @@ impl Editor {
     }
 }
 
+/// The colours a track can be given: muted hues only, so that laid over the panel at [`TINT`] the
+/// notes on them, drawn in the theme's strong text colour, keep their contrast in the dark theme and
+/// the light one alike (checked in the tests, against WCAG's 4.5:1 for body text).
+const TRACK_COLORS: [(&str, [u8; 3]); 8] = [
+    ("slate", [92, 112, 150]),
+    ("sage", [104, 140, 110]),
+    ("ochre", [166, 140, 82]),
+    ("clay", [168, 104, 92]),
+    ("plum", [134, 104, 146]),
+    ("teal", [82, 136, 142]),
+    ("olive", [132, 136, 84]),
+    ("rose", [164, 112, 128]),
+];
+
+/// How much of a track's colour goes over the panel behind it.
+const TINT: f32 = 0.35;
+
+/// A track colour laid over `under` at [`TINT`].
+fn tint(under: egui::Color32, color: u8) -> egui::Color32 {
+    let [r, g, b] = TRACK_COLORS[color as usize % TRACK_COLORS.len()].1;
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * TINT).round() as u8;
+    egui::Color32::from_rgb(mix(under.r(), r), mix(under.g(), g), mix(under.b(), b))
+}
+
 /// The tracks that play nothing: the muted ones, and when any track is soloed, every track that
 /// is not.
 fn silenced(mute: u64, solo: u64) -> u64 {
@@ -1722,6 +1750,7 @@ fn grid(
     follow: bool,
     cursor: Cursor,
     (mute, solo): &mut (u64, u64),
+    colors: &mut [Option<u8>; 64],
 ) -> Option<Cursor> {
     let font = egui::FontId::monospace(CELL);
     let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 1.0;
@@ -1730,7 +1759,21 @@ fn grid(
     // A line number is two characters; a cell is nine (`C-3 01 0C 40`) with three gaps of four.
     let char_width = ui.ctx().fonts_mut(|f| f.glyph_width(&font, '0'));
     let number_width = char_width * 2.0;
-    let track_width = (char_width * 9.0 + 12.0).max(84.0);
+    let track_width = (char_width * 9.0 + 12.0).max(124.0);
+    let panel = ui.visuals().panel_fill;
+    // As the frame began: a colour picked in this frame shows from the next.
+    let shown = *colors;
+    let color_of = |track: usize| shown.get(track).copied().flatten().map(|c| tint(panel, c));
+    // A track's colour is painted behind its cells once they are laid out, into a place kept for
+    // it before them, so the text stays on top.
+    let paint = |ui: &egui::Ui, at: egui::layers::ShapeIdx, rect: egui::Rect, color| {
+        if let Some(color) = color {
+            ui.painter().set(
+                at,
+                egui::Shape::rect_filled(rect.expand2(egui::vec2(4.0, 0.5)), 0.0, color),
+            );
+        }
+    };
     let tracks = block.tracks as usize;
 
     egui::ScrollArea::horizontal()
@@ -1741,39 +1784,78 @@ fn grid(
                     .spacing([10.0, 1.0])
                     .show(ui, |ui| {
                         ui.allocate_exact_size(egui::vec2(number_width, 1.0), egui::Sense::hover());
-                        for track in 0..tracks.min(64) {
+                        for (track, slot) in colors.iter_mut().enumerate().take(tracks) {
                             let bit = 1u64 << track;
-                            ui.horizontal(|ui| {
-                                ui.set_min_width(track_width);
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                ui.label(
-                                    egui::RichText::new(format!("{track:02}")).font(font.clone()),
-                                );
-                                let muted = *mute & bit != 0;
-                                let mut m = egui::RichText::new("M").font(font.clone());
-                                if muted {
-                                    m = m.color(egui::Color32::from_rgb(230, 80, 80)).strong();
-                                }
-                                if ui
-                                    .selectable_label(muted, m)
-                                    .on_hover_text("mute: this track plays nothing")
-                                    .clicked()
-                                {
-                                    *mute ^= bit;
-                                }
-                                let soloed = *solo & bit != 0;
-                                let mut s = egui::RichText::new("S").font(font.clone());
-                                if soloed {
-                                    s = s.color(egui::Color32::from_rgb(230, 200, 60)).strong();
-                                }
-                                if ui
-                                    .selectable_label(soloed, s)
-                                    .on_hover_text("solo: only soloed tracks play")
-                                    .clicked()
-                                {
-                                    *solo ^= bit;
-                                }
-                            });
+                            let at = ui.painter().add(egui::Shape::Noop);
+                            let color = color_of(track);
+                            let rect = ui
+                                .horizontal(|ui| {
+                                    ui.set_min_width(track_width);
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.label(
+                                        egui::RichText::new(format!("{track:02}"))
+                                            .font(font.clone()),
+                                    );
+                                    let muted = *mute & bit != 0;
+                                    let mut m = egui::RichText::new("M").font(font.clone());
+                                    if muted {
+                                        m = m.color(egui::Color32::from_rgb(230, 80, 80)).strong();
+                                    }
+                                    if ui
+                                        .selectable_label(muted, m)
+                                        .on_hover_text("mute: this track plays nothing")
+                                        .clicked()
+                                    {
+                                        *mute ^= bit;
+                                    }
+                                    let soloed = *solo & bit != 0;
+                                    let mut s = egui::RichText::new("S").font(font.clone());
+                                    if soloed {
+                                        s = s.color(egui::Color32::from_rgb(230, 200, 60)).strong();
+                                    }
+                                    if ui
+                                        .selectable_label(soloed, s)
+                                        .on_hover_text("solo: only soloed tracks play")
+                                        .clicked()
+                                    {
+                                        *solo ^= bit;
+                                    }
+                                    let mut colored = slot.is_some();
+                                    if ui
+                                        .checkbox(&mut colored, "")
+                                        .on_hover_text("colour this track")
+                                        .changed()
+                                    {
+                                        *slot =
+                                            colored.then_some((track % TRACK_COLORS.len()) as u8);
+                                    }
+                                    if let Some(current) = *slot {
+                                        let [r, g, b] = TRACK_COLORS[current as usize].1;
+                                        ui.menu_button(
+                                            egui::RichText::new("■")
+                                                .color(egui::Color32::from_rgb(r, g, b)),
+                                            |ui| {
+                                                for (i, (name, [r, g, b])) in
+                                                    TRACK_COLORS.iter().enumerate()
+                                                {
+                                                    let swatch = egui::Button::new("")
+                                                        .fill(egui::Color32::from_rgb(*r, *g, *b))
+                                                        .min_size(egui::vec2(48.0, 16.0));
+                                                    if ui.add(swatch).on_hover_text(*name).clicked()
+                                                    {
+                                                        *slot = Some(i as u8);
+                                                        ui.close();
+                                                    }
+                                                }
+                                            },
+                                        )
+                                        .response
+                                        .on_hover_text("pick this track's colour");
+                                    }
+                                })
+                                .response
+                                .rect;
+                            paint(ui, at, rect, color);
                         }
                         ui.end_row();
                     });
@@ -1817,42 +1899,55 @@ fn grid(
                                     let note = block.note(line, track).unwrap_or_default();
                                     let fields = cells(note);
                                     let silent = track < 64 && quiet >> track & 1 != 0;
-                                    ui.horizontal(|ui| {
-                                        ui.set_min_width(track_width);
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        for (field, text) in Field::ALL.iter().zip(fields) {
-                                            let here = cursor.line == line
-                                                && cursor.track == track
-                                                && cursor.field == *field;
-                                            let mut rich =
-                                                egui::RichText::new(text).font(font.clone());
-                                            if note.is_empty() || silent {
-                                                rich = rich.weak();
+                                    let at = ui.painter().add(egui::Shape::Noop);
+                                    let rect = ui
+                                        .horizontal(|ui| {
+                                            ui.set_min_width(track_width);
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            for (field, text) in Field::ALL.iter().zip(fields) {
+                                                let here = cursor.line == line
+                                                    && cursor.track == track
+                                                    && cursor.field == *field;
+                                                let mut rich =
+                                                    egui::RichText::new(text).font(font.clone());
+                                                // The theme's plain text is too dim for a tint:
+                                                // a coloured track's notes take the strong one.
+                                                if color_of(track).is_some() {
+                                                    rich = rich
+                                                        .color(ui.visuals().strong_text_color());
+                                                }
+                                                if note.is_empty() || silent {
+                                                    rich = rich.weak();
+                                                }
+                                                if here {
+                                                    rich = rich
+                                                        .background_color(
+                                                            ui.visuals().warn_fg_color,
+                                                        )
+                                                        .color(egui::Color32::BLACK);
+                                                } else if selected {
+                                                    rich = rich.background_color(
+                                                        ui.visuals().selection.bg_fill,
+                                                    );
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Label::new(rich)
+                                                            .sense(egui::Sense::click()),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    clicked = Some(Cursor {
+                                                        line,
+                                                        track,
+                                                        field: *field,
+                                                    });
+                                                }
                                             }
-                                            if here {
-                                                rich = rich
-                                                    .background_color(ui.visuals().warn_fg_color)
-                                                    .color(egui::Color32::BLACK);
-                                            } else if selected {
-                                                rich = rich.background_color(
-                                                    ui.visuals().selection.bg_fill,
-                                                );
-                                            }
-                                            if ui
-                                                .add(
-                                                    egui::Label::new(rich)
-                                                        .sense(egui::Sense::click()),
-                                                )
-                                                .clicked()
-                                            {
-                                                clicked = Some(Cursor {
-                                                    line,
-                                                    track,
-                                                    field: *field,
-                                                });
-                                            }
-                                        }
-                                    });
+                                        })
+                                        .response
+                                        .rect;
+                                    paint(ui, at, rect, color_of(track));
                                 }
                                 ui.end_row();
                             }
@@ -2211,6 +2306,7 @@ impl eframe::App for Editor {
         let mut resize = None;
         let mut rename = None;
         let mut marks = (self.mute, self.solo);
+        let mut colors = self.colors;
         egui::CentralPanel::default_margins().show(root, |ui| {
             let Some(block) = self.module.blocks.get(self.block) else {
                 ui.label("this module has no blocks");
@@ -2261,12 +2357,14 @@ impl eframe::App for Editor {
                 self.follow && playing.is_some(),
                 cursor,
                 &mut marks,
+                &mut colors,
             );
             if let Some(cursor) = clicked {
                 self.cursor = cursor;
             }
         });
         (self.mute, self.solo) = marks;
+        self.colors = colors;
         if let Some(lines) = resize {
             self.resize_block(lines);
         }
@@ -2616,6 +2714,41 @@ mod tests {
         editor.undo();
         editor.undo();
         assert_eq!(editor.module.save().unwrap(), image);
+    }
+
+    /// WCAG's contrast ratio between two colours.
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let luminance = |c: egui::Color32| {
+            let lin = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        };
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// Every track colour keeps the notes over it readable, in both themes: they are drawn in the
+    /// theme's strong text colour there. The cursor's black on its highlight is not affected.
+    #[test]
+    fn track_colours_keep_the_text_readable() {
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            for color in 0..TRACK_COLORS.len() as u8 {
+                let under = tint(visuals.panel_fill, color);
+                let ratio = contrast(visuals.strong_text_color(), under);
+                assert!(
+                    ratio >= 4.5,
+                    "{} in the {} theme: {ratio:.2}",
+                    TRACK_COLORS[color as usize].0,
+                    if visuals.dark_mode { "dark" } else { "light" },
+                );
+            }
+        }
     }
 
     /// Mute silences a track; solo silences every track that is not soloed; both reset.
