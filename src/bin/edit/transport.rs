@@ -195,6 +195,9 @@ pub struct Transport {
     /// Where each live voice is in its sample, `slot << 32 | frame`, or `u64::MAX` for none:
     /// stored once per callback, loaded by the instrument window to draw it.
     voices: Arc<[AtomicU64; rocktamed::replay::JAM_VOICES]>,
+    /// Song tracks silenced by mute and solo, one bit each, read by every callback so a change
+    /// is heard while the song plays.
+    pub silenced: Arc<AtomicU64>,
     /// The SoundFont the MIDI instruments play through, if one is loaded, and the bank each MIDI
     /// channel takes its programs from. Read when playback starts.
     #[cfg(feature = "sf2")]
@@ -306,26 +309,44 @@ impl Transport {
     }
 
     pub fn play(&mut self, module: Module) -> Result<(), Box<dyn std::error::Error>> {
-        self.start(module, true)
+        self.start(module, true, None)
+    }
+
+    /// Play one block, looped, instead of the song.
+    pub fn play_block(
+        &mut self,
+        module: Module,
+        block: u16,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.start(module, true, Some(block))
     }
 
     /// Open the stream with the song stopped, to play live notes only.
     pub fn listen(&mut self, module: Module) -> Result<(), Box<dyn std::error::Error>> {
-        self.start(module, false)
+        self.start(module, false, None)
     }
 
-    fn start(&mut self, module: Module, song: bool) -> Result<(), Box<dyn std::error::Error>> {
+    fn start(
+        &mut self,
+        module: Module,
+        song: bool,
+        block: Option<u16>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         self.stop();
         let device = self.device().ok_or("no audio output device")?;
         let config = device.default_output_config()?;
         let channels = config.channels() as usize;
         let mut player = Player::new(module, config.sample_rate());
+        if let Some(block) = block {
+            player.play_block(block);
+        }
         if !song {
             player.stop();
         }
         let live = Arc::clone(&self.live);
         let screen = Arc::clone(&self.screen);
         let voices = Arc::clone(&self.voices);
+        let silenced = Arc::clone(&self.silenced);
         #[cfg(feature = "vst3")]
         let plugin = self.plugin.clone();
         #[cfg(feature = "vst3")]
@@ -352,6 +373,7 @@ impl Transport {
         let stream = device.build_output_stream(
             config.into(),
             move |out: &mut [f32], _| {
+                player.set_silenced(silenced.load(Ordering::Relaxed));
                 while let Some(key) = live.pop().or_else(|| screen.pop()) {
                     if let Some(message) = key.message {
                         player.jam_message(key.slot, message);
