@@ -218,7 +218,11 @@ last five fonts opened. Down the left, the patches by bank, program and name. Be
 - **Reverb** — on or off; level, size, width and damping.
 - **Chorus** — on or off; level, depth and frequency.
 
-**Panic**, at the bottom, silences everything at once. The keyboard along the bottom of the
+The boxes are one column, stacked and left-aligned, all the same width, each on a muted
+background of its own — track colours, laid over the panel as a coloured track's are, with text in
+the theme's strong colour, which those colours are checked to carry (4.5:1 or better): Tuning
+slate, Velocity sage, Temperaments teal, Reverb plum, Chorus ochre. The column scrolls when the
+window is short. **Panic**, under it, silences everything at once. The keyboard along the bottom of the
 window plays the instrument. Knobs turn by dragging up and down, or take a number typed under
 them. Changes are heard as soon as the mouse is let go: the stream is reopened then, not on every
 frame of a drag, which would stutter. A tone that is all defaults is not written; otherwise the
