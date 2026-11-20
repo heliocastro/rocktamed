@@ -88,6 +88,13 @@ once while the song plays, are not saved, and leave the music alone: a silenced 
 running, so one let back in picks up mid-note and in time. On a MIDI track a silenced note is not
 sent, and one held is released. Silenced tracks show dimmed.
 
+Beside **M** and **S** is a checkbox that colours the track: ticked, the column takes a tint,
+and a swatch beside it opens the colours to choose from. They are eight muted hues only — slate,
+sage, ochre, clay, plum, teal, olive, rose — laid over the panel at 35%, and a coloured track's
+notes are drawn in the theme's strong text colour. A test checks every one against WCAG's 4.5:1
+contrast for text, in the dark theme and the light one. Colours are not saved yet: they belong in
+the sidecar the SoundFont window brings.
+
 *▶ block* plays the block on screen, round and round, instead of the song. *▶ play* plays the
 song in its order.
 
