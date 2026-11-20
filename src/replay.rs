@@ -410,7 +410,7 @@ pub struct Playhead {
 /// sequence and may repeat one; `MMD0` and `MMD1` have a single unnamed sequence and no table.
 /// Taking the first sequence and stopping is wrong for both a song whose sections repeat and a
 /// song whose first section is not sequence zero.
-fn song_order(module: &Module) -> Vec<u16> {
+pub fn song_order(module: &Module) -> Vec<u16> {
     if !module.song.sections.is_empty() {
         let order: Vec<u16> = module
             .song
@@ -535,6 +535,9 @@ enum Advance {
 }
 
 pub struct Player {
+    /// Song tracks that play nothing, one bit per track: the editor's mute and solo. The tracks
+    /// still run, so a track let back in picks up mid-note, in time.
+    silenced: u64,
     module: Module,
     sample_rate: f64,
     channels: Vec<Channel>,
@@ -862,6 +865,7 @@ impl Player {
             now: 0,
             mix_volume: None,
             mix_pan: None,
+            silenced: 0,
         };
         player.mix_volume = MixVolume::of(&player.module.song);
         player.mix_pan = MixPan::of(&player.module.song);
@@ -916,6 +920,28 @@ impl Player {
     /// (docs/src/re/23-timing.md). `0FFE` still stops: that one is the song asking to.
     pub fn set_looping(&mut self, looping: bool) {
         self.looping = looping;
+    }
+
+    /// Silence song tracks, one bit per track (track 0 is bit 0); zero lets them all play. A MIDI
+    /// note on a silenced track is not sent, and one it holds is released.
+    pub fn set_silenced(&mut self, tracks: u64) {
+        let newly = tracks & !self.silenced;
+        self.silenced = tracks;
+        for track in (0..self.song_tracks.min(64)).filter(|t| newly >> t & 1 != 0) {
+            self.midi_release(track);
+        }
+    }
+
+    fn is_silenced(&self, track: usize) -> bool {
+        track < self.song_tracks.min(64) && self.silenced >> track & 1 != 0
+    }
+
+    /// Play one block over and over instead of the song's order, from its first line.
+    pub fn play_block(&mut self, block: u16) {
+        self.order = vec![block];
+        self.position = 0;
+        self.line = 0;
+        self.looping = true;
     }
 
     /// Past the last entry of the order: round again, or stop.
@@ -1083,6 +1109,9 @@ impl Player {
 
     /// `0x0532`: a note on an instrument with a MIDI channel.
     fn midi_note_on(&mut self, track: usize, slot: usize, instrument: Instrument, note: i16) {
+        if self.is_silenced(track) {
+            return;
+        }
         // The note is the MED note plus both transposes, less one (`0x028C`, `0x02CC`). The byte
         // arithmetic there never checks the range; the mask keeps a status byte out of a data
         // byte for a module that transposes past the top.
@@ -2124,6 +2153,11 @@ impl Player {
                 },
             };
             let (gain_left, gain_right) = sixteen.unwrap_or((volume * left, volume * right));
+            let (gain_left, gain_right) = if self.is_silenced(track) {
+                (0.0, 0.0)
+            } else {
+                (gain_left, gain_right)
+            };
             let (mut pos, step) = (channel.pos, channel.step);
             let mut playing = true;
 
@@ -2177,6 +2211,35 @@ pub(crate) mod tests {
             }
         }
         Player::new(module, rate)
+    }
+
+    /// A silenced track is quiet; silencing another one leaves it playing.
+    #[test]
+    fn a_silenced_track_is_quiet() {
+        let first = |silenced| {
+            let mut p = audible(44_100);
+            p.set_silenced(silenced);
+            let mut out = vec![0.0f32; 1024];
+            p.render(&mut out);
+            out.iter().any(|s| *s != 0.0)
+        };
+        assert!(!first(1), "track 0, the only one with a note, silenced");
+        assert!(first(0b10), "track 1 silenced: track 0 plays");
+        assert!(first(0));
+    }
+
+    /// Playing a block plays that block, round and round, and nothing else.
+    #[test]
+    fn playing_a_block_loops_it() {
+        let mut p = audible(44_100);
+        let lines = p.module.blocks[0].lines as usize;
+        p.play_block(0);
+        let mut out = vec![0.0f32; 2 * 1024];
+        for _ in 0..lines * 8 {
+            p.render(&mut out);
+        }
+        assert!(!p.is_stopped());
+        assert_eq!(p.playhead().block, Some(0));
     }
 
     #[test]

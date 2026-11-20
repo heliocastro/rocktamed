@@ -79,6 +79,23 @@ Shortening a block drops the cells past its new end, and that is the one edit he
 music without an undo behind it: structural changes are not in the cell history. Growing the block
 again gives back empty lines, not the ones that were there.
 
+## Listening: mute, solo, a block alone, the sequence
+
+Each track's head, above its column, has **M** and **S**. A muted track plays nothing. When any
+track is soloed only the soloed ones play, and when none is every track does; a track both soloed
+and muted stays silent. *reset M/S*, beside the block's size, clears them all. They are heard at
+once while the song plays, are not saved, and leave the music alone: a silenced track keeps
+running, so one let back in picks up mid-note and in time. On a MIDI track a silenced note is not
+sent, and one held is released. Silenced tracks show dimmed.
+
+*▶ block* plays the block on screen, round and round, instead of the song. *▶ play* plays the
+song in its order.
+
+The strip above the block is the song's play order, as the player follows it — the sections'
+sequences one after another in `MMD2`/`MMD3`, the one sequence before. Each entry is a block
+number; the one playing is marked and kept in view while following, and a click shows that
+block.
+
 ## Saving
 
 `Ctrl+S`, or the button. The file is written through a temporary that is renamed over the target,

@@ -272,6 +272,15 @@ struct Editor {
     plugins: Plugins,
     /// The screen shown, and the instrument window's own state.
     window: instruments::Window,
+    /// Tracks muted and soloed, one bit each (track 0 is bit 0). Not saved: they are how the
+    /// song is being listened to, not part of it.
+    mute: u64,
+    solo: u64,
+    /// What is playing is one block, looped, rather than the song.
+    block_only: bool,
+    /// The order position the sequence strip last scrolled to, so it scrolls once per position
+    /// rather than holding the strip still against the user.
+    sequence_seen: Option<usize>,
 }
 
 impl Editor {
@@ -306,6 +315,10 @@ impl Editor {
             #[cfg(feature = "vst3")]
             plugins: Plugins::default(),
             window: instruments::Window::default(),
+            mute: 0,
+            solo: 0,
+            block_only: false,
+            sequence_seen: None,
             #[cfg(feature = "midi-input")]
             keyboard: {
                 let mut keyboard = keyboard::Keyboard::default();
@@ -1005,6 +1018,71 @@ impl Editor {
         }
     }
 
+    /// The song's play order as a strip of block numbers. The entry playing is marked, and kept
+    /// in view while following; a click shows that block.
+    fn sequence(&mut self, ui: &mut egui::Ui) {
+        let order = rocktamed::replay::song_order(&self.module);
+        #[cfg(feature = "audio")]
+        let at = if self.block_only {
+            None
+        } else {
+            self.transport.playhead().map(|h| h.order)
+        };
+        #[cfg(not(feature = "audio"))]
+        let at: Option<usize> = None;
+        let font = egui::FontId::monospace(CELL);
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.label(if self.block_only {
+                "sequence (playing one block)"
+            } else {
+                "sequence"
+            });
+            egui::ScrollArea::horizontal()
+                .id_salt("sequence")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (i, &block) in order.iter().enumerate() {
+                            let mut text =
+                                egui::RichText::new(format!("{block:02}")).font(font.clone());
+                            if at == Some(i) {
+                                text = text
+                                    .strong()
+                                    .background_color(ui.visuals().warn_fg_color)
+                                    .color(egui::Color32::BLACK);
+                            }
+                            let name = self
+                                .module
+                                .blocks
+                                .get(block as usize)
+                                .map_or("", |b| b.name.as_str());
+                            let response = ui
+                                .selectable_label(self.block == block as usize, text)
+                                .on_hover_text(format!("position {i}: block {block:02} {name}"));
+                            if at == Some(i) && self.follow && self.sequence_seen != at {
+                                response.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            if response.clicked() {
+                                picked = Some(block as usize);
+                            }
+                        }
+                    });
+                });
+        });
+        self.sequence_seen = at;
+        if let Some(block) = picked {
+            if block < self.module.blocks.len() {
+                self.block = block;
+                self.cursor = Cursor {
+                    line: 0,
+                    track: 0,
+                    field: Field::Note,
+                };
+                self.follow = false;
+            }
+        }
+    }
+
     /// The line playing in the block on screen, if that is the block being played.
     #[cfg(feature = "audio")]
     fn playing_line(&self) -> Option<usize> {
@@ -1513,6 +1591,12 @@ impl Editor {
     }
 }
 
+/// The tracks that play nothing: the muted ones, and when any track is soloed, every track that
+/// is not.
+fn silenced(mute: u64, solo: u64) -> u64 {
+    mute | if solo != 0 { !solo } else { 0 }
+}
+
 /// Write a file without being able to lose the old one: the first save of a session keeps the
 /// original beside it as `.bak`, and the new bytes land in a temporary file that is renamed over
 /// the target, so an interrupted write cannot leave a half-written module behind.
@@ -1628,82 +1712,154 @@ fn cells(note: Note) -> [String; 4] {
 /// Only the rows the viewport can show are built: a 128-line block on sixteen tracks is two
 /// thousand cells, and formatting all of them every frame does not hold 60 fps. `show_rows` keeps
 /// the per-frame cost proportional to the window rather than to the block.
+/// The block as a grid of cells, under a row of track heads with a mute and a solo switch each.
+/// The heads stay put while the lines scroll under them, and move sideways with them: both rows
+/// are laid out in columns of the same fixed width.
 fn grid(
     ui: &mut egui::Ui,
     block: &Block,
     playing: Option<usize>,
     follow: bool,
     cursor: Cursor,
+    (mute, solo): &mut (u64, u64),
 ) -> Option<Cursor> {
     let font = egui::FontId::monospace(CELL);
     let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 1.0;
     let rows = block.lines as usize;
     let mut clicked = None;
+    // A line number is two characters; a cell is nine (`C-3 01 0C 40`) with three gaps of four.
+    let char_width = ui.ctx().fonts_mut(|f| f.glyph_width(&font, '0'));
+    let number_width = char_width * 2.0;
+    let track_width = (char_width * 9.0 + 12.0).max(84.0);
+    let tracks = block.tracks as usize;
 
-    let mut area = egui::ScrollArea::both();
-    if follow {
-        if let Some(line) = playing {
-            // Keep the playing line a third of the way down rather than pinned to an edge, so
-            // what is coming next is visible.
-            let offset = (line as f32 * row_height - ui.available_height() / 3.0).max(0.0);
-            area = area.vertical_scroll_offset(offset);
-        }
-    }
-
-    area.show_rows(ui, row_height, rows, |ui, range| {
-        egui::Grid::new("pattern")
-            .spacing([10.0, 1.0])
-            .striped(true)
-            .show(ui, |ui| {
-                for line in range {
-                    let selected = playing == Some(line);
-                    let mut number = egui::RichText::new(format!("{line:02X}")).font(font.clone());
-                    // Trackers mark every fourth line; it is the only way to read timing at a glance.
-                    if line % 4 == 0 {
-                        number = number.strong();
-                    }
-                    if selected {
-                        number = number.background_color(ui.visuals().selection.bg_fill);
-                    }
-                    ui.label(number);
-
-                    for track in 0..block.tracks as usize {
-                        let note = block.note(line, track).unwrap_or_default();
-                        let fields = cells(note);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            for (field, text) in Field::ALL.iter().zip(fields) {
-                                let here = cursor.line == line
-                                    && cursor.track == track
-                                    && cursor.field == *field;
-                                let mut rich = egui::RichText::new(text).font(font.clone());
-                                if note.is_empty() {
-                                    rich = rich.weak();
-                                }
-                                if here {
-                                    rich = rich
-                                        .background_color(ui.visuals().warn_fg_color)
-                                        .color(egui::Color32::BLACK);
-                                } else if selected {
-                                    rich = rich.background_color(ui.visuals().selection.bg_fill);
+    egui::ScrollArea::horizontal()
+        .id_salt("tracks")
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                egui::Grid::new("track heads")
+                    .spacing([10.0, 1.0])
+                    .show(ui, |ui| {
+                        ui.allocate_exact_size(egui::vec2(number_width, 1.0), egui::Sense::hover());
+                        for track in 0..tracks.min(64) {
+                            let bit = 1u64 << track;
+                            ui.horizontal(|ui| {
+                                ui.set_min_width(track_width);
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.label(
+                                    egui::RichText::new(format!("{track:02}")).font(font.clone()),
+                                );
+                                let muted = *mute & bit != 0;
+                                let mut m = egui::RichText::new("M").font(font.clone());
+                                if muted {
+                                    m = m.color(egui::Color32::from_rgb(230, 80, 80)).strong();
                                 }
                                 if ui
-                                    .add(egui::Label::new(rich).sense(egui::Sense::click()))
+                                    .selectable_label(muted, m)
+                                    .on_hover_text("mute: this track plays nothing")
                                     .clicked()
                                 {
-                                    clicked = Some(Cursor {
-                                        line,
-                                        track,
-                                        field: *field,
+                                    *mute ^= bit;
+                                }
+                                let soloed = *solo & bit != 0;
+                                let mut s = egui::RichText::new("S").font(font.clone());
+                                if soloed {
+                                    s = s.color(egui::Color32::from_rgb(230, 200, 60)).strong();
+                                }
+                                if ui
+                                    .selectable_label(soloed, s)
+                                    .on_hover_text("solo: only soloed tracks play")
+                                    .clicked()
+                                {
+                                    *solo ^= bit;
+                                }
+                            });
+                        }
+                        ui.end_row();
+                    });
+                let quiet = silenced(*mute, *solo);
+
+                let mut area = egui::ScrollArea::vertical().id_salt("lines");
+                if follow {
+                    if let Some(line) = playing {
+                        // Keep the playing line a third of the way down rather than pinned to an
+                        // edge, so what is coming next is visible.
+                        let offset =
+                            (line as f32 * row_height - ui.available_height() / 3.0).max(0.0);
+                        area = area.vertical_scroll_offset(offset);
+                    }
+                }
+
+                area.show_rows(ui, row_height, rows, |ui, range| {
+                    egui::Grid::new("pattern")
+                        .spacing([10.0, 1.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for line in range {
+                                let selected = playing == Some(line);
+                                let mut number =
+                                    egui::RichText::new(format!("{line:02X}")).font(font.clone());
+                                // Trackers mark every fourth line; it is the only way to read
+                                // timing at a glance.
+                                if line % 4 == 0 {
+                                    number = number.strong();
+                                }
+                                if selected {
+                                    number =
+                                        number.background_color(ui.visuals().selection.bg_fill);
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.set_min_width(number_width);
+                                    ui.label(number);
+                                });
+
+                                for track in 0..tracks {
+                                    let note = block.note(line, track).unwrap_or_default();
+                                    let fields = cells(note);
+                                    let silent = track < 64 && quiet >> track & 1 != 0;
+                                    ui.horizontal(|ui| {
+                                        ui.set_min_width(track_width);
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        for (field, text) in Field::ALL.iter().zip(fields) {
+                                            let here = cursor.line == line
+                                                && cursor.track == track
+                                                && cursor.field == *field;
+                                            let mut rich =
+                                                egui::RichText::new(text).font(font.clone());
+                                            if note.is_empty() || silent {
+                                                rich = rich.weak();
+                                            }
+                                            if here {
+                                                rich = rich
+                                                    .background_color(ui.visuals().warn_fg_color)
+                                                    .color(egui::Color32::BLACK);
+                                            } else if selected {
+                                                rich = rich.background_color(
+                                                    ui.visuals().selection.bg_fill,
+                                                );
+                                            }
+                                            if ui
+                                                .add(
+                                                    egui::Label::new(rich)
+                                                        .sense(egui::Sense::click()),
+                                                )
+                                                .clicked()
+                                            {
+                                                clicked = Some(Cursor {
+                                                    line,
+                                                    track,
+                                                    field: *field,
+                                                });
+                                            }
+                                        }
                                     });
                                 }
+                                ui.end_row();
                             }
                         });
-                    }
-                    ui.end_row();
-                }
+                });
             });
-    });
+        });
     clicked
 }
 
@@ -1764,6 +1920,9 @@ impl eframe::App for Editor {
             use std::sync::atomic::Ordering::Relaxed;
             let live = &self.transport.live;
             live.slot.store(self.instrument, Relaxed);
+            self.transport
+                .silenced
+                .store(silenced(self.mute, self.solo), Relaxed);
         }
 
         let mut add = false;
@@ -1916,13 +2075,31 @@ impl eframe::App for Editor {
                     let playing = self.transport.is_playing();
                     if ui
                         .button(if playing { "■ stop" } else { "▶ play" })
+                        .on_hover_text("the song, in its play order")
                         .clicked()
                     {
                         if playing {
                             self.transport.stop();
+                            self.block_only = false;
                             self.idle();
                         } else if let Err(e) = self.transport.play(self.module.clone()) {
                             eprintln!("cannot play: {e}");
+                        } else {
+                            self.block_only = false;
+                        }
+                    }
+                    if !playing
+                        && ui
+                            .button("▶ block")
+                            .on_hover_text("the block on screen, over and over")
+                            .clicked()
+                    {
+                        match self
+                            .transport
+                            .play_block(self.module.clone(), self.block as u16)
+                        {
+                            Ok(()) => self.block_only = true,
+                            Err(e) => eprintln!("cannot play: {e}"),
                         }
                     }
                     ui.checkbox(&mut self.follow, "follow");
@@ -2029,8 +2206,11 @@ impl eframe::App for Editor {
             return;
         }
 
+        egui::Panel::top("sequence").show(root, |ui| self.sequence(ui));
+
         let mut resize = None;
         let mut rename = None;
+        let mut marks = (self.mute, self.solo);
         egui::CentralPanel::default_margins().show(root, |ui| {
             let Some(block) = self.module.blocks.get(self.block) else {
                 ui.label("this module has no blocks");
@@ -2063,15 +2243,30 @@ impl eframe::App for Editor {
                 {
                     resize = Some(lines);
                 }
+                if ui
+                    .add_enabled(marks != (0, 0), egui::Button::new("reset M/S"))
+                    .on_hover_text("unmute and unsolo every track")
+                    .clicked()
+                {
+                    marks = (0, 0);
+                }
             });
             ui.separator();
             let playing = self.playing_line();
             let cursor = self.cursor;
-            let clicked = grid(ui, block, playing, self.follow && playing.is_some(), cursor);
+            let clicked = grid(
+                ui,
+                block,
+                playing,
+                self.follow && playing.is_some(),
+                cursor,
+                &mut marks,
+            );
             if let Some(cursor) = clicked {
                 self.cursor = cursor;
             }
         });
+        (self.mute, self.solo) = marks;
         if let Some(lines) = resize {
             self.resize_block(lines);
         }
@@ -2421,6 +2616,23 @@ mod tests {
         editor.undo();
         editor.undo();
         assert_eq!(editor.module.save().unwrap(), image);
+    }
+
+    /// Mute silences a track; solo silences every track that is not soloed; both reset.
+    #[test]
+    fn mute_and_solo_pick_the_tracks_that_play() {
+        assert_eq!(silenced(0, 0), 0, "nothing marked: everything plays");
+        assert_eq!(silenced(0b0100, 0), 0b0100);
+        assert_eq!(
+            silenced(0, 0b0011) & 0b1111,
+            0b1100,
+            "soloed tracks play, no others"
+        );
+        assert_eq!(
+            silenced(0b0001, 0b0011) & 0b1111,
+            0b1101,
+            "a muted track stays muted when soloed"
+        );
     }
 
     /// Typing a name is one undo, not one per letter.
