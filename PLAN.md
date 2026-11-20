@@ -314,6 +314,60 @@ what OctaMED would have played.
 — whose sound these songs may originally have been written against. A SoundFont of one is the
 user's to choose.
 
+### Phase 7 — the instrument window (planned)
+
+Today instruments are managed from a list on the left of the tracker and a panel that grows a
+control per feature. It does not scale to four kinds of instrument. The tracker gets a second
+window, switched to from the tracker and back, that owns every instrument.
+
+**One window, one instrument at a time, four kinds.** Each slot is individual, so a song can hold
+any mix: several SoundFonts, several plugins, MIDI slots, and sample waves.
+
+| Kind | Window holds | Where it is stored |
+|---|---|---|
+| Sample | the sample editor, like OctaMED's: waveform, range selection, loop, cut/copy/paste, volume, tuning | the module, as today |
+| SoundFont | the `.sf2` to use and a patch picker listing its presets | sidecar `song.med.instruments` |
+| MIDI | the output device and the channel, as `Player_midi` already takes it | channel in the module; device in the sidecar |
+| VST3 | the plugin, a patch picker, and a button to open the plugin's own GUI | sidecar |
+
+The sidecar is the one from Phase 6: nothing here goes into the MMD, and a module saved by
+Rocktamed stays one OctaMED can open. A slot's kind is *sample* unless the sidecar says otherwise,
+so a song without one plays as OctaMED would play it.
+
+**Common to all four:** add and remove an instrument (which needs the instrument table writer to
+grow and shrink, undoably), a name field, and a **virtual keyboard along the bottom of the window**
+that plays the slot being edited — through the sample voice, the font, the MIDI port or the plugin,
+whichever the kind is. The computer keyboard's note keys drive it too. The keyboard does not
+replace the MIDI input of Phase 5; both play the same slot.
+
+**The instrument list on the left of the tracker goes away** once the window manages them. The
+tracker keeps only the current instrument number for note entry, which the window sets.
+
+**Steps, each shippable and checked on its own, in this order.** After step 1 work stops and the
+result is handed over for testing before step 2 starts.
+
+1. **The window, the virtual keyboard, add/remove, and the sample instrument with its editor.**
+   Includes dropping the left-hand list. Verified against the corpus: opening and re-saving an
+   instrument without touching it leaves the module byte for byte unchanged. **Hand over for
+   testing here.**
+2. **The SoundFont instrument window:** pick the `.sf2`, list its presets, choose one. Reuses
+   `sf2::Synth`; the per-slot binding and the sidecar are written here.
+3. **The MIDI instrument window:** list the host's MIDI outputs, choose one and a channel. It is
+   a direct signal to the device — a second `MidiSink` that sends bytes out through `midir`
+   (already a dependency of `midi-input`) rather than synthesising.
+4. **The VST3 instrument window,** last because it is the heaviest: the plugin per slot (the
+   "plugin per MIDI channel" left over from Phase 6 step 4), the patch picker, and a button that
+   opens the plugin's own window. Saving a plugin's state with the song comes here.
+
+**Plugin scan comes with it, not before.** Scanning (`--scan-vst3` run out of process, already
+in) gets a cache, so the picker in steps 2–4 does not wait on every plugin each time. CLAP scanning
+is added to the same picker when the CLAP host of Phase 6 step 5 has been heard on a real plugin;
+until then it stays unverified.
+
+**Open questions, to settle in step 1:** where the sample editor's edits sit in the undo history
+(structural edits are not in it today); whether two slots may share one plugin instance (a
+plugin's polyphony is limited; separate instances are the safe default and cost memory).
+
 ## Documentation
 
 The book lives in `docs/`, built with `mdbook` (MPL-2.0):
@@ -357,8 +411,13 @@ It is split three ways, and the split is load-bearing:
 - [ ] Phase 3 — replay core (playing; unverified against the original)
 - [x] Phase 4 — audio output
 - [x] Phase 5 — editor UI
+- [ ] Phase 6 — external instruments (steps 1–5 in; CLAP unheard)
+- [ ] Phase 7 — instrument window (planned)
 
 ## Where to pick up
+
+**Next: Phase 7, the instrument window.** Step 1 is the sample instrument window with its editor and the
+virtual keyboard; stop there for testing. The list below is what was open before it.
 
 Phase 5 is closed, and with it every phase but the verification Phase 3 still owes. Ranked.
 
