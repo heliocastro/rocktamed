@@ -38,8 +38,9 @@ The SoundFont instrument panel in the editor takes its layout and its set of con
 font and its gain across the top, the patches down the left, tuning, velocity, reverb and chorus
 beside them, a keyboard below — from the plugin of
 [Polyphone](https://github.com/davy7125/polyphone), the soundfont editor by Davy Triponney
-(GPL-3.0). Only the idea is taken: no Polyphone code is used, and the sound comes from
-[RustySynth](https://github.com/sinshu/rustysynth).
+(GPL-3.0). Only the idea is taken: no Polyphone code is used. The sound comes from
+[OxiSynth](https://github.com/PolyMeilex/oxisynth), a pure-Rust port of
+[FluidSynth](https://www.fluidsynth.org/) (LGPL-2.1).
 
 ## Contributing
 

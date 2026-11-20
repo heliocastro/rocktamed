@@ -200,16 +200,13 @@ pub struct Transport {
     /// Song tracks silenced by mute and solo, one bit each, read by every callback so a change
     /// is heard while the song plays.
     pub silenced: Arc<AtomicU64>,
-    /// The SoundFont instruments: each one's slot (0-based), font, bank, program and tone. Read
-    /// when a stream opens.
+    /// The SoundFont instruments' synths, kept by the editor across streams so a font is not
+    /// read again each time one opens, and the slots they play, one bit each. Read when a stream
+    /// opens.
     #[cfg(feature = "sf2")]
-    pub fonts: Vec<(
-        u8,
-        Arc<rocktamed::sf2::SoundFont>,
-        u8,
-        u8,
-        rocktamed::sf2::Tone,
-    )>,
+    pub fonts: Vec<Arc<std::sync::Mutex<rocktamed::sf2::Synth>>>,
+    #[cfg(feature = "sf2")]
+    pub font_slots: u64,
     /// A VST3 instrument, kept loaded across streams: loading one takes seconds. It plays the
     /// channels in `vst_channels`.
     #[cfg(feature = "vst3")]
@@ -279,8 +276,8 @@ impl Transport {
         self.output.is_some() && self.picked().is_none()
     }
 
-    /// The output device's rate, which a plugin has to be loaded at.
-    #[cfg(feature = "vst3")]
+    /// The output device's rate, which a plugin or a SoundFont synth has to be made at.
+    #[cfg(any(feature = "vst3", feature = "sf2"))]
     pub fn device_rate(&self) -> Option<u32> {
         Some(self.device()?.default_output_config().ok()?.sample_rate())
     }
@@ -369,28 +366,16 @@ impl Transport {
             }
         }
         #[cfg(feature = "sf2")]
-        let mut fonts = self
-            .fonts
-            .iter()
-            .map(|(slot, font, bank, program, tone)| {
-                let mut synth = rocktamed::sf2::Synth::for_slot(
-                    font,
-                    config.sample_rate(),
-                    *slot,
-                    *bank,
-                    *program,
-                )?;
-                synth.set_tone(*tone);
-                Ok(synth)
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let fonts = self.fonts.clone();
         #[cfg(feature = "sf2")]
-        player.set_font_slots(
-            self.fonts
-                .iter()
-                .filter(|(slot, ..)| *slot < 64)
-                .fold(0, |all, (slot, ..)| all | 1 << slot),
-        );
+        for font in &fonts {
+            // The old stream is gone, so nothing else holds the lock.
+            if let Ok(mut synth) = font.lock() {
+                synth.reset();
+            }
+        }
+        #[cfg(feature = "sf2")]
+        player.set_font_slots(self.font_slots);
         let head = Arc::clone(&self.head);
         let mut scratch = vec![0.0f32; 8192 * 2];
 
@@ -416,9 +401,17 @@ impl Transport {
                     // a buffer in that moment plays without it.
                     #[cfg(feature = "vst3")]
                     let mut plugin = plugin.as_ref().and_then(|p| p.try_lock().ok());
+                    // Each font's lock is the UI's only while it changes the font's settings;
+                    // on the stack, at most one per slot, so nothing is allocated here.
+                    #[cfg(feature = "sf2")]
+                    let mut held: [Option<
+                        std::sync::MutexGuard<rocktamed::sf2::Synth>,
+                    >; 64] = std::array::from_fn(|i| fonts.get(i).and_then(|f| f.try_lock().ok()));
+                    #[cfg(feature = "sf2")]
+                    let mut synths = held.each_mut().map(|g| g.as_deref_mut());
                     let mut rig = Rig {
                         #[cfg(feature = "sf2")]
-                        fonts: &mut fonts,
+                        fonts: &mut synths,
                         #[cfg(feature = "vst3")]
                         plugin: plugin.as_deref_mut(),
                         _rig: std::marker::PhantomData,
@@ -469,15 +462,15 @@ impl Transport {
 
 /// Everything the MIDI instruments play through, for one buffer: the SoundFonts and the plugin,
 /// borrowed so the audio thread allocates nothing to put them together.
-struct Rig<'a> {
+struct Rig<'a, 'b> {
     #[cfg(feature = "sf2")]
-    fonts: &'a mut [rocktamed::sf2::Synth],
+    fonts: &'a mut [Option<&'b mut rocktamed::sf2::Synth>],
     #[cfg(feature = "vst3")]
     plugin: Option<&'a mut rocktamed::vst3::Synth>,
-    _rig: std::marker::PhantomData<&'a mut ()>,
+    _rig: std::marker::PhantomData<(&'a mut (), &'b ())>,
 }
 
-impl MidiSink for Rig<'_> {
+impl MidiSink for Rig<'_, '_> {
     fn event(&mut self, _frame: u64, _message: &[u8]) {
         #[cfg(feature = "vst3")]
         if let Some(plugin) = &mut self.plugin {
@@ -487,16 +480,16 @@ impl MidiSink for Rig<'_> {
 
     fn slot_event(&mut self, _frame: u64, _slot: u8, _message: &[u8]) {
         #[cfg(feature = "sf2")]
-        for font in self.fonts.iter_mut() {
+        for font in self.fonts.iter_mut().flatten() {
             font.slot_event(_frame, _slot, _message);
         }
     }
 }
 
-impl Voice for Rig<'_> {
+impl Voice for Rig<'_, '_> {
     fn play(&mut self, _piece: &mut [f32]) {
         #[cfg(feature = "sf2")]
-        for font in self.fonts.iter_mut() {
+        for font in self.fonts.iter_mut().flatten() {
             font.play(_piece);
         }
         #[cfg(feature = "vst3")]

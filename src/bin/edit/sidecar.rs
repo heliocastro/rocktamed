@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! sf2 05 0 12 /Users/me/fonts/Piano.sf2
-//! tone 05 -6 4400 2 40 0
+//! tone 05 -6 4400 2 1 4 2 1 30 60 0 0 0 20 40 0
 //! vst3 06
 //! color 3 2
 //! ```
@@ -43,27 +43,50 @@ pub struct Sidecar {
     pub tones: BTreeMap<usize, Tone>,
 }
 
-/// A SoundFont instrument's gain, tuning, velocity curve, reverb and chorus: the editor's copy of
-/// `rocktamed::sf2::Tone`, which exists only when built with `sf2`. Written as
-/// `tone <slot> <gain dB> <A4 in tenths of Hz> <curve> <reverb> <chorus>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Tone {
-    pub gain: i8,
-    pub pitch: u16,
-    pub curve: i8,
-    pub reverb: u8,
-    pub chorus: u8,
+pub use rocktamed::tone::Tone;
+
+/// A tone's fifteen numbers as a `tone` line has them, in order: gain, A4 in tenths of a hertz,
+/// curve, temperament on, temperament, tonality, reverb on, its level, size, width and damping,
+/// chorus on, its level, depth and frequency.
+fn numbers(t: &Tone) -> [i32; 15] {
+    [
+        t.gain as i32,
+        t.pitch as i32,
+        t.curve as i32,
+        t.temper as i32,
+        t.temperament as i32,
+        t.tonality as i32,
+        t.reverb as i32,
+        t.reverb_level as i32,
+        t.reverb_size as i32,
+        t.reverb_width as i32,
+        t.reverb_damping as i32,
+        t.chorus as i32,
+        t.chorus_level as i32,
+        t.chorus_depth as i32,
+        t.chorus_frequency as i32,
+    ]
 }
 
-impl Default for Tone {
-    fn default() -> Self {
-        Tone {
-            gain: 0,
-            pitch: 4400,
-            curve: 0,
-            reverb: 0,
-            chorus: 0,
-        }
+/// The tone a `tone` line's numbers give, each kept to its range.
+fn tone(n: [i32; 15]) -> Tone {
+    let percent = |v: i32| v.clamp(0, 100) as u8;
+    Tone {
+        gain: n[0].clamp(-40, 12) as i8,
+        pitch: n[1].clamp(4000, 4800) as u16,
+        curve: n[2].clamp(-4, 4) as i8,
+        temper: n[3] != 0,
+        temperament: n[4].clamp(0, rocktamed::tone::TEMPERAMENTS.len() as i32 - 1) as u8,
+        tonality: n[5].clamp(0, 11) as u8,
+        reverb: n[6] != 0,
+        reverb_level: percent(n[7]),
+        reverb_size: percent(n[8]),
+        reverb_width: percent(n[9]),
+        reverb_damping: percent(n[10]),
+        chorus: n[11] != 0,
+        chorus_level: percent(n[12]),
+        chorus_depth: percent(n[13]),
+        chorus_frequency: percent(n[14]),
     }
 }
 
@@ -111,17 +134,8 @@ impl Sidecar {
                         .flat_map(|w| w.split(' '))
                         .filter_map(|w| w.parse().ok())
                         .collect();
-                    if let [gain, pitch, curve, reverb, chorus] = numbers[..] {
-                        out.tones.insert(
-                            slot,
-                            Tone {
-                                gain: gain.clamp(-40, 12) as i8,
-                                pitch: pitch.clamp(4153, 4662) as u16,
-                                curve: curve.clamp(-4, 4) as i8,
-                                reverb: reverb.clamp(0, 127) as u8,
-                                chorus: chorus.clamp(0, 127) as u8,
-                            },
-                        );
+                    if let Ok(numbers) = <[i32; 15]>::try_from(numbers) {
+                        out.tones.insert(slot, tone(numbers));
                     }
                 }
                 Some("vst3") => {
@@ -158,15 +172,8 @@ impl Sidecar {
         }
         for (slot, t) in &self.tones {
             if *t != Tone::default() {
-                out += &format!(
-                    "tone {:02X} {} {} {} {} {}\n",
-                    slot + 1,
-                    t.gain,
-                    t.pitch,
-                    t.curve,
-                    t.reverb,
-                    t.chorus
-                );
+                let words: Vec<String> = numbers(t).iter().map(i32::to_string).collect();
+                out += &format!("tone {:02X} {}\n", slot + 1, words.join(" "));
             }
         }
         for (track, color) in &self.colors {
@@ -229,14 +236,17 @@ mod tests {
                 gain: -6,
                 pitch: 4320,
                 curve: 2,
-                reverb: 40,
-                chorus: 0,
+                temper: true,
+                temperament: 4,
+                tonality: 2,
+                reverb: true,
+                ..Tone::default()
             },
         );
         let text = sidecar.format();
         assert_eq!(
             text,
-            "sf2 05 8 12 /fonts/Grand Piano.sf2\nvst3 3F\ntone 05 -6 4320 2 40 0\ncolor 3 2\n",
+            "sf2 05 8 12 /fonts/Grand Piano.sf2\nvst3 3F\ntone 05 -6 4320 2 1 4 2 1 30 60 0 0 0 20 40 0\ncolor 3 2\n",
             "slots as the tracker shows them"
         );
         assert_eq!(Sidecar::parse(&text), sidecar);
