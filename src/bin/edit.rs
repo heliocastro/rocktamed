@@ -257,6 +257,18 @@ struct Editor {
     /// SoundFonts loaded, by path: each read once however many slots play through it.
     #[cfg(feature = "sf2")]
     fonts: std::collections::HashMap<String, Font>,
+    /// Each SoundFont instrument's synth, by slot, with the font and the rate it was made for:
+    /// kept across streams, as making one reads the whole font.
+    #[cfg(feature = "sf2")]
+    #[allow(clippy::type_complexity)]
+    synths: std::collections::BTreeMap<
+        usize,
+        (
+            String,
+            u32,
+            std::sync::Arc<std::sync::Mutex<rocktamed::sf2::Synth>>,
+        ),
+    >,
     #[cfg(feature = "midi-input")]
     keyboard: keyboard::Keyboard,
     #[cfg(feature = "vst3")]
@@ -313,6 +325,8 @@ impl Editor {
             transport: transport::Transport::default(),
             #[cfg(feature = "sf2")]
             fonts: std::collections::HashMap::new(),
+            #[cfg(feature = "sf2")]
+            synths: Default::default(),
             #[cfg(feature = "vst3")]
             plugins: Plugins::default(),
             window: instruments::Window::default(),
@@ -365,21 +379,48 @@ impl Editor {
                     _ => None,
                 })
                 .collect();
-            self.transport.fonts = wanted
-                .into_iter()
-                .filter_map(|(slot, path, bank, program)| {
-                    let font = std::sync::Arc::clone(&self.font(&path)?.font);
-                    let t = self.tones.get(&slot).copied().unwrap_or_default();
-                    let tone = rocktamed::sf2::Tone {
-                        gain: t.gain,
-                        pitch: t.pitch,
-                        curve: t.curve,
-                        reverb: t.reverb,
-                        chorus: t.chorus,
+            let rate = self.transport.device_rate();
+            // A slot keeps its synth while its font and the device's rate stay the same: making
+            // one reads the whole font, and this runs before every stream opens.
+            self.synths.retain(|slot, (path, at, _)| {
+                wanted.iter().any(|(s, p, ..)| s == slot && p == path) && Some(*at) == rate
+            });
+            let mut slots = 0u64;
+            for (slot, path, bank, program) in wanted {
+                let Some(rate) = rate else {
+                    break;
+                };
+                if !self.synths.contains_key(&slot) {
+                    let Some(font) = self.font(&path).map(|f| std::sync::Arc::clone(&f.font))
+                    else {
+                        continue;
                     };
-                    Some((slot as u8, font, bank, program, tone))
-                })
+                    match rocktamed::sf2::Synth::for_slot(&font, rate, slot as u8) {
+                        Ok(synth) => {
+                            let synth = std::sync::Arc::new(std::sync::Mutex::new(synth));
+                            self.synths.insert(slot, (path, rate, synth));
+                        }
+                        Err(e) => {
+                            self.status = format!("cannot play {path}: {e}");
+                            continue;
+                        }
+                    }
+                }
+                let tone = self.tones.get(&slot).copied().unwrap_or_default();
+                if let Some((_, _, synth)) = self.synths.get(&slot) {
+                    if let Ok(mut synth) = synth.lock() {
+                        synth.set_patch(bank, program);
+                        synth.set_tone(tone);
+                    }
+                    slots |= 1 << slot.min(63);
+                }
+            }
+            self.transport.fonts = self
+                .synths
+                .values()
+                .map(|(_, _, synth)| std::sync::Arc::clone(synth))
                 .collect();
+            self.transport.font_slots = slots;
         }
         #[cfg(feature = "vst3")]
         {

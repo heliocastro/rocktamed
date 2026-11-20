@@ -274,7 +274,8 @@ backend below out of the replay core, and it keeps the core faithful: what it pr
    MIDI module playable by any sequencer, SoundFont player or DAW on the host with no code of ours
    in the audio path at all.
 3. **SoundFont (`.sf2`) playback — done**, behind the `sf2` feature, with
-   [RustySynth](https://github.com/sinshu/rustysynth) (pure Rust, MIT). `sf2::Synth` is a
+   [RustySynth](https://github.com/sinshu/rustysynth) (pure Rust, MIT). (Replaced by OxiSynth in Phase 7, for the controls of
+   Polyphone's plugin; what follows describes the first form.) `sf2::Synth` is a
    `MidiSink` that renders the font in pieces cut at each message's frame and adds it to the
    player's mix, so a note starts on the frame it was sent whatever the buffer size. It works in
    `rocktamed-render --sf2` and in the editor, which loads a font from a file dialog and picks
@@ -364,15 +365,24 @@ result is handed over for testing before step 2 starts.
    the font and patch, and the track colours. Not done: volume changes during a note, pitch
    commands, and the MIDI commands (`0x3x` and the rest) on SoundFont slots.
    MIDI instruments keep *plays through*: nothing, VST3, and next a MIDI device.
-   **The SoundFont panel, after Polyphone's plugin — done (2026-11-20).** Gain, Open… and recent
-   fonts, Panic, the patch list, reference pitch and transposition, velocity curve, reverb and
-   chorus sends, kept per slot on a sidecar `tone` line; credited in the README. Left out,
-   because RustySynth does not expose them: temperaments, reverb size/width/damping, chorus
-   depth/frequency, velocity to filter cutoff, the voice count. **Formats still to do**, each with
-   real files to test against in `assets/` first, all converted to an SF2 image in memory for
-   RustySynth: **sf3** (SF2 with Ogg Vorbis samples; needs a Vorbis decoder — `lewton`, MIT/Apache,
-   pure Rust, would be the dependency to justify), **sfz** (a text format over WAV/FLAC/Ogg
-   samples; WAV is already read by `import`) and **DLS** (RIFF, PCM; the closest to SF2).
+   **The SoundFont panel, after Polyphone's plugin — done (2026-11-20), on OxiSynth.** A first
+   panel on RustySynth had to leave half of Polyphone's controls out: RustySynth keeps its
+   reverb and chorus parameters, per-key tuning and voice count to itself. So the synth was
+   replaced by [OxiSynth](https://github.com/PolyMeilex/oxisynth), a pure-Rust port of
+   FluidSynth (LGPL-2.1, compatible with this project's GPL-3.0-or-later), which exposes reverb
+   room size, damping, width and level, chorus level, depth and speed, a 128-key tuning table
+   per channel, and reads `.sf3` through `lewton`. The panel now has gain, Open… and recent
+   fonts, the patch list, reference pitch and transposition, velocity curve, temperaments with
+   tonality, reverb and chorus, and Panic, kept per slot on a sidecar `tone` line; Polyphone is
+   credited in the README. Costs found and accepted: OxiSynth is a 0.1.0 release; it takes
+   events at 64-frame block boundaries (≤ 1.5 ms late); its synth cannot share a font, so each
+   SoundFont slot keeps a synth of its own, made once and kept across streams; it does not list
+   a font's presets, so `sf2` reads them from `phdr` itself. Not checked: whether it allocates on
+   the audio thread. Still missing from Polyphone's plugin: velocity to filter cutoff, the voice
+   count. `cargo run --release --features sf2 --example fonts` surveys every font in `assets/`.
+   **Formats still to do**, each converted to an SF2 image in memory and each needing real files
+   in `assets/` first: **sfz** (a text format over WAV/FLAC/Ogg samples; WAV is already read by
+   `import`) and **DLS** (RIFF, PCM; the closest to SF2). sf3 has no test file yet either.
 3. **MIDI device:** list the host's MIDI outputs, choose one. A third `midi::Voice`, sending
    bytes out through `midir` (already a dependency of `midi-input`) rather than synthesising.
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per
@@ -501,11 +511,14 @@ cargo run --release -q --example survey -- tracks
 ```
 
 SoundFonts to test against live in `assets/`, as `*.sf2`, **excluded locally** the same way and
-for the same reason: test and checks only, never committed. Two so far. `Activate.sf2` has five
+for the same reason: test and checks only, never committed. Three so far, surveyed with
+`cargo run --release --features sf2 --example fonts`. `Activate.sf2` has five
 presets in bank 0 and loads as it is. `Trance.sf2` has eight, and one sample, `*Crash5`, that
 points past the end of the sample data: RustySynth refused the whole font for it until
-`sf2::load_checked` learned to silence such a sample. Neither has a drum bank, so channel 10's
-kit is still unchecked against a real font.
+`sf2::load_checked` learned to silence such a sample. `ultrakill.sf2` (4.8 MB, "ULTRAKILL Breakbeats")
+has nine presets of breakbeat slices from key 48 up, silent at a MIDI instrument's C-3 (key 24)
+and played at a SoundFont instrument's (key 48). None has a drum bank, so channel 10's kit is
+still unchecked against a real font, and none is an `.sf3`.
 
 The survey parses and renders the lot in process and reports parse failures, modules that render
 silence, and a census of every command real music uses. Every correction since it arrived was

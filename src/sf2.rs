@@ -2,54 +2,68 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! SoundFont playback: the MIDI instruments of a song played by
-//! [RustySynth](https://github.com/sinshu/rustysynth) instead of by whatever is on the other end
-//! of a cable.
+//! SoundFont playback, with [OxiSynth](https://github.com/PolyMeilex/oxisynth), a pure-Rust port
+//! of FluidSynth: `.sf2`, and `.sf3` with its samples in Ogg Vorbis.
 //!
-//! [`Synth`] is a [`MidiSink`] that also knows how to render. [`Synth::render`] runs the player
-//! for a buffer, collects the messages it sent, then renders the SoundFont in pieces cut at each
-//! message's frame and adds that onto the player's own mix. A note therefore starts on the frame
-//! the player sent it, whatever the buffer size.
+//! [`Synth`] is a [`MidiSink`] that also knows how to render. It is given a piece's messages, then
+//! renders the font in pieces cut at each message's frame and adds that onto the player's own
+//! mix, so a note starts where the player sent it, whatever the buffer size — to OxiSynth's
+//! 64-frame block, as in FluidSynth: up to 1.5 ms late at 44.1 kHz. It plays
+//! either the MIDI stream, every channel of it, or one instrument slot's own notes
+//! ([`Synth::for_slot`]).
 //!
 //! MED sends programs but no bank select, so every program lands in bank 0 — except on MIDI
-//! channel 10, which RustySynth, like General MIDI, treats as the drum kit (bank 128).
-//! [`Synth::set_bank`] picks another bank for a channel; the choice is ours, not the module's, so
-//! it is not saved in it.
+//! channel 10, the drum kit (bank 128) as in General MIDI. [`Synth::set_bank`] picks another bank
+//! for a channel; the choice is ours, not the module's.
 
 use std::ops::Range;
 use std::sync::Arc;
 
-pub use rustysynth::SoundFont;
-use rustysynth::{Synthesizer, SynthesizerSettings};
+use oxisynth::{MidiEvent, SoundFontId, SynthDescriptor, Tuning};
 
 use crate::midi::{MidiSink, Voice};
 use crate::replay::Player;
 
-/// Frames rendered per pass. A buffer longer than this is done in several.
-const SCRATCH: usize = 4096;
 /// Messages kept between the player's pass and the synthesizer's. A tick sends a few per track at
 /// most; messages past this in one pass are dropped rather than allocated for on the audio thread.
 const EVENTS: usize = 1024;
 
-/// Read a SoundFont file.
+/// OxiSynth's gain at 0 dB. Its own default is 0.2; 0.25 makes a font as loud as it was through
+/// RustySynth, which this replaced: the geometric mean over the twelve sounding presets of the
+/// two test fonts in `assets/`, whose ratios ran from 0.65 to 2.1 — the two synths read a
+/// font's attenuation and filters differently, so no one figure matches every preset.
+const UNITY: f32 = 0.25;
+
+/// A SoundFont read once: the file, with any broken sample silenced, and its presets. Every
+/// [`Synth`] reads its own copy of the font from these bytes, as OxiSynth wants one per synth.
+pub struct SoundFont {
+    bytes: Vec<u8>,
+    presets: Vec<Preset>,
+}
+
+/// Read a SoundFont file, `.sf2` or `.sf3`.
 pub fn load(path: impl AsRef<std::path::Path>) -> Result<Arc<SoundFont>, String> {
     load_checked(path).map(|(font, _)| font)
 }
 
 /// Read a SoundFont file, and name the samples that had to be silenced to read it.
 ///
-/// RustySynth refuses a whole font when one sample header points outside the font's sample data,
-/// where FluidSynth and most players drop that one sample. Trance.sf2 has one: `*Crash5` starts
-/// at word 378 707 of 104 050. Such a sample is pointed at the silence the format requires after
-/// the last sample instead, so the rest of the font plays.
+/// A sample header pointing outside the font's sample data — Trance.sf2's `*Crash5` starts at
+/// word 378 707 of 104 050 — is pointed at the silence the format requires after the last sample,
+/// so the rest of the font plays. The font is read through once here, so a file that will not
+/// play is refused when it is opened, not when it is first played.
 pub fn load_checked(
     path: impl AsRef<std::path::Path>,
 ) -> Result<(Arc<SoundFont>, Vec<String>), String> {
-    let mut bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    read(std::fs::read(path).map_err(|e| e.to_string())?)
+}
+
+/// [`load_checked`], from the file's bytes.
+pub fn read(mut bytes: Vec<u8>) -> Result<(Arc<SoundFont>, Vec<String>), String> {
     let silenced = silence_bad_samples(&mut bytes);
-    SoundFont::new(&mut &bytes[..])
-        .map(|font| (Arc::new(font), silenced))
-        .map_err(|e| e.to_string())
+    oxisynth::SoundFont::load(&mut std::io::Cursor::new(&bytes)).map_err(|e| format!("{e:?}"))?;
+    let presets = read_presets(&bytes);
+    Ok((Arc::new(SoundFont { bytes, presets }), silenced))
 }
 
 /// The body of the first chunk `id` within `range` of a RIFF file, or of the first `LIST` of type
@@ -74,7 +88,7 @@ fn chunk(data: &[u8], range: Range<usize>, id: &[u8; 4], list: bool) -> Option<R
 
 /// Point every sample header that reaches outside the sample data, or whose ends are out of
 /// order, at silence, and name them. A font too malformed to find its way around in is left as
-/// it is, for RustySynth to say what is wrong with it.
+/// it is, for the synthesizer to say what is wrong with it.
 fn silence_bad_samples(data: &mut [u8]) -> Vec<String> {
     let mut silenced = Vec::new();
     let Some(words) = (|| {
@@ -130,26 +144,43 @@ pub struct Preset {
 
 /// Every preset in the font, ordered by bank and program.
 pub fn presets(font: &SoundFont) -> Vec<Preset> {
-    let mut list: Vec<_> = font
-        .get_presets()
-        .iter()
-        .map(|p| Preset {
-            bank: p.get_bank_number().clamp(0, 255) as u8,
-            program: p.get_patch_number().clamp(0, 127) as u8,
-            name: p.get_name().trim().to_string(),
+    font.presets.clone()
+}
+
+/// The presets from the font's `phdr` chunk: 38 bytes each, a 20-byte name, then the program and
+/// the bank, the last record being the terminal "EOP". OxiSynth keeps its list to itself.
+fn read_presets(data: &[u8]) -> Vec<Preset> {
+    let Some(phdr) = chunk(data, 12..data.len(), b"pdta", true)
+        .and_then(|pdta| chunk(data, pdta, b"phdr", false))
+    else {
+        return Vec::new();
+    };
+    let records = phdr.len() / 38;
+    let mut list: Vec<Preset> = (0..records.saturating_sub(1))
+        .map(|record| {
+            let at = phdr.start + record * 38;
+            let name = &data[at..at + 20];
+            let name = &name[..name.iter().position(|b| *b == 0).unwrap_or(20)];
+            let word = |i: usize| u16::from_le_bytes([data[at + i], data[at + i + 1]]);
+            Preset {
+                name: String::from_utf8_lossy(name).trim().to_string(),
+                program: word(20).min(127) as u8,
+                bank: word(22).min(255) as u8,
+            }
         })
         .collect();
     list.sort_by_key(|p| (p.bank, p.program));
     list
 }
 
+pub use crate::tone::{curve, tuning, Tone, TEMPERAMENTS};
+
 pub struct Synth {
-    synth: Synthesizer,
+    synth: oxisynth::Synth,
+    font: SoundFontId,
     events: Vec<(u64, [u8; 3], u8)>,
     /// Bank to select before a program change, per channel; `None` leaves the synthesizer's.
     banks: [Option<u8>; 16],
-    left: Vec<f32>,
-    right: Vec<f32>,
     /// Frames rendered so far: where the next buffer starts, in the player's frame count.
     frame: u64,
     /// The instrument slot this font plays, when it is one slot's own; none plays the MIDI
@@ -159,107 +190,83 @@ pub struct Synth {
     curve: i8,
 }
 
-/// The settings a SoundFont instrument plays with beyond its patch: the controls of Polyphone's
-/// plugin that RustySynth can carry out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Tone {
-    /// Gain in dB, on RustySynth's own level.
-    pub gain: i8,
-    /// The pitch of A4, in tenths of a hertz: 4400 is 440 Hz. RustySynth's fine tune reaches a
-    /// semitone either way, so 415.3 to 466.2 Hz.
-    pub pitch: u16,
-    /// The velocity curve, -4 to 4: see [`curve`].
-    pub curve: i8,
-    /// Reverb and chorus sends, 0-127 (controllers 91 and 93); 0 is off.
-    pub reverb: u8,
-    pub chorus: u8,
-}
-
-impl Default for Tone {
-    fn default() -> Self {
-        Tone {
-            gain: 0,
-            pitch: 4400,
-            curve: 0,
-            reverb: 0,
-            chorus: 0,
-        }
-    }
-}
-
-/// A velocity through the curve: 0 is straight, above it softer (velocity to the power of 2^(c/2),
-/// so 4 is the square of the square), below it harder. A note stays a note: never below 1.
-pub fn curve(velocity: u8, curve: i8) -> u8 {
-    if velocity == 0 || curve == 0 {
-        return velocity;
-    }
-    let power = 2f32.powf(curve as f32 / 2.0);
-    let v = (velocity.min(127) as f32 / 127.0).powf(power) * 127.0;
-    (v.round() as u8).clamp(1, 127)
-}
-
-/// The fine tune that puts A4 at `pitch` tenths of a hertz, as a 14-bit RPN 1 value: 8192 is
-/// none, and 8192 more or less is a semitone.
-pub fn fine_tune(pitch: u16) -> u16 {
-    let semitones = 12.0 * (pitch.max(1) as f32 / 4400.0).log2();
-    (8192.0 + semitones * 8192.0).round().clamp(0.0, 16383.0) as u16
-}
-
 impl Synth {
-    pub fn new(font: &Arc<SoundFont>, rate: u32) -> Result<Self, String> {
-        let settings = SynthesizerSettings::new(rate as i32);
+    pub fn new(font: &SoundFont, rate: u32) -> Result<Self, String> {
+        let mut synth = oxisynth::Synth::new(SynthDescriptor {
+            sample_rate: rate as f32,
+            gain: UNITY,
+            ..SynthDescriptor::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let loaded = oxisynth::SoundFont::load(&mut std::io::Cursor::new(&font.bytes))
+            .map_err(|e| format!("{e:?}"))?;
+        let font = synth.add_font(loaded, true);
         Ok(Synth {
-            synth: Synthesizer::new(font, &settings).map_err(|e| format!("{e:?}"))?,
+            synth,
+            font,
             events: Vec::with_capacity(EVENTS),
             banks: [None; 16],
-            left: vec![0.0; SCRATCH],
-            right: vec![0.0; SCRATCH],
             frame: 0,
             slot: None,
             curve: 0,
         })
     }
 
-    /// Play with `tone`: gain, tuning, velocity curve, reverb and chorus. On a slot's own synth,
-    /// whose notes all come on channel 0.
-    pub fn set_tone(&mut self, tone: Tone) {
-        // RustySynth's level is 0.5 out of the box: that is 0 dB here.
-        self.synth
-            .set_master_volume(0.5 * 10f32.powf(tone.gain as f32 / 20.0));
-        let fine = fine_tune(tone.pitch);
-        for (controller, value) in [
-            (101, 0),
-            (100, 1),
-            (6, (fine >> 7) as i32),
-            (38, (fine & 0x7F) as i32),
-            // RPN null, so a stray data entry changes nothing.
-            (101, 127),
-            (100, 127),
-            (91, tone.reverb.min(127) as i32),
-            (93, tone.chorus.min(127) as i32),
-        ] {
-            self.synth.process_midi_message(0, 0xB0, controller, value);
-        }
-        self.curve = tone.curve;
-    }
-
     /// A synth that is instrument `slot`'s own (0-based): it plays that slot's notes only (see
-    /// [`crate::replay::Player::set_font_slots`]) and none of the MIDI stream, with the patch at
-    /// `bank` and `program`, chosen once here.
-    pub fn for_slot(
-        font: &Arc<SoundFont>,
-        rate: u32,
-        slot: u8,
-        bank: u8,
-        program: u8,
-    ) -> Result<Self, String> {
+    /// [`crate::replay::Player::set_font_slots`]) and none of the MIDI stream, on channel 0.
+    pub fn for_slot(font: &SoundFont, rate: u32, slot: u8) -> Result<Self, String> {
         let mut synth = Self::new(font, rate)?;
         synth.slot = Some(slot);
-        synth.synth.process_midi_message(0, 0xB0, 0x00, bank as i32);
-        synth
-            .synth
-            .process_midi_message(0, 0xC0, program as i32 & 0x7F, 0);
         Ok(synth)
+    }
+
+    /// Play the patch at `bank` and `program`, on a slot's own synth.
+    pub fn set_patch(&mut self, bank: u8, program: u8) {
+        let _ = self
+            .synth
+            .select_program(0, self.font, bank as u32, program & 0x7F);
+    }
+
+    /// Play with `tone`: gain, tuning and temperament, velocity curve, reverb and chorus. On a
+    /// slot's own synth, whose notes all come on channel 0. The reverb and chorus are the synth's,
+    /// so a slot's own synth has its own.
+    pub fn set_tone(&mut self, tone: Tone) {
+        self.synth
+            .set_gain(UNITY * 10f32.powf(tone.gain as f32 / 20.0));
+        let _ = self
+            .synth
+            .set_tuning(0, Some(Tuning::new_key_tuning(tuning(&tone))));
+        self.curve = tone.curve;
+        let percent = |v: u8| v.min(100) as f32 / 100.0;
+        self.synth.set_reverb_params(&oxisynth::ReverbParams {
+            roomsize: percent(tone.reverb_size),
+            damp: percent(tone.reverb_damping),
+            width: tone.reverb_width.min(100) as f32,
+            level: percent(tone.reverb_level),
+        });
+        // FluidSynth's chorus: level 0-10, its default 2 the top here — 4 was three times the dry
+        // level on Activate.sf2 — depth in ms, speed 0.29-5 Hz.
+        let mut chorus = self.synth.chorus_params();
+        chorus.level = percent(tone.chorus_level) * 2.0;
+        chorus.depth = percent(tone.chorus_depth) * 20.0;
+        chorus.speed = 0.3 + percent(tone.chorus_frequency) * 4.7;
+        self.synth.set_chorus_params(&chorus);
+        for (ctrl, on) in [(91, tone.reverb), (93, tone.chorus)] {
+            let _ = self.synth.send_event(MidiEvent::ControlChange {
+                channel: 0,
+                ctrl,
+                value: if on { 127 } else { 0 },
+            });
+        }
+    }
+
+    /// Silence it before a new player starts on it, and count frames from zero again.
+    pub fn reset(&mut self) {
+        self.events.clear();
+        self.frame = 0;
+        for channel in 0..16 {
+            let _ = self.synth.send_event(MidiEvent::AllSoundOff { channel });
+        }
     }
 
     /// Play `channel`'s (0-15) programs from `bank` rather than bank 0.
@@ -275,21 +282,10 @@ impl Synth {
     }
 
     fn mix(&mut self, out: &mut [f32]) {
-        let n = out.len() / 2;
-        if n == 0 {
-            return;
-        }
-        let (left, right) = (&mut self.left[..n], &mut self.right[..n]);
-        self.synth.render(left, right);
-        for (pair, (l, r)) in out
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(left.iter().zip(right.iter()))
-        {
-            pair[0] += l;
-            pair[1] += r;
-        }
+        self.synth.write_cb(out.len() / 2, 2, |at, l, r| {
+            out[at] += l;
+            out[at + 1] += r;
+        });
     }
 
     fn send(&mut self, message: &[u8]) {
@@ -300,41 +296,72 @@ impl Synth {
             return;
         }
         let channel = status & 0x0F;
-        let command = status & 0xF0;
-        if command == 0xC0 {
-            if let Some(bank) = self.banks[channel as usize] {
-                self.synth
-                    .process_midi_message(channel as i32, 0xB0, 0x00, bank as i32);
+        let data = |i: usize| rest.get(i).copied().unwrap_or(0) & 0x7F;
+        let event = match status & 0xF0 {
+            0x80 => MidiEvent::NoteOff {
+                channel,
+                key: data(0),
+            },
+            0x90 if data(1) == 0 => MidiEvent::NoteOff {
+                channel,
+                key: data(0),
+            },
+            0x90 => MidiEvent::NoteOn {
+                channel,
+                key: data(0),
+                vel: curve(data(1), self.curve),
+            },
+            0xA0 => MidiEvent::PolyphonicKeyPressure {
+                channel,
+                key: data(0),
+                value: data(1),
+            },
+            0xB0 => MidiEvent::ControlChange {
+                channel,
+                ctrl: data(0),
+                value: data(1),
+            },
+            0xC0 => {
+                if let Some(bank) = self.banks[channel as usize] {
+                    let _ = self.synth.send_event(MidiEvent::ControlChange {
+                        channel,
+                        ctrl: 0,
+                        value: bank & 0x7F,
+                    });
+                }
+                MidiEvent::ProgramChange {
+                    channel,
+                    program_id: data(0),
+                }
             }
-        }
-        let data = |i: usize| rest.get(i).copied().unwrap_or(0) as i32;
-        let second = if command == 0x90 {
-            curve(data(1) as u8, self.curve) as i32
-        } else {
-            data(1)
+            0xD0 => MidiEvent::ChannelPressure {
+                channel,
+                value: data(0),
+            },
+            _ => MidiEvent::PitchBend {
+                channel,
+                value: data(0) as u16 | (data(1) as u16) << 7,
+            },
         };
-        self.synth
-            .process_midi_message(channel as i32, command as i32, data(0), second);
+        let _ = self.synth.send_event(event);
     }
 }
 
 impl Voice for Synth {
     fn play(&mut self, piece: &mut [f32]) {
-        for piece in piece.chunks_mut(SCRATCH * 2) {
-            let frames = piece.len() / 2;
-            let start = self.frame;
-            let mut done = 0;
-            let mut events = std::mem::take(&mut self.events);
-            for (frame, bytes, len) in events.drain(..) {
-                let at = (frame.saturating_sub(start) as usize).min(frames);
-                self.mix(&mut piece[done * 2..at * 2]);
-                done = done.max(at);
-                self.send(&bytes[..len as usize]);
-            }
-            self.events = events;
-            self.mix(&mut piece[done * 2..]);
-            self.frame += frames as u64;
+        let frames = piece.len() / 2;
+        let start = self.frame;
+        let mut done = 0;
+        let mut events = std::mem::take(&mut self.events);
+        for (frame, bytes, len) in events.drain(..) {
+            let at = (frame.saturating_sub(start) as usize).min(frames);
+            self.mix(&mut piece[done * 2..at * 2]);
+            done = done.max(at);
+            self.send(&bytes[..len as usize]);
         }
+        self.events = events;
+        self.mix(&mut piece[done * 2..]);
+        self.frame += frames as u64;
     }
 }
 
@@ -455,11 +482,16 @@ mod tests {
     }
 
     fn loaded(program: u16) -> Arc<SoundFont> {
-        Arc::new(SoundFont::new(&mut &font(program)[..]).expect("the test font parses"))
+        read(font(program)).expect("the test font parses").0
     }
 
-    /// A sample past the end of the data, which RustySynth refuses a whole font for, is pointed
-    /// at silence and named, and the font loads.
+    fn slot_synth(program: u8, slot: u8) -> Synth {
+        let mut synth = Synth::for_slot(&loaded(4), 44_100, slot).unwrap();
+        synth.set_patch(0, program);
+        synth
+    }
+
+    /// A sample past the end of the data is pointed at silence and named, and the font loads.
     #[test]
     fn a_sample_outside_the_data_is_silenced_rather_than_the_font_refused() {
         let mut bytes = font(4);
@@ -470,12 +502,9 @@ mod tests {
             let at = shdr.start + 20 + i * 4;
             bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
         }
-        assert!(
-            SoundFont::new(&mut &bytes[..]).is_err(),
-            "as it is, refused"
-        );
-        assert_eq!(silence_bad_samples(&mut bytes), ["Square"]);
-        assert!(SoundFont::new(&mut &bytes[..]).is_ok(), "repaired, read");
+        let (repaired, silenced) = read(bytes).expect("repaired, read");
+        assert_eq!(silenced, ["Square"]);
+        assert_eq!(repaired.presets.len(), 1);
         let mut good = font(4);
         assert!(
             silence_bad_samples(&mut good).is_empty(),
@@ -504,24 +533,6 @@ mod tests {
         module
     }
 
-    #[test]
-    fn the_curve_bends_velocity_and_keeps_its_ends() {
-        assert_eq!(curve(64, 0), 64, "straight");
-        assert_eq!(curve(127, 4), 127, "the top stays");
-        assert_eq!(curve(1, 4), 1, "a note stays a note");
-        assert_eq!(curve(0, 4), 0, "and a release a release");
-        assert!(curve(64, 2) < 64 && curve(64, -2) > 64, "softer and harder");
-        assert_eq!(curve(64, 2), 32, "squared: half is a quarter");
-    }
-
-    #[test]
-    fn the_reference_pitch_is_a_fine_tune() {
-        assert_eq!(fine_tune(4400), 8192, "440 Hz is no tuning");
-        assert_eq!(fine_tune(4662), 16383, "a semitone up is the top");
-        assert_eq!(fine_tune(4153), 0, "a semitone down the bottom");
-        assert_eq!(fine_tune(4320), 5590, "432 Hz: 31.8 cents flat");
-    }
-
     /// The reference pitch moves the note: A4 at 466.2 Hz is a semitone up.
     #[test]
     fn the_reference_pitch_moves_the_note() {
@@ -534,7 +545,7 @@ mod tests {
             // One held note, so there is a long steady tone to count.
             player.stop();
             player.jam_on(60, 37, 1, 127);
-            let mut synth = Synth::for_slot(&loaded(4), rate, 0, 0, 4).unwrap();
+            let mut synth = slot_synth(4, 0);
             synth.set_tone(Tone {
                 pitch,
                 ..Tone::default()
@@ -550,6 +561,44 @@ mod tests {
         assert!((ratio - 1.0595).abs() < 0.01, "{ratio}");
     }
 
+    /// The temperament is heard: E under Werckmeister III on C is 9.8 cents flat, and on E as the
+    /// tonality it is untouched.
+    #[test]
+    fn the_temperament_moves_the_note() {
+        let rate = 44_100;
+        let crossings = |tone: Tone| {
+            let mut module = song();
+            module.song.instruments[0].midi_channel = 0;
+            let mut player = Player::new(module, rate);
+            player.set_font_slots(1);
+            player.stop();
+            // Key 64, E4.
+            player.jam_on(64, 41, 1, 127);
+            let mut synth = slot_synth(4, 0);
+            synth.set_tone(tone);
+            let mut out = vec![0.0f32; 88_200 * 2];
+            crate::midi::render(&mut player, &mut out, &mut [&mut synth]);
+            let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+            left.windows(2)
+                .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+                .count() as f32
+        };
+        let equal = crossings(Tone::default());
+        let werckmeister = Tone {
+            temper: true,
+            temperament: 4,
+            ..Tone::default()
+        };
+        let ratio = crossings(werckmeister) / equal;
+        let expected = 2f32.powf(-9.8 / 1200.0);
+        assert!((ratio - expected).abs() < 0.001, "{ratio} for {expected}");
+        let on_e = crossings(Tone {
+            tonality: 4,
+            ..werckmeister
+        }) / equal;
+        assert!((on_e - 1.0).abs() < 0.001, "{on_e}");
+    }
+
     /// Gain is a level: -6 dB is half as loud.
     #[test]
     fn gain_scales_the_output() {
@@ -559,7 +608,7 @@ mod tests {
             module.song.instruments[0].midi_channel = 0;
             let mut player = Player::new(module, rate);
             player.set_font_slots(1);
-            let mut synth = Synth::for_slot(&loaded(4), rate, 0, 0, 4).unwrap();
+            let mut synth = slot_synth(4, 0);
             synth.set_tone(Tone {
                 gain,
                 ..Tone::default()
@@ -573,7 +622,7 @@ mod tests {
     }
 
     /// A slot's own font plays that slot's notes, and nothing of the MIDI stream or of any other
-    /// slot. (A program the font lacks falls back to its first preset, RustySynth's choice.)
+    /// slot.
     #[test]
     fn a_slot_font_plays_its_slot_only() {
         let rate = 44_100;
@@ -584,18 +633,20 @@ mod tests {
             if font_slot {
                 player.set_font_slots(1);
             }
-            let mut synth = Synth::for_slot(&loaded(4), rate, slot, 0, program).unwrap();
+            let mut synth = slot_synth(program, slot);
             let mut out = vec![0.0f32; 20_000 * 2];
             crate::midi::render(&mut player, &mut out, &mut [&mut synth]);
             out.iter().map(|s| s.abs()).fold(0.0f32, f32::max)
         };
         assert!(peak(0, true, 4) > 1e-3, "slot 0's font plays slot 0");
-        assert_eq!(peak(1, true, 4), 0.0, "slot 1's font does not");
-        assert_eq!(peak(0, false, 4), 0.0, "nor the MIDI stream");
+        // Not quite zero: OxiSynth's reverb and chorus leave a residue around 1e-6.
+        assert!(peak(1, true, 4) < 1e-5, "slot 1's font does not");
+        assert!(peak(0, false, 4) < 1e-5, "nor the MIDI stream");
     }
 
-    /// The note sounds from the frame the player sent it, and not before, however the buffer is
-    /// cut.
+    /// The note sounds from the frame the player sent it, or up to 64 frames later — OxiSynth, as
+    /// FluidSynth, takes events at the start of its next 64-frame block — and never before,
+    /// however the buffer is cut.
     #[test]
     fn a_note_starts_on_the_frame_it_was_sent() {
         let rate = 44_100;
@@ -625,7 +676,7 @@ mod tests {
             .0 as usize;
         assert!(sent > 0, "the note is on line 1, not at the start");
         assert!(
-            (sent..sent + 64).contains(&first),
+            (sent..=sent + 64).contains(&first),
             "sent at {sent}, sounds at {first}"
         );
         assert_eq!(render(333), whole, "the buffer size changes nothing");

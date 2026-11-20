@@ -36,7 +36,8 @@ Rules any agent (or human) working in this repository must follow.
 | Audio output (optional) | `cpal` | Apache-2.0 |
 | Editor UI (optional) | `eframe` / `egui` on `wgpu` | MIT/Apache-2.0 |
 | File dialog in the editor | `rfd` | MIT |
-| SoundFont playback (optional) | `rustysynth` | MIT |
+| SoundFont playback (optional) | `oxisynth` (with its `oxisynth-reverb`, `oxisynth-chorus` and `soundfont`) | LGPL-2.1 (`soundfont`: MIT) |
+| SF3 Ogg Vorbis samples (with `oxisynth`) | `lewton`, `ogg` | MIT/Apache-2.0, BSD-3-Clause |
 | CLAP hosting (optional) | `clack-host` | MIT/Apache-2.0 |
 | MIDI input (optional) | `midir` | MIT |
 | VST3 hosting (optional) | `vst3-host` | MIT |

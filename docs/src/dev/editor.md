@@ -179,46 +179,65 @@ cargo run --release --features gui,audio,sf2 --bin rocktamed-edit -- song.med
 ```
 
 A SoundFont instrument is a slot of its own kind, beside samples and MIDI: it plays a patch from
-an `.sf2` with [RustySynth](https://github.com/sinshu/rustysynth), mixed with the samples. It is
-not a MIDI instrument and has no channel, so any number of them play side by side, each its own
-font or the same one, and none takes a channel from the MIDI instruments. *+ SoundFont…* in the
-instrument list, or *make SoundFont…* on an empty slot, asks for the font and starts at its first
-patch, named after it. The window then has the font, with *change…*, and *patch*: the font's
-presets by bank, program and name. A font file is read once however many slots play it.
+an `.sf2` or `.sf3` with [OxiSynth](https://github.com/PolyMeilex/oxisynth), a pure-Rust port of
+FluidSynth, mixed with the samples. It is not a MIDI instrument and has no channel, so any number
+of them play side by side, each its own font or the same one, and none takes a channel from the
+MIDI instruments. *+ SoundFont…* in the instrument list, or *make SoundFont…* on an empty slot,
+asks for the font and starts at its first patch, named after it. A font file is read once however
+many slots play it; each slot has a synth of its own, made when its font is chosen and kept
+while the editor runs, so opening the audio stream does not read the font again.
 
-The player sends a SoundFont slot's notes to that slot's font alone, tagged with the slot rather
+The player sends a SoundFont slot's notes to that slot's synth alone, tagged with the slot rather
 than put on a channel, and nothing of them enters the MIDI stream — that stays exactly what
 `Player_midi` sends. The key is the MED note plus 23, transposes included, so C-3 is key 48: the
-key a keyboard plays C-3 with, so a keyboard plays the font at the keys pressed. Velocity is made
-from the volume as for a MIDI note, once, when the note starts. A note ends at the track's next
-note, at a note-off, and when playing stops. MED has no such instrument: in the module the slot
-is empty, and OctaMED plays the song without it.
+key a keyboard plays C-3 with, so a keyboard plays the font at the keys pressed. (A MIDI
+instrument keeps OctaMED's own mapping, the note less one, so C-3 is key 24: the breakbeat slices
+of `ultrakill.sf2`, from key 48 up, are silent there and play here.) Velocity is made from the
+volume as for a MIDI note, once, when the note starts. A note ends at the track's next note, at a
+note-off, and when playing stops. OxiSynth, like FluidSynth, takes events at the start of its next
+64-frame block, so a note starts up to 64 frames — 1.5 ms at 44.1 kHz — after the frame it was
+sent on. MED has no such instrument: in the module the slot is empty, and OctaMED plays the song
+without it.
 
-The panel follows the layout of [Polyphone](https://github.com/davy7125/polyphone)'s plugin
-(credited in the README): the font's name and path across the top, with **Gain**, **Open…** and
-a menu of the last five fonts opened, and **Panic**, which silences everything at once; the
-patches down the left, by bank, program and name; and beside them
+### The panel
 
-- **Tuning** — the reference pitch, A4 from 415.3 to 466.2 Hz (RustySynth's fine tune reaches a
-  semitone either way), and the transposition, which is the instrument's own.
-- **Velocity** — a curve, drawn as velocity in against out, from harder (-4) through straight (0)
-  to softer (4): the velocity raised to 2^(curve/2). Under it the instrument's volume, which the
+Laid out after [Polyphone](https://github.com/davy7125/polyphone)'s plugin (credited in the
+README). Across the top, the font's name and path, a **Gain** knob in dB, **Open…** and ▾, the
+last five fonts opened. Down the left, the patches by bank, program and name. Beside them:
+
+- **Tuning** — the reference pitch, A4 from 400 to 480 Hz, and the transposition, which is the
+  instrument's own.
+- **Velocity** — the curve, drawn as velocity in against out, from harder through straight to
+  softer: the velocity raised to 2^(curve/2), -4 to 4. Beside it the instrument's volume, which
   velocity is made from.
-- **Reverb** and **Chorus** — on or off, and the send level (controllers 91 and 93).
+- **Temperaments and scales** — on or off, a temperament, and the tonality it is turned to, with
+  one octave of keys showing what it does to each, in cents. Equal, Pythagorean, just intonation,
+  quarter-comma meantone, Werckmeister III, Kirnberger III and Vallotti, each twelve offsets from
+  equal temperament taken from the published tables, not from anything of OctaMED's. Tuning and
+  temperament together are one table of 128 keys, given to OxiSynth as a key tuning.
+- **Reverb** — on or off; level, size, width and damping.
+- **Chorus** — on or off; level, depth and frequency.
 
-The keyboard along the bottom of the window plays it. What Polyphone's plugin has and this does
-not, because RustySynth gives no hold on it: temperaments and scales, the reverb's size, width
-and damping and the chorus's depth and frequency (fixed inside RustySynth), velocity to filter
-cutoff, and the voice count. Its "16 channels" and MPE modes do not apply: a SoundFont instrument
-is one slot.
+**Panic**, at the bottom, silences everything at once. The keyboard along the bottom of the
+window plays the instrument. Knobs turn by dragging up and down, or take a number typed under
+them. Changes are heard as soon as the mouse is let go: the stream is reopened then, not on every
+frame of a drag, which would stutter. A tone that is all defaults is not written; otherwise the
+sidecar has a `tone` line for the slot. Reverb and chorus are each slot's own, since each slot has
+its own synth.
 
-Changes are heard as soon as the mouse is let go: the stream is reopened then, not on every frame
-of a drag, which would stutter. A tone that is all defaults is not written; otherwise the sidecar
-has a `tone` line for the slot.
+What Polyphone's plugin has and this does not: the velocity-to-filter-cutoff curve and its choice
+between the SoundFont 2.01 and 2.04 default, which OxiSynth fixes at 2.04; the voice and CPU
+count, which it does not report; and its "16 channels" and MPE modes, which do not apply to an
+instrument that is one slot. Nor its sfz and DLS import yet (PLAN.md).
 
-A sample header pointing outside a font's sample data would make RustySynth refuse the whole font;
-it is silenced instead, the status line names it, and the rest plays. `Trance.sf2` has one,
-`*Crash5`, which its "Rev.&Norm. Cymbals" preset plays: that preset comes out all but silent.
+A font is the same through OxiSynth as through RustySynth, which played it before, only on
+average: 0 dB is set to match RustySynth over the twelve sounding presets of the two first test
+fonts, and preset by preset the two ran from 0.65 to 2.1 times each other, each synth reading a
+font's attenuation and filters its own way.
+
+A sample header pointing outside a font's sample data would make the font unreadable; it is
+silenced instead, the status line names it, and the rest plays. `Trance.sf2` has one, `*Crash5`,
+which its "Rev.&Norm. Cymbals" preset plays alone: that preset is silent.
 
 ## MIDI instruments
 
@@ -244,14 +263,15 @@ one.
 ## The sidecar
 
 The MMD format has no place for a SoundFont or a plugin, and a module saved by Rocktamed has to
-stay one OctaMED opens. So the SoundFont instruments (slot, bank, program, font; and gain, A4 in tenths of a hertz,
-velocity curve, reverb and chorus on a `tone` line), what each MIDI
+stay one OctaMED opens. So the SoundFont instruments (slot, bank, program, font; and on a `tone` line, gain, A4 in tenths
+of a hertz, velocity curve, temperament on, temperament, tonality, reverb on, level, size, width,
+damping, chorus on, level, depth, frequency), what each MIDI
 slot plays through, and the track colours are saved beside the song, in
 `song.med.instruments`, one line each:
 
 ```text
 sf2 05 0 12 /Users/me/fonts/Piano.sf2
-tone 05 -6 4400 2 40 0
+tone 05 -6 4400 2 1 4 2 1 30 60 0 0 0 20 40 0
 vst3 06
 color 3 2
 ```
@@ -328,7 +348,7 @@ on its root key, and in GeneticFailure.sf2 SONAR has that on 72, "Samples" on 48
 Choir" on 78. Three rounds of moving the mapping by an octave to suit one preset were three
 rounds of getting it wrong for the next one.
 
-A preset is also silent outside the keys it has samples for, and RustySynth does not stretch the
+A preset is also silent outside the keys it has samples for, and the synth does not stretch the
 nearest sample to cover the gap. TS-10's GRAN-PIANO has one sample per key from 36 to 96, so on
 it key 48, which sends 36, is the piano's lowest note and everything under it is silent. That is
 the font, not the mapping.

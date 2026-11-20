@@ -63,38 +63,134 @@ enum End {
     End,
 }
 
-/// A titled box, as the plugin groups its controls.
+/// A titled box, as the plugin groups its controls, with an on/off switch in the title when
+/// `on` is given.
 #[cfg(feature = "sf2")]
-fn group(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+fn group(
+    ui: &mut egui::Ui,
+    title: &str,
+    on: Option<&mut bool>,
+    body: impl FnOnce(&mut egui::Ui, bool),
+) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.label(egui::RichText::new(title).strong());
-        body(ui);
+        let enabled = ui
+            .horizontal(|ui| {
+                ui.label(egui::RichText::new(title).strong());
+                match on {
+                    Some(on) => {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            switch(ui, on);
+                        });
+                        *on
+                    }
+                    None => true,
+                }
+            })
+            .inner;
+        ui.add_enabled_ui(enabled, |ui| body(ui, enabled));
     });
 }
 
-/// A send, reverb's or chorus's: on and off, and its level when on.
+/// An on/off switch, as the plugin's group titles have.
 #[cfg(feature = "sf2")]
-fn send(ui: &mut egui::Ui, level: &mut u8) {
-    let mut on = *level > 0;
-    if ui.checkbox(&mut on, "on").changed() {
-        *level = if on { 40 } else { 0 };
+fn switch(ui: &mut egui::Ui, on: &mut bool) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 16.0), egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
     }
-    if on {
-        ui.add(egui::Slider::new(level, 1..=127).text("level"));
+    let visuals = ui.visuals();
+    let track = if *on {
+        visuals.selection.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 8.0, track);
+    let x = if *on {
+        rect.right() - 8.0
+    } else {
+        rect.left() + 8.0
+    };
+    painter.circle_filled(egui::pos2(x, rect.center().y), 6.0, egui::Color32::WHITE);
+}
+
+/// A knob: drag up or down to turn it, with its value written under it, editable, and a label.
+/// True when it moved.
+#[cfg(feature = "sf2")]
+fn knob(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    decimals: usize,
+    suffix: &str,
+    label: &str,
+) -> bool {
+    let (lo, hi) = (*range.start(), *range.end());
+    let before = *value;
+    ui.vertical(|ui| {
+        ui.set_width(64.0);
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::drag());
+        if response.dragged() {
+            *value = (*value - response.drag_delta().y * (hi - lo) / 150.0).clamp(lo, hi);
+        }
+        if response.hovered() || response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        let painter = ui.painter_at(rect.expand(2.0));
+        let centre = rect.center();
+        let radius = rect.width() / 2.0 - 4.0;
+        let at = |t: f32| {
+            // From the bottom left round over the top to the bottom right: 270 degrees.
+            let angle = std::f32::consts::PI * (0.75 + 1.5 * t);
+            centre + radius * egui::vec2(angle.cos(), angle.sin())
+        };
+        let arc = |from: f32, to: f32| -> Vec<egui::Pos2> {
+            (0..=32)
+                .map(|i| at(from + (to - from) * i as f32 / 32.0))
+                .collect()
+        };
+        let visuals = ui.visuals();
+        let t = ((*value - lo) / (hi - lo)).clamp(0.0, 1.0);
+        painter.add(egui::Shape::line(
+            arc(0.0, 1.0),
+            egui::Stroke::new(6.0, visuals.widgets.inactive.bg_fill),
+        ));
+        painter.add(egui::Shape::line(
+            arc(0.0, t),
+            egui::Stroke::new(6.0, visuals.selection.bg_fill),
+        ));
+        painter.circle_filled(at(t), 6.0, egui::Color32::WHITE);
+        ui.add(
+            egui::DragValue::new(value)
+                .range(range)
+                .fixed_decimals(decimals)
+                .suffix(suffix),
+        );
+        ui.label(label);
+    });
+    *value != before
+}
+
+/// [`knob`] for a setting kept as a whole percentage.
+#[cfg(feature = "sf2")]
+fn percent_knob(ui: &mut egui::Ui, value: &mut u8, label: &str) {
+    let mut v = *value as f32;
+    if knob(ui, &mut v, 0.0..=100.0, 0, "", label) {
+        *value = v.round() as u8;
     }
 }
 
 /// The velocity curve, drawn as velocity in against velocity out.
 #[cfg(feature = "sf2")]
 fn velocity_curve(ui: &mut egui::Ui, curve: i8) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 96.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 72.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
     let points: Vec<egui::Pos2> = (0..=127u8)
         .step_by(4)
         .chain([127])
         .map(|v| {
-            let out = rocktamed::sf2::curve(v, curve) as f32 / 127.0;
+            let out = rocktamed::tone::curve(v, curve) as f32 / 127.0;
             egui::pos2(
                 rect.left() + v as f32 / 127.0 * rect.width(),
                 rect.bottom() - out * rect.height(),
@@ -105,6 +201,63 @@ fn velocity_curve(ui: &mut egui::Ui, curve: i8) {
         points,
         egui::Stroke::new(1.5, ui.visuals().selection.bg_fill),
     ));
+}
+
+/// Note names, for the tonality and the temperament's keys.
+#[cfg(feature = "sf2")]
+const NOTES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+
+/// One octave of keys with what the temperament does to each, in cents, as the plugin draws it:
+/// the black keys' above the white keys'.
+#[cfg(feature = "sf2")]
+fn temperament_keys(ui: &mut egui::Ui, temperament: u8, tonality: u8) {
+    let offsets = rocktamed::tone::TEMPERAMENTS
+        .get(temperament as usize)
+        .map_or([0.0; 12], |t| t.1);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(252.0, 52.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let white = rect.width() / 7.0;
+    let font = egui::FontId::proportional(10.0);
+    let whites = [0usize, 2, 4, 5, 7, 9, 11];
+    let blacks = [(1usize, 0usize), (3, 1), (6, 3), (8, 4), (10, 5)];
+    let cents = |class: usize| offsets[(class + 12 - tonality as usize % 12) % 12];
+    let text = |c: f32| {
+        if c == 0.0 {
+            "0".to_string()
+        } else {
+            format!("{c:+.1}")
+        }
+    };
+    for (i, class) in whites.iter().enumerate() {
+        let r = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + i as f32 * white, rect.top()),
+            egui::vec2(white - 1.0, rect.height()),
+        );
+        painter.rect_filled(r, 2.0, egui::Color32::from_gray(235));
+        painter.text(
+            egui::pos2(r.center().x, r.bottom() - 8.0),
+            egui::Align2::CENTER_CENTER,
+            text(cents(*class)),
+            font.clone(),
+            egui::Color32::from_gray(40),
+        );
+    }
+    for (class, after) in blacks {
+        let r = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + (after as f32 + 0.6) * white, rect.top()),
+            egui::vec2(white * 0.8, rect.height() * 0.55),
+        );
+        painter.rect_filled(r, 2.0, egui::Color32::from_gray(30));
+        painter.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            text(cents(class)),
+            font.clone(),
+            egui::Color32::from_gray(230),
+        );
+    }
 }
 
 /// Frames of a sample the editor can cut, or none: mono 8- or 16-bit PCM only.
@@ -871,7 +1024,7 @@ impl Editor {
     #[cfg(feature = "sf2")]
     pub(super) fn pick_font(&mut self, slot: usize, fresh: bool) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("SoundFont", &["sf2", "SF2"])
+            .add_filter("SoundFont", &["sf2", "SF2", "sf3", "SF3"])
             .pick_file()
         else {
             return;
@@ -927,9 +1080,9 @@ impl Editor {
         self.idle();
     }
 
-    /// A SoundFont instrument, laid out after Polyphone's plugin: the font and its gain across
-    /// the top, the patches down the left, and tuning, velocity, reverb and chorus beside them.
-    /// The keyboard is the window's own, along the bottom.
+    /// A SoundFont instrument, laid out after Polyphone's plugin: the font, its gain and Open…
+    /// across the top; the patches down the left; tuning, velocity, temperament, reverb and
+    /// chorus beside them. The keyboard is the window's own, along the bottom.
     #[cfg(feature = "sf2")]
     fn soundfont_panel(
         &mut self,
@@ -954,10 +1107,6 @@ impl Editor {
                 ui.label(egui::RichText::new(path).weak().small());
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                panic = ui
-                    .button("Panic")
-                    .on_hover_text("silence every note now")
-                    .clicked();
                 ui.menu_button("▾", |ui| {
                     if self.settings.recent_fonts.is_empty() {
                         ui.label("no recent SoundFonts");
@@ -971,15 +1120,16 @@ impl Editor {
                             ui.close();
                         }
                     }
-                });
+                })
+                .response
+                .on_hover_text("recent SoundFonts");
                 if ui.button("Open…").clicked() {
                     open = Some(None);
                 }
-                ui.add(
-                    egui::Slider::new(&mut t.gain, -40..=12)
-                        .suffix(" dB")
-                        .text("Gain"),
-                );
+                let mut gain = t.gain as f32;
+                if knob(ui, &mut gain, -40.0..=12.0, 1, " dB", "Gain") {
+                    t.gain = gain.round() as i8;
+                }
             });
         });
         ui.separator();
@@ -991,12 +1141,16 @@ impl Editor {
         let mut picked = None;
         let mut transpose = settings.transpose;
         let mut volume = settings.volume;
+        let footer = 28.0;
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(260.0);
+                ui.horizontal(|ui| {
+                    let _ = ui.selectable_label(true, "One instrument");
+                });
                 egui::ScrollArea::vertical()
                     .id_salt("patches")
-                    .max_height(ui.available_height())
+                    .max_height((ui.available_height() - footer).max(120.0))
                     .show(ui, |ui| {
                         for p in &presets {
                             let on = p.bank == bank && p.program == program;
@@ -1014,52 +1168,125 @@ impl Editor {
                 self.window.shown_patch = Some((slot, bank, program));
             });
             ui.vertical(|ui| {
-                group(ui, "Tuning", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Reference pitch A4 =");
-                        let mut hz = t.pitch as f32 / 10.0;
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut hz)
-                                    .range(415.3..=466.2)
-                                    .speed(0.1)
-                                    .fixed_decimals(1)
-                                    .suffix(" Hz"),
-                            )
-                            .changed()
-                        {
-                            t.pitch = (hz * 10.0).round() as u16;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Transposition");
-                        ui.add(egui::DragValue::new(&mut transpose).range(-24..=24))
-                            .on_hover_text("semitones added to every note this instrument plays");
-                    });
-                });
-                group(ui, "Velocity", |ui| {
-                    ui.horizontal(|ui| {
-                        velocity_curve(ui, t.curve);
-                        ui.vertical(|ui| {
-                            ui.add(egui::Slider::new(&mut t.curve, -4..=4).text("curve"))
-                                .on_hover_text("above 0 softer, below it harder");
-                            ui.add(egui::Slider::new(&mut volume, 0..=64).text("volume"))
+                ui.horizontal_top(|ui| {
+                    group(ui, "Tuning", None, |ui, _| {
+                        ui.horizontal(|ui| {
+                            ui.label("Reference pitch A4 =");
+                            let mut hz = t.pitch as f32 / 10.0;
+                            let mut moved = ui
+                                .add(
+                                    egui::DragValue::new(&mut hz)
+                                        .range(400.0..=480.0)
+                                        .speed(0.1)
+                                        .fixed_decimals(1)
+                                        .suffix(" Hz"),
+                                )
+                                .changed();
+                            if ui.small_button("-").clicked() {
+                                hz = (hz - 0.1).max(400.0);
+                                moved = true;
+                            }
+                            if ui.small_button("+").clicked() {
+                                hz = (hz + 0.1).min(480.0);
+                                moved = true;
+                            }
+                            if moved {
+                                t.pitch = (hz * 10.0).round() as u16;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Transposition");
+                            ui.add(egui::DragValue::new(&mut transpose).range(-24..=24))
                                 .on_hover_text(
-                                    "the instrument's volume, which velocity is made from",
+                                    "semitones added to every note this instrument plays",
                                 );
                         });
                     });
+                    group(ui, "Velocity", None, |ui, _| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label("Curve");
+                                velocity_curve(ui, t.curve);
+                                ui.add(egui::Slider::new(&mut t.curve, -4..=4).show_value(false))
+                                    .on_hover_text("left harder, right softer");
+                            });
+                            ui.vertical(|ui| {
+                                ui.label("Volume");
+                                ui.add(egui::DragValue::new(&mut volume).range(0..=64))
+                                    .on_hover_text(
+                                        "the instrument's volume, which velocity is made from",
+                                    );
+                            });
+                        });
+                    });
                 });
-                ui.horizontal_top(|ui| {
-                    group(ui, "Reverb", |ui| send(ui, &mut t.reverb));
-                    group(ui, "Chorus", |ui| send(ui, &mut t.chorus));
-                });
-                ui.label(
-                    egui::RichText::new(
-                        "Not a MIDI instrument: its notes go to its own font, on no channel.",
-                    )
-                    .weak(),
+                group(
+                    ui,
+                    "Temperaments and scales",
+                    Some(&mut t.temper),
+                    |ui, _| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                let names = rocktamed::tone::TEMPERAMENTS;
+                                egui::ComboBox::from_id_salt("temperament")
+                                    .width(200.0)
+                                    .selected_text(names[t.temperament as usize % names.len()].0)
+                                    .show_ui(ui, |ui| {
+                                        for (i, (name, _)) in names.iter().enumerate() {
+                                            ui.selectable_value(&mut t.temperament, i as u8, *name);
+                                        }
+                                    });
+                                ui.horizontal(|ui| {
+                                    ui.label("Tonality");
+                                    egui::ComboBox::from_id_salt("tonality")
+                                        .width(48.0)
+                                        .selected_text(NOTES[t.tonality as usize % 12])
+                                        .show_ui(ui, |ui| {
+                                            for (i, name) in NOTES.iter().enumerate() {
+                                                ui.selectable_value(
+                                                    &mut t.tonality,
+                                                    i as u8,
+                                                    *name,
+                                                );
+                                            }
+                                        });
+                                });
+                            });
+                            temperament_keys(ui, t.temperament, t.tonality);
+                        });
+                    },
                 );
+                ui.horizontal_top(|ui| {
+                    group(ui, "Reverb", Some(&mut t.reverb), |ui, _| {
+                        ui.horizontal(|ui| {
+                            percent_knob(ui, &mut t.reverb_level, "Level");
+                            percent_knob(ui, &mut t.reverb_size, "Size");
+                            percent_knob(ui, &mut t.reverb_width, "Width");
+                            percent_knob(ui, &mut t.reverb_damping, "Damping");
+                        });
+                    });
+                    group(ui, "Chorus", Some(&mut t.chorus), |ui, _| {
+                        ui.horizontal(|ui| {
+                            percent_knob(ui, &mut t.chorus_level, "Level");
+                            percent_knob(ui, &mut t.chorus_depth, "Depth");
+                            percent_knob(ui, &mut t.chorus_frequency, "Frequency");
+                        });
+                    });
+                });
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Not a MIDI instrument: its notes go to its own font, on no channel.",
+                )
+                .weak(),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                panic = ui
+                    .button("Panic")
+                    .on_hover_text("silence every note now")
+                    .clicked();
             });
         });
 
