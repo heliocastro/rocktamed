@@ -188,7 +188,10 @@ slot uses. What is on the other end of the channel is picked in the instrument w
 - **SoundFont** — asks for an `.sf2`, and plays the slot through it with
   [RustySynth](https://github.com/sinshu/rustysynth), mixed with the samples. *patch* lists the
   font's presets by bank, program and name. Every slot can have a font of its own; one font file
-  is read once however many slots play it.
+  is read once however many slots play it. A sample header pointing outside the font's sample data
+  would make RustySynth refuse the whole font; it is silenced instead, the status line names it,
+  and the rest plays. `Trance.sf2` has one, `*Crash5`, which its "Rev.&Norm. Cymbals" preset
+  plays: that preset comes out all but silent.
 - **VST3** — the loaded plugin (below). One plugin plays every VST3 slot for now.
 - **MIDI device** — not yet: a MIDI port on the machine is next.
 

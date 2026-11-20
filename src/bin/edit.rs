@@ -586,8 +586,15 @@ impl Editor {
     #[cfg(feature = "sf2")]
     fn font(&mut self, path: &str) -> Option<&Font> {
         if !self.fonts.contains_key(path) {
-            match rocktamed::sf2::load(path) {
-                Ok(font) => {
+            match rocktamed::sf2::load_checked(path) {
+                Ok((font, silenced)) => {
+                    if !silenced.is_empty() {
+                        self.status = format!(
+                            "{path}: broken sample{} silenced: {}",
+                            if silenced.len() == 1 { "" } else { "s" },
+                            silenced.join(", ")
+                        );
+                    }
                     let presets = rocktamed::sf2::presets(&font);
                     self.fonts.insert(path.to_string(), Font { font, presets });
                 }
