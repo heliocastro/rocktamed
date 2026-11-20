@@ -194,6 +194,28 @@ from the volume as for a MIDI note, once, when the note starts. A note ends at t
 note, at a note-off, and when playing stops. MED has no such instrument: in the module the slot
 is empty, and OctaMED plays the song without it.
 
+The panel follows the layout of [Polyphone](https://github.com/davy7125/polyphone)'s plugin
+(credited in the README): the font's name and path across the top, with **Gain**, **Open…** and
+a menu of the last five fonts opened, and **Panic**, which silences everything at once; the
+patches down the left, by bank, program and name; and beside them
+
+- **Tuning** — the reference pitch, A4 from 415.3 to 466.2 Hz (RustySynth's fine tune reaches a
+  semitone either way), and the transposition, which is the instrument's own.
+- **Velocity** — a curve, drawn as velocity in against out, from harder (-4) through straight (0)
+  to softer (4): the velocity raised to 2^(curve/2). Under it the instrument's volume, which the
+  velocity is made from.
+- **Reverb** and **Chorus** — on or off, and the send level (controllers 91 and 93).
+
+The keyboard along the bottom of the window plays it. What Polyphone's plugin has and this does
+not, because RustySynth gives no hold on it: temperaments and scales, the reverb's size, width
+and damping and the chorus's depth and frequency (fixed inside RustySynth), velocity to filter
+cutoff, and the voice count. Its "16 channels" and MPE modes do not apply: a SoundFont instrument
+is one slot.
+
+Changes are heard as soon as the mouse is let go: the stream is reopened then, not on every frame
+of a drag, which would stutter. A tone that is all defaults is not written; otherwise the sidecar
+has a `tone` line for the slot.
+
 A sample header pointing outside a font's sample data would make RustySynth refuse the whole font;
 it is silenced instead, the status line names it, and the rest plays. `Trance.sf2` has one,
 `*Crash5`, which its "Rev.&Norm. Cymbals" preset plays: that preset comes out all but silent.
@@ -222,12 +244,14 @@ one.
 ## The sidecar
 
 The MMD format has no place for a SoundFont or a plugin, and a module saved by Rocktamed has to
-stay one OctaMED opens. So the SoundFont instruments (slot, bank, program, font), what each MIDI
+stay one OctaMED opens. So the SoundFont instruments (slot, bank, program, font; and gain, A4 in tenths of a hertz,
+velocity curve, reverb and chorus on a `tone` line), what each MIDI
 slot plays through, and the track colours are saved beside the song, in
 `song.med.instruments`, one line each:
 
 ```text
 sf2 05 0 12 /Users/me/fonts/Piano.sf2
+tone 05 -6 4400 2 40 0
 vst3 06
 color 3 2
 ```

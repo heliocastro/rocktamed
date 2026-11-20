@@ -200,10 +200,16 @@ pub struct Transport {
     /// Song tracks silenced by mute and solo, one bit each, read by every callback so a change
     /// is heard while the song plays.
     pub silenced: Arc<AtomicU64>,
-    /// The SoundFont instruments: each one's slot (0-based), font, bank and program. Read when a
-    /// stream opens.
+    /// The SoundFont instruments: each one's slot (0-based), font, bank, program and tone. Read
+    /// when a stream opens.
     #[cfg(feature = "sf2")]
-    pub fonts: Vec<(u8, Arc<rocktamed::sf2::SoundFont>, u8, u8)>,
+    pub fonts: Vec<(
+        u8,
+        Arc<rocktamed::sf2::SoundFont>,
+        u8,
+        u8,
+        rocktamed::sf2::Tone,
+    )>,
     /// A VST3 instrument, kept loaded across streams: loading one takes seconds. It plays the
     /// channels in `vst_channels`.
     #[cfg(feature = "vst3")]
@@ -366,8 +372,16 @@ impl Transport {
         let mut fonts = self
             .fonts
             .iter()
-            .map(|(slot, font, bank, program)| {
-                rocktamed::sf2::Synth::for_slot(font, config.sample_rate(), *slot, *bank, *program)
+            .map(|(slot, font, bank, program, tone)| {
+                let mut synth = rocktamed::sf2::Synth::for_slot(
+                    font,
+                    config.sample_rate(),
+                    *slot,
+                    *bank,
+                    *program,
+                )?;
+                synth.set_tone(*tone);
+                Ok(synth)
             })
             .collect::<Result<Vec<_>, String>>()?;
         #[cfg(feature = "sf2")]

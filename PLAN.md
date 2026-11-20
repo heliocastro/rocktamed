@@ -364,6 +364,15 @@ result is handed over for testing before step 2 starts.
    the font and patch, and the track colours. Not done: volume changes during a note, pitch
    commands, and the MIDI commands (`0x3x` and the rest) on SoundFont slots.
    MIDI instruments keep *plays through*: nothing, VST3, and next a MIDI device.
+   **The SoundFont panel, after Polyphone's plugin — done (2026-11-20).** Gain, Open… and recent
+   fonts, Panic, the patch list, reference pitch and transposition, velocity curve, reverb and
+   chorus sends, kept per slot on a sidecar `tone` line; credited in the README. Left out,
+   because RustySynth does not expose them: temperaments, reverb size/width/damping, chorus
+   depth/frequency, velocity to filter cutoff, the voice count. **Formats still to do**, each with
+   real files to test against in `assets/` first, all converted to an SF2 image in memory for
+   RustySynth: **sf3** (SF2 with Ogg Vorbis samples; needs a Vorbis decoder — `lewton`, MIT/Apache,
+   pure Rust, would be the dependency to justify), **sfz** (a text format over WAV/FLAC/Ogg
+   samples; WAV is already read by `import`) and **DLS** (RIFF, PCM; the closest to SF2).
 3. **MIDI device:** list the host's MIDI outputs, choose one. A third `midi::Voice`, sending
    bytes out through `midir` (already a dependency of `midi-input`) rather than synthesising.
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per

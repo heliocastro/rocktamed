@@ -12,6 +12,7 @@
 //!
 //! ```text
 //! sf2 05 0 12 /Users/me/fonts/Piano.sf2
+//! tone 05 -6 4400 2 40 0
 //! vst3 06
 //! color 3 2
 //! ```
@@ -38,6 +39,32 @@ pub struct Sidecar {
     pub dests: BTreeMap<usize, Dest>,
     /// By track: an index into the editor's track colours.
     pub colors: BTreeMap<usize, u8>,
+    /// By slot: how a SoundFont instrument plays beyond its patch, where it is not the default.
+    pub tones: BTreeMap<usize, Tone>,
+}
+
+/// A SoundFont instrument's gain, tuning, velocity curve, reverb and chorus: the editor's copy of
+/// `rocktamed::sf2::Tone`, which exists only when built with `sf2`. Written as
+/// `tone <slot> <gain dB> <A4 in tenths of Hz> <curve> <reverb> <chorus>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tone {
+    pub gain: i8,
+    pub pitch: u16,
+    pub curve: i8,
+    pub reverb: u8,
+    pub chorus: u8,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Tone {
+            gain: 0,
+            pitch: 4400,
+            curve: 0,
+            reverb: 0,
+            chorus: 0,
+        }
+    }
 }
 
 /// The sidecar of the module at `module`.
@@ -49,6 +76,7 @@ impl Sidecar {
     pub fn parse(text: &str) -> Self {
         let mut out = Sidecar::default();
         for line in text.lines() {
+            // Five at most, so a path, last, keeps its spaces.
             let mut words = line.splitn(5, ' ');
             let slot = |w: Option<&str>| {
                 usize::from_str_radix(w?, 16)
@@ -74,6 +102,27 @@ impl Sidecar {
                             program: program & 0x7F,
                         },
                     );
+                }
+                Some("tone") => {
+                    let Some(slot) = slot(words.next()) else {
+                        continue;
+                    };
+                    let numbers: Vec<i32> = words
+                        .flat_map(|w| w.split(' '))
+                        .filter_map(|w| w.parse().ok())
+                        .collect();
+                    if let [gain, pitch, curve, reverb, chorus] = numbers[..] {
+                        out.tones.insert(
+                            slot,
+                            Tone {
+                                gain: gain.clamp(-40, 12) as i8,
+                                pitch: pitch.clamp(4153, 4662) as u16,
+                                curve: curve.clamp(-4, 4) as i8,
+                                reverb: reverb.clamp(0, 127) as u8,
+                                chorus: chorus.clamp(0, 127) as u8,
+                            },
+                        );
+                    }
                 }
                 Some("vst3") => {
                     if let Some(slot) = slot(words.next()) {
@@ -105,6 +154,19 @@ impl Sidecar {
                     program,
                 } => out += &format!("sf2 {:02X} {bank} {program} {path}\n", slot + 1),
                 Dest::Vst3 => out += &format!("vst3 {:02X}\n", slot + 1),
+            }
+        }
+        for (slot, t) in &self.tones {
+            if *t != Tone::default() {
+                out += &format!(
+                    "tone {:02X} {} {} {} {} {}\n",
+                    slot + 1,
+                    t.gain,
+                    t.pitch,
+                    t.curve,
+                    t.reverb,
+                    t.chorus
+                );
             }
         }
         for (track, color) in &self.colors {
@@ -161,9 +223,20 @@ mod tests {
         );
         sidecar.dests.insert(62, Dest::Vst3);
         sidecar.colors.insert(3, 2);
+        sidecar.tones.insert(
+            4,
+            Tone {
+                gain: -6,
+                pitch: 4320,
+                curve: 2,
+                reverb: 40,
+                chorus: 0,
+            },
+        );
         let text = sidecar.format();
         assert_eq!(
-            text, "sf2 05 8 12 /fonts/Grand Piano.sf2\nvst3 3F\ncolor 3 2\n",
+            text,
+            "sf2 05 8 12 /fonts/Grand Piano.sf2\nvst3 3F\ntone 05 -6 4320 2 40 0\ncolor 3 2\n",
             "slots as the tracker shows them"
         );
         assert_eq!(Sidecar::parse(&text), sidecar);
