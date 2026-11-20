@@ -192,6 +192,9 @@ pub struct Transport {
     /// Notes from the on-screen keyboard. A ring of their own, because a ring takes one writer
     /// and the UI is not the MIDI thread.
     pub screen: Arc<Live>,
+    /// Where each live voice is in its sample, `slot << 32 | frame`, or `u64::MAX` for none:
+    /// stored once per callback, loaded by the instrument window to draw it.
+    voices: Arc<[AtomicU64; rocktamed::replay::JAM_VOICES]>,
     /// The SoundFont the MIDI instruments play through, if one is loaded, and the bank each MIDI
     /// channel takes its programs from. Read when playback starts.
     #[cfg(feature = "sf2")]
@@ -280,12 +283,25 @@ impl Transport {
         self.stream.is_some()
     }
 
+    /// The frames the live voices playing `slot` (1-based) have reached in its sample.
+    pub fn sounding(&self, slot: u8) -> Vec<usize> {
+        self.voices
+            .iter()
+            .map(|v| v.load(Ordering::Relaxed))
+            .filter(|v| *v != u64::MAX && (v >> 32) as u8 == slot)
+            .map(|v| (v & 0xFFFF_FFFF) as usize)
+            .collect()
+    }
+
     pub fn playhead(&self) -> Option<Playhead> {
         unpack(self.head.load(Ordering::Relaxed))
     }
 
     pub fn stop(&mut self) {
         self.stream = None;
+        for voice in self.voices.iter() {
+            voice.store(u64::MAX, Ordering::Relaxed);
+        }
         self.head.store(IDLE, Ordering::Relaxed);
     }
 
@@ -309,6 +325,7 @@ impl Transport {
         }
         let live = Arc::clone(&self.live);
         let screen = Arc::clone(&self.screen);
+        let voices = Arc::clone(&self.voices);
         #[cfg(feature = "vst3")]
         let plugin = self.plugin.clone();
         #[cfg(feature = "vst3")]
@@ -381,6 +398,14 @@ impl Transport {
                         }
                     }
                     done += run;
+                }
+                for (voice, at) in voices.iter().zip(player.jam_positions()) {
+                    voice.store(
+                        at.map_or(u64::MAX, |(slot, frame)| {
+                            (slot as u64) << 32 | frame.min(u32::MAX as usize) as u64
+                        }),
+                        Ordering::Relaxed,
+                    );
                 }
                 // One store per callback: the UI wants where playback is, not every tick it passed.
                 head.store(

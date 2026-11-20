@@ -30,12 +30,30 @@ pub struct Window {
     /// The frames selected, start before end, and where the drag making it began.
     pub selection: Option<(usize, usize)>,
     anchor: Option<usize>,
+    /// The loop end being dragged on the waveform, if one is.
+    grab: Option<End>,
     /// What was last cut or copied: 8- or 16-bit PCM, converted on paste into the other.
     clipboard: Option<SampleData>,
     /// The key the mouse holds down on the on-screen keyboard.
     mouse_key: Option<u8>,
     /// Computer keys held down, and the MIDI key each one plays.
     pub held: Vec<(egui::Key, u8)>,
+}
+
+/// An end of the loop, as the waveform lets it be dragged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Start,
+    End,
+}
+
+impl Window {
+    /// A loop end is being dragged: the stream waits for the drop to be reopened, rather than
+    /// cutting out on every frame of the drag.
+    #[cfg(feature = "audio")]
+    pub fn dragging(&self) -> bool {
+        self.grab.is_some()
+    }
 }
 
 /// Frames of a sample the editor can cut, or none: mono 8- or 16-bit PCM only.
@@ -122,7 +140,10 @@ pub fn splice(
 /// The MIDI key the on-screen keyboard and the piano rows start at, for the editor's octave:
 /// octave 3 starts on key 48, which plays C-3.
 fn base_key(octave: u8) -> u8 {
-    octave.saturating_mul(12).saturating_add(12).min(127 - 24)
+    octave
+        .saturating_mul(12)
+        .saturating_add(12)
+        .min(127 - (KEYS - 1))
 }
 
 /// Semitone to white-key index, and whether the key is black.
@@ -141,11 +162,14 @@ const LAYOUT: [(u8, bool); 12] = [
     (6, false),
 ];
 
-/// Two octaves and the C above them.
-const KEYS: u8 = 25;
+/// How near a loop end, in points, the pointer has to be to drag it.
+const GRAB: f32 = 6.0;
+
+/// Three octaves and the C above them.
+const KEYS: u8 = 37;
 
 fn key_rect(rect: egui::Rect, semitone: u8) -> egui::Rect {
-    let whites = 15.0;
+    let whites = (KEYS / 12 * 7 + 1) as f32;
     let w = rect.width() / whites;
     let (white, black) = LAYOUT[(semitone % 12) as usize];
     let x = rect.left() + ((semitone / 12) as f32 * 7.0 + white as f32) * w;
@@ -597,7 +621,48 @@ impl Editor {
         let frame_at = |x: f32| {
             (((x - rect.left()) / rect.width()).clamp(0.0, 1.0) * n as f32).round() as usize
         };
-        if let Some(pos) = response.interact_pointer_pos() {
+        let x_of = |frame: usize| rect.left() + frame as f32 / n.max(1) as f32 * rect.width();
+        // The loop's ends, in words, and where they are drawn.
+        let ends = (settings.loop_len > 1).then(|| {
+            let start = settings.loop_start as usize;
+            (start, start + settings.loop_len as usize)
+        });
+        let near = |x: f32| -> Option<End> {
+            let (start, end) = ends?;
+            let (ds, de) = ((x - x_of(start * per)).abs(), (x - x_of(end * per)).abs());
+            match (ds <= GRAB, de <= GRAB) {
+                (true, true) if de < ds => Some(End::End),
+                (true, _) => Some(End::Start),
+                (_, true) => Some(End::End),
+                _ => None,
+            }
+        };
+        if let Some(pos) = response.hover_pos() {
+            if self.window.grab.is_some() || near(pos.x).is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+        }
+        if response.drag_started() {
+            self.window.grab = response.interact_pointer_pos().and_then(|p| near(p.x));
+        }
+        if let (Some(pos), Some(grab), Some((start, end))) =
+            (response.interact_pointer_pos(), self.window.grab, ends)
+        {
+            // Snapped to words, and never shorter than the two words a loop needs.
+            let word = (frame_at(pos.x) / per).min(n / per);
+            let (start, end) = match grab {
+                End::Start => (word.min(end.saturating_sub(2)), end),
+                End::End => (start, word.max(start + 2).min(n / per)),
+            };
+            if let (Ok(s), Ok(l)) = (u16::try_from(start), u16::try_from(end - start)) {
+                if l > 1 && (s, l) != (settings.loop_start, settings.loop_len) {
+                    self.set_instrument(slot, "loop", |i| {
+                        i.loop_start = s;
+                        i.loop_len = l;
+                    });
+                }
+            }
+        } else if let Some(pos) = response.interact_pointer_pos() {
             let at = frame_at(pos.x);
             if response.drag_started() || response.clicked() {
                 self.window.anchor = Some(at);
@@ -608,8 +673,29 @@ impl Editor {
         }
         if response.drag_stopped() {
             self.window.anchor = None;
+            if self.window.grab.take().is_some() {
+                #[cfg(feature = "audio")]
+                self.idle();
+            }
+        }
+        // Where the keys held on this slot are sounding in it, redrawn while they do.
+        #[cfg(feature = "audio")]
+        let sounding = self.transport.sounding(slot as u8 + 1);
+        #[cfg(not(feature = "audio"))]
+        let sounding = Vec::new();
+        if !sounding.is_empty() {
+            ui.ctx().request_repaint();
         }
         draw_wave(ui, rect, sample, n, self.window.selection, settings, per);
+        let painter = ui.painter_at(rect);
+        let play = egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 200, 120));
+        for frame in sounding.into_iter().filter(|f| *f <= n) {
+            let x = x_of(frame);
+            painter.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                play,
+            );
+        }
     }
 
     /// The SoundFont loader that used to sit in the tracker's side panel. Step 2 of Phase 7 gives
@@ -636,7 +722,7 @@ impl Editor {
         });
     }
 
-    /// Two octaves from the editor's octave, played with the mouse.
+    /// Three octaves from the editor's octave, played with the mouse.
     pub(super) fn virtual_keyboard(&mut self, ui: &mut egui::Ui) {
         let base = base_key(self.octave);
         ui.horizontal(|ui| {
@@ -830,11 +916,11 @@ mod tests {
     #[test]
     fn the_keyboard_starts_on_the_octave_and_hits_black_keys_first() {
         assert_eq!(base_key(3), 48, "C-3 is MIDI key 48");
-        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(150.0, 60.0));
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(220.0, 60.0));
         // White keys are 10 wide; C# sits over the C/D edge, in the top part only.
         assert_eq!(key_at(rect, egui::pos2(10.0, 10.0)), Some(1));
         assert_eq!(key_at(rect, egui::pos2(12.0, 50.0)), Some(2), "below it, D");
         assert_eq!(key_at(rect, egui::pos2(2.0, 50.0)), Some(0));
-        assert_eq!(key_at(rect, egui::pos2(145.0, 50.0)), Some(24), "the top C");
+        assert_eq!(key_at(rect, egui::pos2(215.0, 50.0)), Some(36), "the top C");
     }
 }

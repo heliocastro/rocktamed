@@ -328,13 +328,19 @@ A sampled slot has the sample editor, in the manner of OctaMED's:
 - *cut*, *copy*, *paste* and *delete*. Paste replaces the selection, or goes in at it when it is
   empty, and converts between 8 and 16 bits. Each is one undo.
 - The loop, in words as the file keeps it (two frames of an 8-bit sample, one of a 16-bit one):
-  on or off, start and length, or *loop selection*. An edit before the loop moves it with the
+  on or off, start and length, or *loop selection*, which makes the selected range the loop. Its
+  two ends are also handles on the waveform: dragging one moves it, snapped to words and never
+  closer than two words to the other, and a drag is one undo. An edit before the loop moves it with the
   sound, one inside it stretches it, and one across either end drops it.
 
 Only mono 8- and 16-bit PCM is cut. Stereo, multi-octave and synthetic samples show their kind and
 keep their settings editable; their data is left alone.
 
-Along the bottom is a keyboard of two octaves from the current octave. The mouse plays it, and so
+While a key plays the slot, a green line on the waveform shows where in the sample each voice
+is, round the loop and all. The audio thread stores it once per callback, one atomic per live
+voice, and the window redraws only while one is sounding.
+
+Along the bottom is a keyboard of three octaves from the current octave. The mouse plays it, and so
 do the tracker's piano rows (`ZSXDCVGBHNJM`, `QWERTYU`) while the window shows, with the number
 keys picking the octave. They play the current slot, through whatever it plays through, without
 entering anything into a block. A name being typed keeps its letters. The window keeps the audio

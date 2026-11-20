@@ -2022,7 +2022,7 @@ impl eframe::App for Editor {
                 self.instrument_window(ui);
                 // The keyboard plays a copy of the module; give it the new settings.
                 #[cfg(feature = "audio")]
-                if self.instrument_state() != before {
+                if self.instrument_state() != before && !self.window.dragging() {
                     self.idle();
                 }
             });
