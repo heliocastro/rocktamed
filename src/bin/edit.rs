@@ -167,6 +167,7 @@ struct Parts {
     annotation: Option<String>,
     /// What each MIDI slot plays through: the sidecar's, not the module's, but undone with it.
     dests: std::collections::BTreeMap<usize, sidecar::Dest>,
+    tones: std::collections::BTreeMap<usize, sidecar::Tone>,
 }
 
 /// A sample slot, before and after a load.
@@ -271,6 +272,8 @@ struct Editor {
     colors: [Option<u8>; 64],
     /// What each MIDI slot (0-based) plays through, from the song's sidecar.
     dests: std::collections::BTreeMap<usize, sidecar::Dest>,
+    /// How each SoundFont instrument plays beyond its patch, from the sidecar.
+    tones: std::collections::BTreeMap<usize, sidecar::Tone>,
     /// What is playing is one block, looped, rather than the song.
     block_only: bool,
     /// Where in the play order the song starts: where it was last stopped, or the entry picked
@@ -317,6 +320,7 @@ impl Editor {
             solo: 0,
             colors: [None; 64],
             dests: Default::default(),
+            tones: Default::default(),
             block_only: false,
             from: 0,
             sequence_seen: None,
@@ -333,17 +337,12 @@ impl Editor {
 
     /// Everything the instrument panel can change that the keyboard would play differently.
     #[cfg(feature = "audio")]
-    fn instrument_state(
-        &self,
-    ) -> (
-        Vec<rocktamed::mmd::Instrument>,
-        Vec<rocktamed::mmd::InstrumentExt>,
-        std::collections::BTreeMap<usize, sidecar::Dest>,
-    ) {
+    fn instrument_state(&self) -> InstrumentState {
         (
             self.module.song.instruments.clone(),
             self.module.instrument_ext.clone(),
             self.dests.clone(),
+            self.tones.clone(),
         )
     }
 
@@ -370,7 +369,15 @@ impl Editor {
                 .into_iter()
                 .filter_map(|(slot, path, bank, program)| {
                     let font = std::sync::Arc::clone(&self.font(&path)?.font);
-                    Some((slot as u8, font, bank, program))
+                    let t = self.tones.get(&slot).copied().unwrap_or_default();
+                    let tone = rocktamed::sf2::Tone {
+                        gain: t.gain,
+                        pitch: t.pitch,
+                        curve: t.curve,
+                        reverb: t.reverb,
+                        chorus: t.chorus,
+                    };
+                    Some((slot as u8, font, bank, program, tone))
                 })
                 .collect();
         }
@@ -899,6 +906,7 @@ impl Editor {
             ..Default::default()
         };
         self.dests.remove(&slot);
+        self.tones.remove(&slot);
         self.instrument = slot as u8 + 1;
         #[cfg(feature = "audio")]
         self.idle();
@@ -1242,6 +1250,7 @@ impl Editor {
             name: self.module.name.clone(),
             annotation: self.module.annotation.clone(),
             dests: self.dests.clone(),
+            tones: self.tones.clone(),
         }
     }
 
@@ -1297,6 +1306,7 @@ impl Editor {
         self.module.name = parts.name;
         self.module.annotation = parts.annotation;
         self.dests = parts.dests;
+        self.tones = parts.tones;
         if let Some((slot, data)) = sample {
             let samples = &mut self.module.samples;
             if samples.len() <= slot {
@@ -1494,6 +1504,7 @@ impl Editor {
             sidecar::Sidecar::load(&self.path)
         };
         self.dests = sidecar.dests;
+        self.tones = sidecar.tones;
         self.colors = [None; 64];
         for (track, color) in sidecar.colors {
             self.colors[track] = Some(color % TRACK_COLORS.len() as u8);
@@ -1503,6 +1514,7 @@ impl Editor {
     fn sidecar(&self) -> sidecar::Sidecar {
         sidecar::Sidecar {
             dests: self.dests.clone(),
+            tones: self.tones.clone(),
             colors: self
                 .colors
                 .iter()
@@ -1672,6 +1684,15 @@ fn tint(under: egui::Color32, color: u8) -> egui::Color32 {
     let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * TINT).round() as u8;
     egui::Color32::from_rgb(mix(under.r(), r), mix(under.g(), g), mix(under.b(), b))
 }
+
+/// Everything the instrument window can change that the keyboard would play differently.
+#[cfg(feature = "audio")]
+type InstrumentState = (
+    Vec<rocktamed::mmd::Instrument>,
+    Vec<rocktamed::mmd::InstrumentExt>,
+    std::collections::BTreeMap<usize, sidecar::Dest>,
+    std::collections::BTreeMap<usize, sidecar::Tone>,
+);
 
 /// What a start asks for.
 #[cfg(feature = "audio")]
@@ -2369,10 +2390,19 @@ impl eframe::App for Editor {
                 #[cfg(feature = "audio")]
                 let before = self.instrument_state();
                 self.instrument_window(ui);
-                // The keyboard plays a copy of the module; give it the new settings.
+                // The keyboard plays a copy of the module; give it the new settings — once the
+                // mouse is let go, so dragging a slider or a loop end does not reopen the stream
+                // on every frame of the drag.
                 #[cfg(feature = "audio")]
-                if self.instrument_state() != before && !self.window.dragging() {
-                    self.idle();
+                {
+                    if self.instrument_state() != before {
+                        self.window.restart = true;
+                    }
+                    let held = ui.ctx().input(|i| i.pointer.any_down());
+                    if self.window.restart && !held {
+                        self.window.restart = false;
+                        self.idle();
+                    }
                 }
             });
             return;

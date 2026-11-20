@@ -25,6 +25,8 @@ pub struct Settings {
     pub audio_output: Option<String>,
     /// Its name, for the toolbar, which cannot list every device each frame to find it.
     pub audio_output_name: Option<String>,
+    /// SoundFonts opened, most recent first.
+    pub recent_fonts: Vec<String>,
 }
 
 impl Settings {
@@ -40,6 +42,9 @@ impl Settings {
                 Some(("audio-output", id)) => settings.audio_output = Some(id.to_string()),
                 Some(("audio-output-name", name)) => {
                     settings.audio_output_name = Some(name.to_string())
+                }
+                Some(("recent-sf2", path)) if settings.recent_fonts.len() < RECENT => {
+                    settings.recent_fonts.push(path.to_string())
                 }
                 _ => {}
             }
@@ -64,7 +69,18 @@ impl Settings {
         if let Some(name) = &self.audio_output_name {
             out += &format!("audio-output-name {name}\n");
         }
+        for path in &self.recent_fonts {
+            out += &format!("recent-sf2 {path}\n");
+        }
         out
+    }
+
+    /// Put `path` at the top of the recent SoundFonts, once, as [`Settings::opened`] does songs.
+    #[cfg_attr(not(feature = "sf2"), allow(dead_code))]
+    pub fn font_opened(&mut self, path: &str) {
+        self.recent_fonts.retain(|p| p != path);
+        self.recent_fonts.insert(0, path.to_string());
+        self.recent_fonts.truncate(RECENT);
     }
 
     /// Put `path` at the top of the recent list, once, and drop what falls off the end.
@@ -119,6 +135,7 @@ mod tests {
         settings.vst3 = Some("/Library/Audio/Plug-Ins/VST3/Mini V3.vst3".into());
         settings.audio_output = Some("coreaudio:BuiltInSpeakerDevice".into());
         settings.audio_output_name = Some("MacBook Pro Speakers".into());
+        settings.font_opened("/fonts/Activate.sf2");
         assert_eq!(Settings::parse(&settings.format()), settings);
     }
 

@@ -32,6 +32,15 @@ Normative specifications live in `docs/src/spec/` — start with the
 [MMD format](docs/src/spec/mmd-format.md). How each fact was established, and what is still
 unproven, is in `docs/src/re/`.
 
+## Credits
+
+The SoundFont instrument panel in the editor takes its layout and its set of controls — the
+font and its gain across the top, the patches down the left, tuning, velocity, reverb and chorus
+beside them, a keyboard below — from the plugin of
+[Polyphone](https://github.com/davy7125/polyphone), the soundfont editor by Davy Triponney
+(GPL-3.0). Only the idea is taken: no Polyphone code is used, and the sound comes from
+[RustySynth](https://github.com/sinshu/rustysynth).
+
 ## Contributing
 
 Read [`AGENTS.md`](AGENTS.md) first — it is short, and it is binding for humans and agents alike.

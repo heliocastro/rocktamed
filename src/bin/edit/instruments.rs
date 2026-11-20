@@ -14,6 +14,8 @@ use eframe::egui;
 use rocktamed::mmd::{Instrument, Sample, SampleData};
 
 use super::sidecar::Dest;
+#[cfg(feature = "sf2")]
+use super::sidecar::Tone;
 use super::Editor;
 
 /// What a MIDI slot plays through, as the window offers it.
@@ -40,6 +42,12 @@ pub struct Window {
     anchor: Option<usize>,
     /// The loop end being dragged on the waveform, if one is.
     grab: Option<End>,
+    /// An edit changed what the keyboard plays; the stream is reopened once the mouse is up.
+    #[cfg(feature = "audio")]
+    pub restart: bool,
+    /// The patch the list last scrolled to, so it scrolls once per patch and not every frame.
+    #[cfg(feature = "sf2")]
+    shown_patch: Option<(usize, u8, u8)>,
     /// What was last cut or copied: 8- or 16-bit PCM, converted on paste into the other.
     clipboard: Option<SampleData>,
     /// The key the mouse holds down on the on-screen keyboard.
@@ -55,13 +63,48 @@ enum End {
     End,
 }
 
-impl Window {
-    /// A loop end is being dragged: the stream waits for the drop to be reopened, rather than
-    /// cutting out on every frame of the drag.
-    #[cfg(feature = "audio")]
-    pub fn dragging(&self) -> bool {
-        self.grab.is_some()
+/// A titled box, as the plugin groups its controls.
+#[cfg(feature = "sf2")]
+fn group(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.label(egui::RichText::new(title).strong());
+        body(ui);
+    });
+}
+
+/// A send, reverb's or chorus's: on and off, and its level when on.
+#[cfg(feature = "sf2")]
+fn send(ui: &mut egui::Ui, level: &mut u8) {
+    let mut on = *level > 0;
+    if ui.checkbox(&mut on, "on").changed() {
+        *level = if on { 40 } else { 0 };
     }
+    if on {
+        ui.add(egui::Slider::new(level, 1..=127).text("level"));
+    }
+}
+
+/// The velocity curve, drawn as velocity in against velocity out.
+#[cfg(feature = "sf2")]
+fn velocity_curve(ui: &mut egui::Ui, curve: i8) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 96.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+    let points: Vec<egui::Pos2> = (0..=127u8)
+        .step_by(4)
+        .chain([127])
+        .map(|v| {
+            let out = rocktamed::sf2::curve(v, curve) as f32 / 127.0;
+            egui::pos2(
+                rect.left() + v as f32 / 127.0 * rect.width(),
+                rect.bottom() - out * rect.height(),
+            )
+        })
+        .collect();
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(1.5, ui.visuals().selection.bg_fill),
+    ));
 }
 
 /// Frames of a sample the editor can cut, or none: mono 8- or 16-bit PCM only.
@@ -273,6 +316,7 @@ impl Editor {
             name.clear();
         }
         self.dests.remove(&slot);
+        self.tones.remove(&slot);
         self.window.selection = None;
         self.record_sample(before, None, Some((slot, old, None)));
         self.status = format!("instrument {:02X} removed", slot + 1);
@@ -512,6 +556,16 @@ impl Editor {
             self.record(before, Some(format!("instrument name {slot}")));
         }
 
+        if let Some((path, bank, program)) = &font {
+            #[cfg(feature = "sf2")]
+            self.soundfont_panel(ui, slot, settings, path, *bank, *program);
+            #[cfg(not(feature = "sf2"))]
+            {
+                let _ = (bank, program);
+                ui.label(format!("{path}: built without sf2, so it plays nothing"));
+            }
+            return;
+        }
         ui.horizontal(|ui| {
             let mut volume = settings.volume;
             ui.label("volume");
@@ -535,16 +589,6 @@ impl Editor {
 
         if settings.is_midi() {
             self.midi_instrument(ui, slot, settings);
-            return;
-        }
-        if let Some((path, bank, program)) = font {
-            #[cfg(feature = "sf2")]
-            self.font_patch(ui, slot, &path, bank, program);
-            #[cfg(not(feature = "sf2"))]
-            {
-                let _ = (bank, program);
-                ui.label(format!("{path}: built without sf2, so it plays nothing"));
-            }
             return;
         }
         let Some(sample) = sample else {
@@ -721,10 +765,7 @@ impl Editor {
         }
         if response.drag_stopped() {
             self.window.anchor = None;
-            if self.window.grab.take().is_some() {
-                #[cfg(feature = "audio")]
-                self.idle();
-            }
+            self.window.grab = None;
         }
         // Where the keys held on this slot are sounding in it, redrawn while they do.
         #[cfg(feature = "audio")]
@@ -835,10 +876,17 @@ impl Editor {
         else {
             return;
         };
-        let path = super::sidecar::absolute(&path);
+        self.use_font(slot, super::sidecar::absolute(&path), fresh);
+    }
+
+    /// [`Editor::pick_font`] for a font already chosen, from the dialog or the recent list.
+    #[cfg(feature = "sf2")]
+    fn use_font(&mut self, slot: usize, path: String, fresh: bool) {
         let Some(first) = self.font(&path).and_then(|f| f.presets.first().cloned()) else {
             return;
         };
+        self.settings.font_opened(&path);
+        self.remember();
         let before = self.parts();
         if fresh {
             self.take_slot(slot, 0);
@@ -859,44 +907,162 @@ impl Editor {
         self.record(before, None);
     }
 
-    /// A SoundFont instrument's font, and the patch it plays from it, by bank, program and name.
+    /// Set a SoundFont instrument's tone; a drag is one undo.
     #[cfg(feature = "sf2")]
-    fn font_patch(&mut self, ui: &mut egui::Ui, slot: usize, path: &str, bank: u8, program: u8) {
+    fn set_tone(&mut self, slot: usize, tone: Tone) {
+        let before = self.parts();
+        if tone == Tone::default() {
+            self.tones.remove(&slot);
+        } else {
+            self.tones.insert(slot, tone);
+        }
+        self.record(before, Some(format!("tone {slot}")));
+    }
+
+    /// Silence everything now: the stream is closed and opened again.
+    #[cfg(feature = "sf2")]
+    fn panic(&mut self) {
+        self.transport.stop();
+        self.block_only = false;
+        self.idle();
+    }
+
+    /// A SoundFont instrument, laid out after Polyphone's plugin: the font and its gain across
+    /// the top, the patches down the left, and tuning, velocity, reverb and chorus beside them.
+    /// The keyboard is the window's own, along the bottom.
+    #[cfg(feature = "sf2")]
+    fn soundfont_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        slot: usize,
+        settings: Instrument,
+        path: &str,
+        bank: u8,
+        program: u8,
+    ) {
+        let tone = self.tones.get(&slot).copied().unwrap_or_default();
+        let mut t = tone;
+        let mut open = None;
+        let mut panic = false;
         ui.horizontal(|ui| {
-            ui.label("SoundFont");
-            ui.label(
-                std::path::Path::new(path)
-                    .file_name()
-                    .map_or(path.into(), |n| n.to_string_lossy().into_owned()),
-            )
-            .on_hover_text(path);
-            if ui.button("change…").clicked() {
-                self.pick_font(slot, false);
-            }
+            ui.vertical(|ui| {
+                ui.heading(
+                    std::path::Path::new(path)
+                        .file_name()
+                        .map_or(path.into(), |n| n.to_string_lossy().into_owned()),
+                );
+                ui.label(egui::RichText::new(path).weak().small());
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                panic = ui
+                    .button("Panic")
+                    .on_hover_text("silence every note now")
+                    .clicked();
+                ui.menu_button("▾", |ui| {
+                    if self.settings.recent_fonts.is_empty() {
+                        ui.label("no recent SoundFonts");
+                    }
+                    for recent in &self.settings.recent_fonts {
+                        let name = std::path::Path::new(recent)
+                            .file_name()
+                            .map_or(recent.clone(), |n| n.to_string_lossy().into_owned());
+                        if ui.button(name).on_hover_text(recent).clicked() {
+                            open = Some(Some(recent.clone()));
+                            ui.close();
+                        }
+                    }
+                });
+                if ui.button("Open…").clicked() {
+                    open = Some(None);
+                }
+                ui.add(
+                    egui::Slider::new(&mut t.gain, -40..=12)
+                        .suffix(" dB")
+                        .text("Gain"),
+                );
+            });
         });
+        ui.separator();
+
         let Some(presets) = self.font(path).map(|f| f.presets.clone()) else {
             ui.label("the font did not load: it plays nothing");
             return;
         };
-        let current = presets
-            .iter()
-            .find(|p| p.bank == bank && p.program == program)
-            .map_or_else(|| format!("bank {bank}, program {program}"), super::label);
         let mut picked = None;
-        ui.horizontal(|ui| {
-            ui.label("patch");
-            egui::ComboBox::from_id_salt("patch")
-                .width(280.0)
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    for p in &presets {
-                        let on = p.bank == bank && p.program == program;
-                        if ui.selectable_label(on, super::label(p)).clicked() {
-                            picked = Some((p.bank, p.program));
+        let mut transpose = settings.transpose;
+        let mut volume = settings.volume;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(260.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("patches")
+                    .max_height(ui.available_height())
+                    .show(ui, |ui| {
+                        for p in &presets {
+                            let on = p.bank == bank && p.program == program;
+                            let text = egui::RichText::new(super::label(p))
+                                .font(egui::FontId::monospace(super::CELL - 1.0));
+                            let response = ui.selectable_label(on, text);
+                            if on && self.window.shown_patch != Some((slot, bank, program)) {
+                                response.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            if response.clicked() {
+                                picked = Some((p.bank, p.program));
+                            }
                         }
-                    }
+                    });
+                self.window.shown_patch = Some((slot, bank, program));
+            });
+            ui.vertical(|ui| {
+                group(ui, "Tuning", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Reference pitch A4 =");
+                        let mut hz = t.pitch as f32 / 10.0;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut hz)
+                                    .range(415.3..=466.2)
+                                    .speed(0.1)
+                                    .fixed_decimals(1)
+                                    .suffix(" Hz"),
+                            )
+                            .changed()
+                        {
+                            t.pitch = (hz * 10.0).round() as u16;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Transposition");
+                        ui.add(egui::DragValue::new(&mut transpose).range(-24..=24))
+                            .on_hover_text("semitones added to every note this instrument plays");
+                    });
                 });
+                group(ui, "Velocity", |ui| {
+                    ui.horizontal(|ui| {
+                        velocity_curve(ui, t.curve);
+                        ui.vertical(|ui| {
+                            ui.add(egui::Slider::new(&mut t.curve, -4..=4).text("curve"))
+                                .on_hover_text("above 0 softer, below it harder");
+                            ui.add(egui::Slider::new(&mut volume, 0..=64).text("volume"))
+                                .on_hover_text(
+                                    "the instrument's volume, which velocity is made from",
+                                );
+                        });
+                    });
+                });
+                ui.horizontal_top(|ui| {
+                    group(ui, "Reverb", |ui| send(ui, &mut t.reverb));
+                    group(ui, "Chorus", |ui| send(ui, &mut t.chorus));
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Not a MIDI instrument: its notes go to its own font, on no channel.",
+                    )
+                    .weak(),
+                );
+            });
         });
+
         if let Some((bank, program)) = picked {
             self.set_dest(
                 slot,
@@ -907,7 +1073,23 @@ impl Editor {
                 }),
             );
         }
-        ui.label("Not a MIDI instrument: its notes go to its own font, on no channel.");
+        if transpose != settings.transpose {
+            self.set_instrument(slot, "transpose", |i| i.transpose = transpose);
+        }
+        if volume != settings.volume {
+            self.set_instrument(slot, "volume", |i| i.volume = volume);
+        }
+        if t != tone {
+            self.set_tone(slot, t);
+        }
+        match open {
+            Some(None) => self.pick_font(slot, false),
+            Some(Some(recent)) => self.use_font(slot, recent, false),
+            None => {}
+        }
+        if panic {
+            self.panic();
+        }
     }
 
     /// The preset as a number, for a slot with no font to name it from: 1 to 128, the program

@@ -155,6 +155,54 @@ pub struct Synth {
     /// The instrument slot this font plays, when it is one slot's own; none plays the MIDI
     /// stream, every channel of it.
     slot: Option<u8>,
+    /// The velocity curve, see [`curve`].
+    curve: i8,
+}
+
+/// The settings a SoundFont instrument plays with beyond its patch: the controls of Polyphone's
+/// plugin that RustySynth can carry out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tone {
+    /// Gain in dB, on RustySynth's own level.
+    pub gain: i8,
+    /// The pitch of A4, in tenths of a hertz: 4400 is 440 Hz. RustySynth's fine tune reaches a
+    /// semitone either way, so 415.3 to 466.2 Hz.
+    pub pitch: u16,
+    /// The velocity curve, -4 to 4: see [`curve`].
+    pub curve: i8,
+    /// Reverb and chorus sends, 0-127 (controllers 91 and 93); 0 is off.
+    pub reverb: u8,
+    pub chorus: u8,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Tone {
+            gain: 0,
+            pitch: 4400,
+            curve: 0,
+            reverb: 0,
+            chorus: 0,
+        }
+    }
+}
+
+/// A velocity through the curve: 0 is straight, above it softer (velocity to the power of 2^(c/2),
+/// so 4 is the square of the square), below it harder. A note stays a note: never below 1.
+pub fn curve(velocity: u8, curve: i8) -> u8 {
+    if velocity == 0 || curve == 0 {
+        return velocity;
+    }
+    let power = 2f32.powf(curve as f32 / 2.0);
+    let v = (velocity.min(127) as f32 / 127.0).powf(power) * 127.0;
+    (v.round() as u8).clamp(1, 127)
+}
+
+/// The fine tune that puts A4 at `pitch` tenths of a hertz, as a 14-bit RPN 1 value: 8192 is
+/// none, and 8192 more or less is a semitone.
+pub fn fine_tune(pitch: u16) -> u16 {
+    let semitones = 12.0 * (pitch.max(1) as f32 / 4400.0).log2();
+    (8192.0 + semitones * 8192.0).round().clamp(0.0, 16383.0) as u16
 }
 
 impl Synth {
@@ -168,7 +216,31 @@ impl Synth {
             right: vec![0.0; SCRATCH],
             frame: 0,
             slot: None,
+            curve: 0,
         })
+    }
+
+    /// Play with `tone`: gain, tuning, velocity curve, reverb and chorus. On a slot's own synth,
+    /// whose notes all come on channel 0.
+    pub fn set_tone(&mut self, tone: Tone) {
+        // RustySynth's level is 0.5 out of the box: that is 0 dB here.
+        self.synth
+            .set_master_volume(0.5 * 10f32.powf(tone.gain as f32 / 20.0));
+        let fine = fine_tune(tone.pitch);
+        for (controller, value) in [
+            (101, 0),
+            (100, 1),
+            (6, (fine >> 7) as i32),
+            (38, (fine & 0x7F) as i32),
+            // RPN null, so a stray data entry changes nothing.
+            (101, 127),
+            (100, 127),
+            (91, tone.reverb.min(127) as i32),
+            (93, tone.chorus.min(127) as i32),
+        ] {
+            self.synth.process_midi_message(0, 0xB0, controller, value);
+        }
+        self.curve = tone.curve;
     }
 
     /// A synth that is instrument `slot`'s own (0-based): it plays that slot's notes only (see
@@ -236,8 +308,13 @@ impl Synth {
             }
         }
         let data = |i: usize| rest.get(i).copied().unwrap_or(0) as i32;
+        let second = if command == 0x90 {
+            curve(data(1) as u8, self.curve) as i32
+        } else {
+            data(1)
+        };
         self.synth
-            .process_midi_message(channel as i32, command as i32, data(0), data(1));
+            .process_midi_message(channel as i32, command as i32, data(0), second);
     }
 }
 
@@ -425,6 +502,74 @@ mod tests {
         let mut module = crate::replay::tests::midi_module();
         module.blocks[0].notes[0] = Note::default();
         module
+    }
+
+    #[test]
+    fn the_curve_bends_velocity_and_keeps_its_ends() {
+        assert_eq!(curve(64, 0), 64, "straight");
+        assert_eq!(curve(127, 4), 127, "the top stays");
+        assert_eq!(curve(1, 4), 1, "a note stays a note");
+        assert_eq!(curve(0, 4), 0, "and a release a release");
+        assert!(curve(64, 2) < 64 && curve(64, -2) > 64, "softer and harder");
+        assert_eq!(curve(64, 2), 32, "squared: half is a quarter");
+    }
+
+    #[test]
+    fn the_reference_pitch_is_a_fine_tune() {
+        assert_eq!(fine_tune(4400), 8192, "440 Hz is no tuning");
+        assert_eq!(fine_tune(4662), 16383, "a semitone up is the top");
+        assert_eq!(fine_tune(4153), 0, "a semitone down the bottom");
+        assert_eq!(fine_tune(4320), 5590, "432 Hz: 31.8 cents flat");
+    }
+
+    /// The reference pitch moves the note: A4 at 466.2 Hz is a semitone up.
+    #[test]
+    fn the_reference_pitch_moves_the_note() {
+        let rate = 44_100;
+        let crossings = |pitch: u16| {
+            let mut module = song();
+            module.song.instruments[0].midi_channel = 0;
+            let mut player = Player::new(module, rate);
+            player.set_font_slots(1);
+            // One held note, so there is a long steady tone to count.
+            player.stop();
+            player.jam_on(60, 37, 1, 127);
+            let mut synth = Synth::for_slot(&loaded(4), rate, 0, 0, 4).unwrap();
+            synth.set_tone(Tone {
+                pitch,
+                ..Tone::default()
+            });
+            let mut out = vec![0.0f32; 40_000 * 2];
+            crate::midi::render(&mut player, &mut out, &mut [&mut synth]);
+            let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+            left.windows(2)
+                .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+                .count() as f32
+        };
+        let ratio = crossings(4662) / crossings(4400);
+        assert!((ratio - 1.0595).abs() < 0.01, "{ratio}");
+    }
+
+    /// Gain is a level: -6 dB is half as loud.
+    #[test]
+    fn gain_scales_the_output() {
+        let rate = 44_100;
+        let peak = |gain: i8| {
+            let mut module = song();
+            module.song.instruments[0].midi_channel = 0;
+            let mut player = Player::new(module, rate);
+            player.set_font_slots(1);
+            let mut synth = Synth::for_slot(&loaded(4), rate, 0, 0, 4).unwrap();
+            synth.set_tone(Tone {
+                gain,
+                ..Tone::default()
+            });
+            let mut out = vec![0.0f32; 20_000 * 2];
+            crate::midi::render(&mut player, &mut out, &mut [&mut synth]);
+            out.iter().map(|s| s.abs()).fold(0.0f32, f32::max)
+        };
+        let ratio = peak(-6) / peak(0);
+        assert!((ratio - 0.501).abs() < 0.01, "{ratio}");
     }
 
     /// A slot's own font plays that slot's notes, and nothing of the MIDI stream or of any other
