@@ -936,6 +936,17 @@ impl Player {
         track < self.song_tracks.min(64) && self.silenced >> track & 1 != 0
     }
 
+    /// Start the song at `position` in its order, from that block's first line; past the end is
+    /// the beginning. Commands met earlier in the order (a tempo change, say) are not replayed.
+    pub fn start_at(&mut self, position: usize) {
+        self.position = if position < self.order.len() {
+            position
+        } else {
+            0
+        };
+        self.line = 0;
+    }
+
     /// Play one block over and over instead of the song's order, from its first line.
     pub fn play_block(&mut self, block: u16) {
         self.order = vec![block];
@@ -2226,6 +2237,17 @@ pub(crate) mod tests {
         assert!(!first(1), "track 0, the only one with a note, silenced");
         assert!(first(0b10), "track 1 silenced: track 0 plays");
         assert!(first(0));
+    }
+
+    /// Starting part-way into the order plays from that entry's block.
+    #[test]
+    fn a_song_starts_where_it_is_asked_to() {
+        let mut p = audible(44_100);
+        p.order = vec![0, 0, 0];
+        p.start_at(2);
+        assert_eq!(p.playhead().order, 2);
+        p.start_at(7);
+        assert_eq!(p.playhead().order, 0, "past the end is the beginning");
     }
 
     /// Playing a block plays that block, round and round, and nothing else.

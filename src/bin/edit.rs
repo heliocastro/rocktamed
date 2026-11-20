@@ -281,6 +281,9 @@ struct Editor {
     colors: [Option<u8>; 64],
     /// What is playing is one block, looped, rather than the song.
     block_only: bool,
+    /// Where in the play order the song starts: where it was last stopped, or the entry picked
+    /// in the sequence strip.
+    from: usize,
     /// The order position the sequence strip last scrolled to, so it scrolls once per position
     /// rather than holding the strip still against the user.
     sequence_seen: Option<usize>,
@@ -322,6 +325,7 @@ impl Editor {
             solo: 0,
             colors: [None; 64],
             block_only: false,
+            from: 0,
             sequence_seen: None,
             #[cfg(feature = "midi-input")]
             keyboard: {
@@ -501,9 +505,17 @@ impl Editor {
             self.settings.audio_output = self.transport.output.clone();
             self.settings.audio_output_name = device.map(|d| d.name);
             self.remember();
-            // A stream keeps the device it was opened on: reopen it on the new one.
+            // A stream keeps the device it was opened on: reopen it on the new one, at the block
+            // it had reached.
             if self.transport.is_playing() {
-                if let Err(e) = self.transport.play(self.module.clone()) {
+                let started = if self.block_only {
+                    self.transport
+                        .play_block(self.module.clone(), self.block as u16)
+                } else {
+                    let from = self.transport.playhead().map_or(self.from, |h| h.order);
+                    self.transport.play(self.module.clone(), from)
+                };
+                if let Err(e) = started {
                     self.status = format!("cannot play: {e}");
                 }
             } else {
@@ -1022,24 +1034,35 @@ impl Editor {
         }
     }
 
-    /// Start or stop: the song, or with `block` the block on screen, looped. Whatever is playing
-    /// stops, whichever was asked for.
+    /// Start or stop. The song starts at [`Editor::from`]: where it was last stopped, or the
+    /// entry picked in the sequence strip. [`Play::Beginning`] starts it from the top, even over
+    /// a song already playing; otherwise whatever is playing stops, whichever was asked for.
     #[cfg(feature = "audio")]
-    fn toggle(&mut self, block: bool) {
+    fn toggle(&mut self, play: Play) {
         if self.transport.is_playing() {
+            if !self.block_only {
+                if let Some(head) = self.transport.playhead() {
+                    self.from = head.order;
+                }
+            }
             self.transport.stop();
             self.block_only = false;
-            self.idle();
-            return;
+            if play != Play::Beginning {
+                self.idle();
+                return;
+            }
         }
-        let started = if block {
-            self.transport
-                .play_block(self.module.clone(), self.block as u16)
-        } else {
-            self.transport.play(self.module.clone())
+        if play == Play::Beginning {
+            self.from = 0;
+        }
+        let started = match play {
+            Play::Block => self
+                .transport
+                .play_block(self.module.clone(), self.block as u16),
+            Play::Song | Play::Beginning => self.transport.play(self.module.clone(), self.from),
         };
         match started {
-            Ok(()) => self.block_only = block,
+            Ok(()) => self.block_only = play == Play::Block,
             Err(e) => self.status = format!("cannot play: {e}"),
         }
     }
@@ -1082,21 +1105,24 @@ impl Editor {
                                 .blocks
                                 .get(block as usize)
                                 .map_or("", |b| b.name.as_str());
-                            let response = ui
-                                .selectable_label(self.block == block as usize, text)
-                                .on_hover_text(format!("position {i}: block {block:02} {name}"));
+                            let response =
+                                ui.selectable_label(self.from == i, text)
+                                    .on_hover_text(format!(
+                                "position {i}: block {block:02} {name} — click to play from here"
+                            ));
                             if at == Some(i) && self.follow && self.sequence_seen != at {
                                 response.scroll_to_me(Some(egui::Align::Center));
                             }
                             if response.clicked() {
-                                picked = Some(block as usize);
+                                picked = Some((i, block as usize));
                             }
                         }
                     });
                 });
         });
         self.sequence_seen = at;
-        if let Some(block) = picked {
+        if let Some((position, block)) = picked {
+            self.from = position;
             if block < self.module.blocks.len() {
                 self.block = block;
                 self.cursor = Cursor {
@@ -1471,6 +1497,8 @@ impl Editor {
         self.module = module;
         self.path = path;
         self.block = 0;
+        self.from = 0;
+        self.block_only = false;
         self.follow = true;
         self.cursor = Cursor {
             line: 0,
@@ -1639,6 +1667,18 @@ fn tint(under: egui::Color32, color: u8) -> egui::Color32 {
     let [r, g, b] = TRACK_COLORS[color as usize % TRACK_COLORS.len()].1;
     let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * TINT).round() as u8;
     egui::Color32::from_rgb(mix(under.r(), r), mix(under.g(), g), mix(under.b(), b))
+}
+
+/// What a start asks for.
+#[cfg(feature = "audio")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Play {
+    /// The song, from where it stopped or the entry picked.
+    Song,
+    /// The song from its first entry.
+    Beginning,
+    /// The block on screen, looped.
+    Block,
 }
 
 /// The tracks that play nothing: the muted ones, and when any track is soloed, every track that
@@ -1991,14 +2031,22 @@ impl eframe::App for Editor {
         #[cfg(feature = "audio")]
         if !typing {
             use egui::{Key, Modifiers};
-            let (block, song) = root.ctx().input_mut(|i| {
-                // Most specific first: a bare-space match ignores an extra ⌥.
-                let block = i.consume_key(Modifiers::COMMAND, Key::Space)
-                    || i.consume_key(Modifiers::ALT, Key::Space);
-                (block, i.consume_key(Modifiers::NONE, Key::Space))
+            let play = root.ctx().input_mut(|i| {
+                // Most specific first: a bare-space match ignores an extra ⌥ or ⇧.
+                if i.consume_key(Modifiers::COMMAND, Key::Space)
+                    || i.consume_key(Modifiers::ALT, Key::Space)
+                {
+                    Some(Play::Block)
+                } else if i.consume_key(Modifiers::SHIFT, Key::Space) {
+                    Some(Play::Beginning)
+                } else if i.consume_key(Modifiers::NONE, Key::Space) {
+                    Some(Play::Song)
+                } else {
+                    None
+                }
             });
-            if block || song {
-                self.toggle(block);
+            if let Some(play) = play {
+                self.toggle(play);
             }
         }
         let keys: Vec<_> = root.ctx().input(|i| {
@@ -2208,10 +2256,13 @@ impl eframe::App for Editor {
                     let playing = self.transport.is_playing();
                     if ui
                         .button(if playing { "■ stop" } else { "▶ play" })
-                        .on_hover_text("the song, in its play order (space)")
+                        .on_hover_text(
+                            "the song, from where it stopped or the entry picked in the \
+                             sequence (space; shift-space from the beginning)",
+                        )
                         .clicked()
                     {
-                        self.toggle(false);
+                        self.toggle(Play::Song);
                     }
                     if !playing
                         && ui
@@ -2219,7 +2270,7 @@ impl eframe::App for Editor {
                             .on_hover_text("the block on screen, over and over (⌘ or ⌥ + space)")
                             .clicked()
                     {
-                        self.toggle(true);
+                        self.toggle(Play::Block);
                     }
                     ui.checkbox(&mut self.follow, "follow");
                     self.output_picker(ui);
