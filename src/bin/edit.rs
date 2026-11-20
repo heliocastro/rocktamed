@@ -1022,6 +1022,28 @@ impl Editor {
         }
     }
 
+    /// Start or stop: the song, or with `block` the block on screen, looped. Whatever is playing
+    /// stops, whichever was asked for.
+    #[cfg(feature = "audio")]
+    fn toggle(&mut self, block: bool) {
+        if self.transport.is_playing() {
+            self.transport.stop();
+            self.block_only = false;
+            self.idle();
+            return;
+        }
+        let started = if block {
+            self.transport
+                .play_block(self.module.clone(), self.block as u16)
+        } else {
+            self.transport.play(self.module.clone())
+        };
+        match started {
+            Ok(()) => self.block_only = block,
+            Err(e) => self.status = format!("cannot play: {e}"),
+        }
+    }
+
     /// The song's play order as a strip of block numbers. The entry playing is marked, and kept
     /// in view while following; a click shows that block.
     fn sequence(&mut self, ui: &mut egui::Ui) {
@@ -1962,6 +1984,23 @@ impl eframe::App for Editor {
     fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
         // Take the keys before any widget claims them: the grid is the focus of this window, and
         // nothing else in it wants a bare keypress.
+        let typing = root.ctx().egui_wants_keyboard_input();
+        // Space starts and stops the song, ⌘ or ⌥ with it the block (⌘-space is Spotlight's on a
+        // Mac unless it has been freed, hence the second). Taken before any widget sees it, or a
+        // button keeping focus after a click would press itself as well.
+        #[cfg(feature = "audio")]
+        if !typing {
+            use egui::{Key, Modifiers};
+            let (block, song) = root.ctx().input_mut(|i| {
+                // Most specific first: a bare-space match ignores an extra ⌥.
+                let block = i.consume_key(Modifiers::COMMAND, Key::Space)
+                    || i.consume_key(Modifiers::ALT, Key::Space);
+                (block, i.consume_key(Modifiers::NONE, Key::Space))
+            });
+            if block || song {
+                self.toggle(block);
+            }
+        }
         let keys: Vec<_> = root.ctx().input(|i| {
             i.events
                 .iter()
@@ -1977,7 +2016,6 @@ impl eframe::App for Editor {
                 })
                 .collect()
         });
-        let typing = root.ctx().egui_wants_keyboard_input();
         for (key, pressed, modifiers) in keys {
             match key {
                 egui::Key::F1 if pressed => self.show(instruments::Screen::Tracker),
@@ -2170,32 +2208,18 @@ impl eframe::App for Editor {
                     let playing = self.transport.is_playing();
                     if ui
                         .button(if playing { "■ stop" } else { "▶ play" })
-                        .on_hover_text("the song, in its play order")
+                        .on_hover_text("the song, in its play order (space)")
                         .clicked()
                     {
-                        if playing {
-                            self.transport.stop();
-                            self.block_only = false;
-                            self.idle();
-                        } else if let Err(e) = self.transport.play(self.module.clone()) {
-                            eprintln!("cannot play: {e}");
-                        } else {
-                            self.block_only = false;
-                        }
+                        self.toggle(false);
                     }
                     if !playing
                         && ui
                             .button("▶ block")
-                            .on_hover_text("the block on screen, over and over")
+                            .on_hover_text("the block on screen, over and over (⌘ or ⌥ + space)")
                             .clicked()
                     {
-                        match self
-                            .transport
-                            .play_block(self.module.clone(), self.block as u16)
-                        {
-                            Ok(()) => self.block_only = true,
-                            Err(e) => eprintln!("cannot play: {e}"),
-                        }
+                        self.toggle(true);
                     }
                     ui.checkbox(&mut self.follow, "follow");
                     self.output_picker(ui);
