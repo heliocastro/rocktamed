@@ -96,7 +96,11 @@ contrast for text, in the dark theme and the light one. Colours are not saved ye
 the sidecar the SoundFont window brings.
 
 *▶ block* plays the block on screen, round and round, instead of the song. *▶ play* plays the
-song in its order.
+song in its order. **Space** starts the song and stops whatever is playing; **⌥-space** or
+**⌘-space** (Alt or Ctrl off a Mac) does the same with the block. macOS gives ⌘-space to Spotlight
+unless that shortcut is freed in its settings, which is why ⌥ works too. Neither is taken while a
+text field is being typed into, and both are taken before any button sees them, so a button left
+focused by a click does not press itself as well.
 
 The strip above the block is the song's play order, as the player follows it — the sections'
 sequences one after another in `MMD2`/`MMD3`, the one sequence before. Each entry is a block
