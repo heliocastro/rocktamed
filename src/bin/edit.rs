@@ -62,6 +62,14 @@ mod instruments;
 #[path = "edit/sidecar.rs"]
 mod sidecar;
 
+/// The output level the editor plays at unless told otherwise, in dB. The mixer plays at the
+/// original's level, which over 76 corpus modules has a median loudness (RMS) of -21 dBFS, where
+/// music on a Mac sits around -14 to -9: +6 dB brings it most of the way, and the transport's
+/// soft limiter rounds off the peaks that pushes past full scale. Offline renders keep the
+/// original's level.
+#[cfg(feature = "audio")]
+const OUTPUT: i8 = 6;
+
 /// The highest preset the song header can hold: the byte is read sign-extended, so 128 and up
 /// need the extension block's long preset.
 const HEADER_PRESETS: u16 = 127;
@@ -346,6 +354,8 @@ impl Editor {
             },
         };
         editor.load_sidecar();
+        #[cfg(feature = "audio")]
+        editor.transport.set_level(OUTPUT as f32);
         editor
     }
 
@@ -1426,6 +1436,8 @@ impl Editor {
         self.settings_path = path;
         #[cfg(feature = "audio")]
         {
+            self.transport
+                .set_level(self.settings.output.unwrap_or(OUTPUT) as f32);
             self.transport.output = self.settings.audio_output.clone();
             if self.transport.missing() {
                 self.status =
@@ -2338,6 +2350,25 @@ impl eframe::App for Editor {
                     }
                     ui.checkbox(&mut self.follow, "follow");
                     self.output_picker(ui);
+                    let mut db = self.settings.output.unwrap_or(OUTPUT);
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut db)
+                                .range(-24..=24)
+                                .prefix("level ")
+                                .suffix(" dB"),
+                        )
+                        .on_hover_text(
+                            "how loud the editor plays: the original's level is 0 dB, about \
+                             10 dB under what a Mac plays music at; peaks past full scale are \
+                             rounded off. Renders keep the original's level.",
+                        )
+                        .changed()
+                    {
+                        self.settings.output = (db != OUTPUT).then_some(db);
+                        self.remember();
+                        self.transport.set_level(db as f32);
+                    }
                     #[cfg(feature = "midi-input")]
                     {
                         self.midi_picker(ui);
