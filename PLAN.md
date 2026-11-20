@@ -383,6 +383,10 @@ result is handed over for testing before step 2 starts.
    **Formats still to do**, each converted to an SF2 image in memory and each needing real files
    in `assets/` first: **sfz** (a text format over WAV/FLAC/Ogg samples; WAV is already read by
    `import`) and **DLS** (RIFF, PCM; the closest to SF2). sf3 has no test file yet either.
+   **Follow-up (2026-11-20):** the panel's on/off switches sit left of their titles — on the right
+   they stretched the Reverb box and pushed Chorus off the window — and its rows of boxes wrap.
+   The editor plays 6 dB above the original's level by default, with a soft limiter; see "Audio
+   output" in [The editor](docs/src/dev/editor.md).
 3. **MIDI device:** list the host's MIDI outputs, choose one. A third `midi::Voice`, sending
    bytes out through `midir` (already a dependency of `midi-input`) rather than synthesising.
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per

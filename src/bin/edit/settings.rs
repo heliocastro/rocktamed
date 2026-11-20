@@ -27,6 +27,8 @@ pub struct Settings {
     pub audio_output_name: Option<String>,
     /// SoundFonts opened, most recent first.
     pub recent_fonts: Vec<String>,
+    /// The output level in dB, when it has been moved from the editor's default.
+    pub output: Option<i8>,
 }
 
 impl Settings {
@@ -45,6 +47,9 @@ impl Settings {
                 }
                 Some(("recent-sf2", path)) if settings.recent_fonts.len() < RECENT => {
                     settings.recent_fonts.push(path.to_string())
+                }
+                Some(("output", db)) => {
+                    settings.output = db.parse::<i8>().ok().map(|db| db.clamp(-24, 24))
                 }
                 _ => {}
             }
@@ -71,6 +76,9 @@ impl Settings {
         }
         for path in &self.recent_fonts {
             out += &format!("recent-sf2 {path}\n");
+        }
+        if let Some(db) = self.output {
+            out += &format!("output {db}\n");
         }
         out
     }
@@ -136,6 +144,7 @@ mod tests {
         settings.audio_output = Some("coreaudio:BuiltInSpeakerDevice".into());
         settings.audio_output_name = Some("MacBook Pro Speakers".into());
         settings.font_opened("/fonts/Activate.sf2");
+        settings.output = Some(-3);
         assert_eq!(Settings::parse(&settings.format()), settings);
     }
 

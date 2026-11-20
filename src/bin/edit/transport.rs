@@ -14,7 +14,7 @@
 //! side waits. While a keyboard is connected the stream stays open with the song stopped
 //! ([`Transport::listen`]), because a live note needs something to play it.
 
-use std::sync::atomic::{AtomicI8, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI8, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -200,6 +200,9 @@ pub struct Transport {
     /// Song tracks silenced by mute and solo, one bit each, read by every callback so a change
     /// is heard while the song plays.
     pub silenced: Arc<AtomicU64>,
+    /// The output level, as the bits of an `f32` gain: read by every callback, so turning it is
+    /// heard at once. See [`Transport::set_level`].
+    level: Arc<AtomicU32>,
     /// The SoundFont instruments' synths, kept by the editor across streams so a font is not
     /// read again each time one opens, and the slots they play, one bit each. Read when a stream
     /// opens.
@@ -286,6 +289,14 @@ impl Transport {
         self.stream.is_some() && self.song
     }
 
+    /// Set the output level, in dB. The editor plays louder than the original by default (see
+    /// `OUTPUT` in the editor): the mixer's level is the Amiga's, about 10 dB under what a Mac
+    /// plays music at.
+    pub fn set_level(&self, db: f32) {
+        self.level
+            .store(10f32.powf(db / 20.0).to_bits(), Ordering::Relaxed);
+    }
+
     /// A stream is open, playing the song or listening.
     pub fn is_open(&self) -> bool {
         self.stream.is_some()
@@ -355,6 +366,7 @@ impl Transport {
         let screen = Arc::clone(&self.screen);
         let voices = Arc::clone(&self.voices);
         let silenced = Arc::clone(&self.silenced);
+        let level = Arc::clone(&self.level);
         #[cfg(feature = "vst3")]
         let plugin = self.plugin.clone();
         #[cfg(feature = "vst3")]
@@ -417,6 +429,10 @@ impl Transport {
                         _rig: std::marker::PhantomData,
                     };
                     rocktamed::midi::render(&mut player, stereo, &mut [&mut rig]);
+                    let gain = f32::from_bits(level.load(Ordering::Relaxed));
+                    for sample in stereo.iter_mut() {
+                        *sample = limit(*sample * gain);
+                    }
                     let block = &mut out[done * channels..(done + run) * channels];
                     for (frame, pair) in block.chunks_mut(channels).zip(stereo.as_chunks::<2>().0) {
                         match frame {
@@ -497,6 +513,22 @@ impl Voice for Rig<'_, '_> {
             plugin.play(_piece);
         }
     }
+}
+
+/// Where the limiter starts to bend: below it a sample passes untouched.
+const KNEE: f32 = 0.8;
+
+/// A soft limiter, sample by sample: straight up to [`KNEE`], then bent smoothly towards full
+/// scale and never past it, so a level raised for a quiet song rounds off a loud one's peaks
+/// rather than clipping them. No look-ahead, so no latency; what it costs is a little distortion
+/// on the peaks it bends.
+fn limit(x: f32) -> f32 {
+    let a = x.abs();
+    if a <= KNEE {
+        return x;
+    }
+    let room = 1.0 - KNEE;
+    (KNEE + room * ((a - KNEE) / room).tanh()).copysign(x)
 }
 
 /// Squeeze a playhead into one atomic, so the UI reads a whole position rather than parts of two.
@@ -617,6 +649,21 @@ mod tests {
     }
 
     /// The idle value has to be unreachable, or stopping would look like playing position zero.
+    #[test]
+    fn the_limiter_passes_quiet_samples_and_never_reaches_full_scale() {
+        assert_eq!(limit(0.5), 0.5);
+        assert_eq!(limit(-0.8), -0.8, "the knee itself is untouched");
+        assert!(limit(0.9) < 0.9 && limit(0.9) > 0.85, "bent a little");
+        assert!(
+            limit(10.0) <= 1.0 && limit(10.0) > 0.99,
+            "and held under full scale"
+        );
+        assert_eq!(limit(-2.0), -limit(2.0), "both ways alike");
+        // Smooth at the knee: no step in slope.
+        let slope = (limit(KNEE + 1e-3) - limit(KNEE)) / 1e-3;
+        assert!((slope - 1.0).abs() < 0.01, "{slope}");
+    }
+
     #[test]
     fn idle_is_not_a_position() {
         let extremes = Playhead {

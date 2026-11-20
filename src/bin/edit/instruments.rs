@@ -63,8 +63,8 @@ enum End {
     End,
 }
 
-/// A titled box, as the plugin groups its controls, with an on/off switch in the title when
-/// `on` is given.
+/// A titled box, as the plugin groups its controls, with an on/off switch before the title when
+/// `on` is given. The switch is on the left so the box is only as wide as what is in it.
 #[cfg(feature = "sf2")]
 fn group(
     ui: &mut egui::Ui,
@@ -75,16 +75,15 @@ fn group(
     egui::Frame::group(ui.style()).show(ui, |ui| {
         let enabled = ui
             .horizontal(|ui| {
-                ui.label(egui::RichText::new(title).strong());
-                match on {
+                let enabled = match on {
                     Some(on) => {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            switch(ui, on);
-                        });
+                        switch(ui, on);
                         *on
                     }
                     None => true,
-                }
+                };
+                ui.label(egui::RichText::new(title).strong());
+                enabled
             })
             .inner;
         ui.add_enabled_ui(enabled, |ui| body(ui, enabled));
@@ -128,7 +127,7 @@ fn knob(
     let (lo, hi) = (*range.start(), *range.end());
     let before = *value;
     ui.vertical(|ui| {
-        ui.set_width(64.0);
+        ui.set_width(56.0);
         let (rect, response) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::drag());
         if response.dragged() {
             *value = (*value - response.drag_delta().y * (hi - lo) / 150.0).clamp(lo, hi);
@@ -1168,7 +1167,7 @@ impl Editor {
                 self.window.shown_patch = Some((slot, bank, program));
             });
             ui.vertical(|ui| {
-                ui.horizontal_top(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     group(ui, "Tuning", None, |ui, _| {
                         ui.horizontal(|ui| {
                             ui.label("Reference pitch A4 =");
@@ -1256,7 +1255,7 @@ impl Editor {
                         });
                     },
                 );
-                ui.horizontal_top(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     group(ui, "Reverb", Some(&mut t.reverb), |ui, _| {
                         ui.horizontal(|ui| {
                             percent_knob(ui, &mut t.reverb_level, "Level");

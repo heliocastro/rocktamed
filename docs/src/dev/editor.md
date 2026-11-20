@@ -424,6 +424,15 @@ CoreAudio devices Audio MIDI Setup lists, aggregate and multi-output devices and
 BlackHole included, and on Linux ALSA's. The inputs are listed under them, greyed: nothing records
 yet. Picking a device reopens a running stream on it, and reloads a VST3 plugin at its rate.
 
+**level**, beside it, is how loud the editor plays, in dB, +6 by default and remembered once
+moved. The mixer plays at the original's level, and that is quiet next to music on a Mac: over 76
+corpus modules, 30 seconds each, the median loudness (RMS) is -21.3 dBFS, against roughly -14 to
+-9 for commercial music. At +6 dB it is -15.3. Peaks pushed past -1.9 dBFS go through a soft
+limiter, bent smoothly towards full scale and never past it, rather than clipped: at +6 dB that
+is 1.6% of samples, in 55 of the 76 modules. It has no look-ahead, so it adds no latency. Only the
+editor's live output is raised: `rocktamed-render` writes the original's level, which is what a
+comparison with a recording of the original needs.
+
 The pick is remembered by device id (`coreaudio:<UID>`, `alsa:<name>`), which survives a device
 being plugged into another port. When it is not there at start, the editor plays on the default
 and says so; the pick stays, for when the device is back.
