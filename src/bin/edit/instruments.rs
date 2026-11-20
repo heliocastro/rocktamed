@@ -20,7 +20,6 @@ use super::Editor;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Nothing,
-    Font,
     Vst3,
 }
 
@@ -377,6 +376,17 @@ impl Editor {
             {
                 self.add_midi();
             }
+            #[cfg(feature = "sf2")]
+            if ui
+                .button("+ SoundFont…")
+                .on_hover_text("a SoundFont instrument in a free slot: its own font and patch")
+                .clicked()
+            {
+                match self.free_slot() {
+                    Some(slot) => self.pick_font(slot, true),
+                    None => self.status = "all 63 instrument slots are in use".into(),
+                }
+            }
             let slot = self.instrument as usize - 1;
             if ui
                 .add_enabled(self.slot_used(slot), egui::Button::new("remove"))
@@ -399,11 +409,13 @@ impl Editor {
                     let what = match sample {
                         _ if settings.is_midi() => {
                             let via = match self.dests.get(&i) {
-                                Some(Dest::Font { .. }) => "sf2",
                                 Some(Dest::Vst3) => "vst",
-                                None => "midi",
+                                _ => "midi",
                             };
                             format!("{via} {:>2}", settings.midi_channel)
+                        }
+                        _ if matches!(self.dests.get(&i), Some(Dest::Font { .. })) => {
+                            "sf2".to_string()
                         }
                         Some(sample) => super::kind(sample).to_string(),
                         None => "—".to_string(),
@@ -430,7 +442,8 @@ impl Editor {
     }
 
     fn slot_used(&self, slot: usize) -> bool {
-        self.module.samples.get(slot).is_some_and(Option::is_some)
+        self.dests.contains_key(&slot)
+            || self.module.samples.get(slot).is_some_and(Option::is_some)
             || self
                 .module
                 .song
@@ -448,7 +461,15 @@ impl Editor {
             return;
         };
         let sample = self.module.samples.get(slot).cloned().flatten();
-        if sample.is_none() && !settings.is_midi() {
+        let font = match self.dests.get(&slot) {
+            Some(Dest::Font {
+                path,
+                bank,
+                program,
+            }) if !settings.is_midi() => Some((path.clone(), *bank, *program)),
+            _ => None,
+        };
+        if sample.is_none() && !settings.is_midi() && font.is_none() {
             ui.label("empty slot");
             ui.horizontal(|ui| {
                 if ui.button("load sample…").clicked() {
@@ -458,6 +479,10 @@ impl Editor {
                     let before = self.parts();
                     self.take_slot(slot, 1);
                     self.record(before, None);
+                }
+                #[cfg(feature = "sf2")]
+                if ui.button("make SoundFont…").clicked() {
+                    self.pick_font(slot, true);
                 }
             });
             return;
@@ -510,6 +535,16 @@ impl Editor {
 
         if settings.is_midi() {
             self.midi_instrument(ui, slot, settings);
+            return;
+        }
+        if let Some((path, bank, program)) = font {
+            #[cfg(feature = "sf2")]
+            self.font_patch(ui, slot, &path, bank, program);
+            #[cfg(not(feature = "sf2"))]
+            {
+                let _ = (bank, program);
+                ui.label(format!("{path}: built without sf2, so it plays nothing"));
+            }
             return;
         }
         let Some(sample) = sample else {
@@ -753,18 +788,13 @@ impl Editor {
         }
 
         let kind = match self.dests.get(&slot) {
-            None => Kind::Nothing,
-            Some(Dest::Font { .. }) => Kind::Font,
             Some(Dest::Vst3) => Kind::Vst3,
+            _ => Kind::Nothing,
         };
         let mut picked = kind;
         ui.horizontal(|ui| {
             ui.label("plays through");
             ui.selectable_value(&mut picked, Kind::Nothing, "nothing");
-            ui.add_enabled_ui(cfg!(feature = "sf2"), |ui| {
-                ui.selectable_value(&mut picked, Kind::Font, "SoundFont")
-                    .on_disabled_hover_text("built without sf2");
-            });
             ui.add_enabled_ui(cfg!(feature = "vst3"), |ui| {
                 ui.selectable_value(&mut picked, Kind::Vst3, "VST3")
                     .on_disabled_hover_text("built without vst3");
@@ -776,37 +806,29 @@ impl Editor {
             match picked {
                 Kind::Nothing => self.set_dest(slot, None),
                 Kind::Vst3 => self.set_dest(slot, Some(Dest::Vst3)),
-                Kind::Font => {
-                    #[cfg(feature = "sf2")]
-                    self.pick_font(slot);
-                }
             }
         }
         ui.separator();
 
         match self.dests.get(&slot).cloned() {
-            None => {
-                ui.label("It sends its notes, and nothing plays them yet.");
-                self.preset_number(ui, slot);
-            }
-            #[cfg(feature = "sf2")]
-            Some(Dest::Font { path, bank }) => self.font_patch(ui, slot, &path, bank),
-            #[cfg(not(feature = "sf2"))]
-            Some(Dest::Font { path, .. }) => {
-                ui.label(format!("{path}: built without sf2, so it plays nothing"));
-            }
             Some(Dest::Vst3) => {
                 #[cfg(feature = "vst3")]
                 self.plugin_panel(ui);
                 ui.label("One plugin plays every VST3 slot, until each gets its own.");
                 self.preset_number(ui, slot);
             }
+            _ => {
+                ui.label("It sends its notes, and nothing plays them yet.");
+                self.preset_number(ui, slot);
+            }
         }
     }
 
-    /// Ask for a SoundFont and make it what `slot` plays through, from bank 0.
+    /// Ask for a SoundFont for `slot`, at the font's first patch. `fresh` makes the slot a new
+    /// SoundFont instrument — full volume, no transpose, named after the patch; otherwise it
+    /// only changes the font a SoundFont slot plays. One undo either way.
     #[cfg(feature = "sf2")]
-    fn pick_font(&mut self, slot: usize) {
+    pub(super) fn pick_font(&mut self, slot: usize, fresh: bool) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("SoundFont", &["sf2", "SF2"])
             .pick_file()
@@ -814,17 +836,34 @@ impl Editor {
             return;
         };
         let path = super::sidecar::absolute(&path);
-        if self.font(&path).is_some() {
-            self.set_dest(slot, Some(Dest::Font { path, bank: 0 }));
+        let Some(first) = self.font(&path).and_then(|f| f.presets.first().cloned()) else {
+            return;
+        };
+        let before = self.parts();
+        if fresh {
+            self.take_slot(slot, 0);
+            let names = &mut self.module.instrument_names;
+            if names.len() <= slot {
+                names.resize(slot + 1, String::new());
+            }
+            names[slot] = first.name.chars().take(39).collect();
         }
+        self.dests.insert(
+            slot,
+            Dest::Font {
+                path,
+                bank: first.bank,
+                program: first.program,
+            },
+        );
+        self.record(before, None);
     }
 
-    /// The font a slot plays and the patch it plays from it: a bank and program by name. The
-    /// program is the slot's preset, in the module; the bank is the sidecar's, since MED sends
-    /// no bank select.
+    /// A SoundFont instrument's font, and the patch it plays from it, by bank, program and name.
     #[cfg(feature = "sf2")]
-    fn font_patch(&mut self, ui: &mut egui::Ui, slot: usize, path: &str, bank: u8) {
+    fn font_patch(&mut self, ui: &mut egui::Ui, slot: usize, path: &str, bank: u8, program: u8) {
         ui.horizontal(|ui| {
+            ui.label("SoundFont");
             ui.label(
                 std::path::Path::new(path)
                     .file_name()
@@ -832,18 +871,17 @@ impl Editor {
             )
             .on_hover_text(path);
             if ui.button("change…").clicked() {
-                self.pick_font(slot);
+                self.pick_font(slot, false);
             }
         });
         let Some(presets) = self.font(path).map(|f| f.presets.clone()) else {
             ui.label("the font did not load: it plays nothing");
             return;
         };
-        let preset = self.preset(slot);
         let current = presets
             .iter()
-            .find(|p| p.bank == bank && preset == p.program as u16 + 1)
-            .map_or_else(|| format!("bank {bank}, preset {preset}"), super::label);
+            .find(|p| p.bank == bank && p.program == program)
+            .map_or_else(|| format!("bank {bank}, program {program}"), super::label);
         let mut picked = None;
         ui.horizontal(|ui| {
             ui.label("patch");
@@ -852,7 +890,7 @@ impl Editor {
                 .selected_text(current)
                 .show_ui(ui, |ui| {
                     for p in &presets {
-                        let on = p.bank == bank && preset == p.program as u16 + 1;
+                        let on = p.bank == bank && p.program == program;
                         if ui.selectable_label(on, super::label(p)).clicked() {
                             picked = Some((p.bank, p.program));
                         }
@@ -860,21 +898,16 @@ impl Editor {
                 });
         });
         if let Some((bank, program)) = picked {
-            let before = self.parts();
-            self.dests.insert(
+            self.set_dest(
                 slot,
-                Dest::Font {
+                Some(Dest::Font {
                     path: path.to_string(),
                     bank,
-                },
+                    program,
+                }),
             );
-            if self.put_preset(slot, program as u16 + 1) {
-                self.record(before, None);
-            } else {
-                self.restore_parts(&before, None);
-                self.status = format!("program {program} does not fit in this module");
-            }
         }
+        ui.label("Not a MIDI instrument: its notes go to its own font, on no channel.");
     }
 
     /// The preset as a number, for a slot with no font to name it from: 1 to 128, the program

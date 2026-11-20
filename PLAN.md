@@ -353,17 +353,17 @@ result is handed over for testing before step 2 starts.
    byte. `Module::save` learned to clear a removed slot's pointer, and only where the file had a
    sample — two modules point at slots that parse as empty, and the first attempt zeroed those.
    Bugs and enhancements found in use are taken up later, alongside the steps below.
-2. **Rethought (2026-11-20): steps 2 to 4 are one MIDI instrument with three destinations.**
-   A SoundFont, a plugin and a MIDI port all sit on the other end of the same cable, so the window
-   adds a MIDI instrument and then asks what it *plays through*, and the widget below follows the
-   choice. **SoundFont — done.** Each slot can have its own font and patch (bank by the sidecar,
-   program by the module's preset); the sidecar `song.med.instruments` is written with the
-   module, and keeps the track colours too. Routing is by MIDI channel, not by slot: the player
-   stays a faithful `Player_midi` and its stream carries channels, so a destination plays what
-   arrives on its slot's channel. New MIDI slots take a free channel; two on one channel are
-   warned about. Tagging each message with its slot would lift that, at the cost of the core's
-   stream no longer being the original's, and is not done. `--sf2` left the editor (the
-   renderer keeps it).
+2. **SoundFont instruments — done, as a slot kind of their own (2026-11-20).** A first form made
+   SoundFont one of a MIDI instrument's destinations, routed by channel; that tied fonts to
+   sixteen channels and made two slots on one channel hear each other, and was backed out the
+   same day. Now a slot is a sample, a MIDI instrument, or a SoundFont instrument with its own
+   font and patch. `Player::set_font_slots` marks the slots, and their notes go to
+   `MidiSink::slot_event` tagged with the slot, never into the MIDI stream, so the byte-exact
+   `Player_midi` stream is untouched. Key is the MED note + 23 (C-3 is 48), velocity as for MIDI,
+   fixed at note on. In the module the slot is empty; the sidecar `song.med.instruments` holds
+   the font and patch, and the track colours. Not done: volume changes during a note, pitch
+   commands, and the MIDI commands (`0x3x` and the rest) on SoundFont slots.
+   MIDI instruments keep *plays through*: nothing, VST3, and next a MIDI device.
 3. **MIDI device:** list the host's MIDI outputs, choose one. A third `midi::Voice`, sending
    bytes out through `midir` (already a dependency of `midi-input`) rather than synthesising.
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per
@@ -441,8 +441,8 @@ strip, and a colour per track from a fixed set of muted hues
 can keep them. The player takes a mask of silenced tracks and
 mixes them at zero gain rather than skipping them, so they stay in time.
 
-**Next: Phase 7, the instrument window.** Steps 1 and 2 (SoundFont) are in;
-the MIDI device destination is next. The list below is what was open before it.
+**Next: Phase 7, the instrument window.** Steps 1 and 2 (SoundFont instruments) are
+in; the MIDI device destination is next. The list below is what was open before it.
 
 Phase 5 is closed, and with it every phase but the verification Phase 3 still owes. Ranked.
 
