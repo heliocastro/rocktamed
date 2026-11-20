@@ -2025,17 +2025,15 @@ impl eframe::App for Editor {
         // Take the keys before any widget claims them: the grid is the focus of this window, and
         // nothing else in it wants a bare keypress.
         let typing = root.ctx().egui_wants_keyboard_input();
-        // Space starts and stops the song, ⌘ or ⌥ with it the block (⌘-space is Spotlight's on a
-        // Mac unless it has been freed, hence the second). Taken before any widget sees it, or a
+        // Space starts and stops the song, ⇧-space starts it from the top, and ⇧⌘-space plays the
+        // block (⌘-space alone is Spotlight's on a Mac). Taken before any widget sees it, or a
         // button keeping focus after a click would press itself as well.
         #[cfg(feature = "audio")]
         if !typing {
             use egui::{Key, Modifiers};
             let play = root.ctx().input_mut(|i| {
                 // Most specific first: a bare-space match ignores an extra ⌥ or ⇧.
-                if i.consume_key(Modifiers::COMMAND, Key::Space)
-                    || i.consume_key(Modifiers::ALT, Key::Space)
-                {
+                if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Space) {
                     Some(Play::Block)
                 } else if i.consume_key(Modifiers::SHIFT, Key::Space) {
                     Some(Play::Beginning)
@@ -2267,7 +2265,7 @@ impl eframe::App for Editor {
                     if !playing
                         && ui
                             .button("▶ block")
-                            .on_hover_text("the block on screen, over and over (⌘ or ⌥ + space)")
+                            .on_hover_text("the block on screen, over and over (⇧⌘-space)")
                             .clicked()
                     {
                         self.toggle(Play::Block);
