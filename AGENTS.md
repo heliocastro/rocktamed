@@ -37,6 +37,7 @@ Rules any agent (or human) working in this repository must follow.
 | Editor UI (optional) | `eframe` / `egui` on `wgpu` | MIT/Apache-2.0 |
 | File dialog in the editor | `rfd` | MIT |
 | SoundFont playback (optional) | `rustysynth` | MIT |
+| CLAP hosting (optional) | `clack-host` | MIT/Apache-2.0 |
 | MIDI input (optional) | `midir` | MIT |
 | VST3 hosting (optional) | `vst3-host` | MIT |
 | Documentation | `mdbook` | MPL-2.0 |

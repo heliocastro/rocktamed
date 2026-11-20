@@ -289,8 +289,14 @@ backend below out of the replay core, and it keeps the core faithful: what it pr
    loads and remembers a plugin and opens its own window. Still to do: a plugin per MIDI channel
    (the sidecar mapping below), saving a plugin's state with the song, and out-of-process hosting.
 5. **CLAP, behind a `clap` feature, with [Clack](https://github.com/prokopyl/clack)'s
-   `clack-host`** (on crates.io, 0.2). The `MidiSink` in front of it is the same. **VST2 is out of
-   scope for good:** its SDK has not been licensable since 2018.
+   `clack-host`** (0.2) — *done in its first form.* `clap::Synth` is a `MidiSink` shaped like the
+   VST3 one and plays a song's MIDI instruments in `rocktamed-render --clap synth.clap`: it loads
+   the first plugin of the file, sends the messages as CLAP MIDI events at their sample offsets
+   and adds the output to the mix. **Unverified:** no CLAP plugin was installed where this was
+   built, so it compiles and is not yet heard. Still to do: a plugin picker and scan, the editor,
+   and a plugin's window and state. `Synth` is `Send` by an `unsafe impl` (the instance is only
+   held); deactivate it on the main thread if a plugin objects. **VST2 is out of scope for
+   good:** its SDK has not been licensable since 2018.
 
 **Where the mapping lives.** A MIDI slot says "channel 3, preset 12"; something has to say "channel
 3 is this `.sf2`, bank 0" or "channel 3 is this plugin, with this state". That is not in the MMD
@@ -383,7 +389,7 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
    not.
 5. **Phase 6, external instruments** — steps 1 to 3 are done: the MIDI stream matches the original
    byte for byte, `rocktamed-render` writes it as a Standard MIDI File, and SoundFonts play it
-   in render and the editor. VST3 instruments play too (step 4). Next is CLAP. The MIDI pass is complete: `31`–`3F` send the
+   in render and the editor. VST3 instruments play too (step 4), and CLAP ones in render (step 5, unheard). Next is CLAP in the editor, and a plugin per MIDI channel. The MIDI pass is complete: `31`–`3F` send the
    song's controllers, matching the original byte for byte, and `10` sends MIDI dumps
    ([28](docs/src/re/28-midi-cmd3x.md)). Program changes, bends and pressure still want captured
    modules of their own. MIDI input is in: with `midi-input`, a keyboard plays the

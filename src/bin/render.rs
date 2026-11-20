@@ -9,11 +9,12 @@
 //!     cargo run --bin rocktamed-render -- song.med out.mid [seconds]
 //!     cargo run --features sf2 --bin rocktamed-render -- song.med out.wav [seconds] --sf2 font.sf2
 //!     cargo run --features vst3 --bin rocktamed-render -- song.med out.wav [seconds] --vst3 synth.vst3
+//!     cargo run --features clap --bin rocktamed-render -- song.med out.wav [seconds] --clap synth.clap
 //!
 //! The output format follows the extension. WAV needs nothing but the standard library; FLAC is
 //! behind the optional `flac` feature. `--loop` plays the song round again at its end, as the
 //! original player does, which is what a render compared against a recording of it wants. `--sf2`
-//! plays the song's MIDI instruments with a SoundFont, and `--vst3` with a VST3 instrument plugin.
+//! plays the song's MIDI instruments with a SoundFont, `--vst3` with a VST3 instrument plugin and `--clap` with a CLAP one.
 
 use std::process::ExitCode;
 
@@ -34,16 +35,16 @@ fn main() -> ExitCode {
         Some(_) => Err(format!("{name} wants a file")),
         None => Ok(None),
     };
-    let (font, plugin) = match (option("--sf2"), option("--vst3")) {
-        (Ok(font), Ok(plugin)) => (font, plugin),
-        (Err(e), _) | (_, Err(e)) => {
+    let (font, plugin, clap) = match (option("--sf2"), option("--vst3"), option("--clap")) {
+        (Ok(font), Ok(plugin), Ok(clap)) => (font, plugin, clap),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
             eprintln!("{e}");
             return ExitCode::FAILURE;
         }
     };
     let [input, output, rest @ ..] = args.as_slice() else {
         eprintln!(
-            "usage: rocktamed-render <module> <out.wav|out.flac|out.mid> [seconds] [--loop] [--sf2 font.sf2 | --vst3 synth.vst3]"
+            "usage: rocktamed-render <module> <out.wav|out.flac|out.mid> [seconds] [--loop] [--sf2 font.sf2 | --vst3 synth.vst3 | --clap synth.clap]"
         );
         return ExitCode::FAILURE;
     };
@@ -78,6 +79,11 @@ fn main() -> ExitCode {
             RATE,
             (samples.len() / 2) as u64,
         ))
+    } else if let Some(plugin) = &clap {
+        match with_clap(plugin, &mut player, &mut samples) {
+            Ok(()) => encode(output, &samples),
+            Err(e) => Err(format!("{plugin}: {e}")),
+        }
     } else if let Some(plugin) = &plugin {
         match with_plugin(plugin, &mut player, &mut samples) {
             Ok(()) => encode(output, &samples),
@@ -131,6 +137,17 @@ fn with_plugin(path: &str, player: &mut Player, out: &mut [f32]) -> Result<(), S
 #[cfg(not(feature = "vst3"))]
 fn with_plugin(_: &str, _: &mut Player, _: &mut [f32]) -> Result<(), String> {
     Err("built without VST3 support: rebuild with --features vst3".into())
+}
+
+#[cfg(feature = "clap")]
+fn with_clap(path: &str, player: &mut Player, out: &mut [f32]) -> Result<(), String> {
+    rocktamed::clap::Synth::load(path, RATE)?.render(player, out);
+    Ok(())
+}
+
+#[cfg(not(feature = "clap"))]
+fn with_clap(_: &str, _: &mut Player, _: &mut [f32]) -> Result<(), String> {
+    Err("built without CLAP support: rebuild with --features clap".into())
 }
 
 /// Pick the format from the file extension.
