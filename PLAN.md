@@ -347,12 +347,12 @@ tracker keeps only the current instrument number for note entry, which the windo
 result is handed over for testing before step 2 starts.
 
 1. **The window, the virtual keyboard, add/remove, and the sample instrument with its editor —
-   done, awaiting testing by hand.** `F1`/`F2` switch screens; the left-hand list is gone
+   done, accepted on 2026-11-20 as the first installment.** `F1`/`F2` switch screens; the left-hand list is gone
    ([The editor](docs/src/dev/editor.md)). Verified against the corpus: for every sample slot of
    all 679 modules, emptying it saves an empty slot, and putting it back saves the module byte for
    byte. `Module::save` learned to clear a removed slot's pointer, and only where the file had a
    sample — two modules point at slots that parse as empty, and the first attempt zeroed those.
-   **Hand over for testing here.**
+   Bugs and enhancements found in use are taken up later, alongside the steps below.
 2. **The SoundFont instrument window:** pick the `.sf2`, list its presets, choose one. Reuses
    `sf2::Synth`; the per-slot binding and the sidecar are written here.
 3. **The MIDI instrument window:** list the host's MIDI outputs, choose one and a channel. It is
@@ -426,7 +426,7 @@ It is split three ways, and the split is load-bearing:
 
 ## Where to pick up
 
-**Next: Phase 7, the instrument window.** Step 1 is built and waits on testing by hand; step 2,
+**Next: Phase 7, the instrument window.** Step 1 is in; step 2,
 the SoundFont window, follows it. The list below is what was open before it.
 
 Phase 5 is closed, and with it every phase but the verification Phase 3 still owes. Ranked.
