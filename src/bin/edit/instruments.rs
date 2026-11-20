@@ -63,6 +63,10 @@ enum End {
     End,
 }
 
+/// The width of a knob with its value and label.
+#[cfg(feature = "sf2")]
+const KNOB: f32 = 68.0;
+
 /// The width of every box in the SoundFont panel, so they stack in one even column.
 #[cfg(feature = "sf2")]
 const BOX: f32 = 440.0;
@@ -82,7 +86,13 @@ fn group(
     let fill = super::tint(ui.visuals().panel_fill, color);
     egui::Frame::group(ui.style()).fill(fill).show(ui, |ui| {
         ui.set_width(BOX);
-        ui.visuals_mut().override_text_color = Some(ui.visuals().strong_text_color());
+        let visuals = ui.visuals_mut();
+        visuals.override_text_color = Some(visuals.strong_text_color());
+        // The widgets' own fill would sink into the tint: the theme's extreme background —
+        // near black when dark, white when light — stands off it either way.
+        let well = visuals.extreme_bg_color;
+        visuals.widgets.inactive.bg_fill = well;
+        visuals.widgets.inactive.weak_bg_fill = well;
         let enabled = ui
             .horizontal(|ui| {
                 let enabled = match on {
@@ -136,48 +146,70 @@ fn knob(
 ) -> bool {
     let (lo, hi) = (*range.start(), *range.end());
     let before = *value;
-    ui.vertical(|ui| {
-        ui.set_width(68.0);
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::drag());
-        if response.dragged() {
-            *value = (*value - response.drag_delta().y * (hi - lo) / 150.0).clamp(lo, hi);
-        }
-        if response.hovered() || response.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        }
-        let painter = ui.painter_at(rect.expand(2.0));
-        let centre = rect.center();
-        let radius = rect.width() / 2.0 - 4.0;
-        let at = |t: f32| {
-            // From the bottom left round over the top to the bottom right: 270 degrees.
-            let angle = std::f32::consts::PI * (0.75 + 1.5 * t);
-            centre + radius * egui::vec2(angle.cos(), angle.sin())
-        };
-        let arc = |from: f32, to: f32| -> Vec<egui::Pos2> {
-            (0..=32)
-                .map(|i| at(from + (to - from) * i as f32 / 32.0))
-                .collect()
-        };
-        let visuals = ui.visuals();
-        let t = ((*value - lo) / (hi - lo)).clamp(0.0, 1.0);
-        painter.add(egui::Shape::line(
-            arc(0.0, 1.0),
-            egui::Stroke::new(6.0, visuals.widgets.inactive.bg_fill),
-        ));
-        painter.add(egui::Shape::line(
-            arc(0.0, t),
-            egui::Stroke::new(6.0, visuals.selection.bg_fill),
-        ));
-        painter.circle_filled(at(t), 6.0, egui::Color32::WHITE);
-        ui.add(
-            egui::DragValue::new(value)
-                .range(range)
-                .fixed_decimals(decimals)
-                .suffix(suffix),
-        );
-        ui.label(label);
-    });
+    ui.allocate_ui_with_layout(
+        egui::vec2(KNOB, 0.0),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            ui.set_width(KNOB);
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::drag());
+            if response.dragged() {
+                *value = (*value - response.drag_delta().y * (hi - lo) / 150.0).clamp(lo, hi);
+            }
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            let painter = ui.painter_at(rect.expand(2.0));
+            let centre = rect.center();
+            let radius = rect.width() / 2.0 - 4.0;
+            let at = |t: f32| {
+                // From the bottom left round over the top to the bottom right: 270 degrees.
+                let angle = std::f32::consts::PI * (0.75 + 1.5 * t);
+                centre + radius * egui::vec2(angle.cos(), angle.sin())
+            };
+            let arc = |from: f32, to: f32| -> Vec<egui::Pos2> {
+                (0..=32)
+                    .map(|i| at(from + (to - from) * i as f32 / 32.0))
+                    .collect()
+            };
+            let visuals = ui.visuals();
+            let t = ((*value - lo) / (hi - lo)).clamp(0.0, 1.0);
+            painter.add(egui::Shape::line(
+                arc(0.0, 1.0),
+                egui::Stroke::new(6.0, visuals.widgets.inactive.bg_fill),
+            ));
+            painter.add(egui::Shape::line(
+                arc(0.0, t),
+                egui::Stroke::new(6.0, visuals.selection.bg_fill),
+            ));
+            painter.circle_filled(at(t), 6.0, egui::Color32::WHITE);
+            ui.add(
+                egui::DragValue::new(value)
+                    .range(range)
+                    .fixed_decimals(decimals)
+                    .suffix(suffix),
+            );
+            ui.label(label);
+        },
+    );
     *value != before
+}
+
+/// A row of controls centred in the box. egui lays a row out from the left, so the row's width is
+/// measured as it is drawn and kept, and the next frame starts it half the spare width in; the
+/// first frame of a new row is drawn from the left and asks for the next one.
+#[cfg(feature = "sf2")]
+fn centered(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.id().with(id);
+    let known: Option<f32> = ui.ctx().data(|d| d.get_temp(id));
+    ui.horizontal(|ui| {
+        ui.add_space(((ui.available_width() - known.unwrap_or(0.0)) / 2.0).max(0.0));
+        let width = ui.horizontal(add).response.rect.width();
+        if known != Some(width) {
+            ui.ctx().data_mut(|d| d.insert_temp(id, width));
+            ui.ctx().request_repaint();
+        }
+    });
 }
 
 /// [`knob`] for a setting kept as a whole percentage.
@@ -191,8 +223,8 @@ fn percent_knob(ui: &mut egui::Ui, value: &mut u8, label: &str) {
 
 /// The velocity curve, drawn as velocity in against velocity out.
 #[cfg(feature = "sf2")]
-fn velocity_curve(ui: &mut egui::Ui, curve: i8) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 72.0), egui::Sense::hover());
+fn velocity_curve(ui: &mut egui::Ui, curve: i8, size: egui::Vec2) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
     let points: Vec<egui::Pos2> = (0..=127u8)
@@ -1180,7 +1212,7 @@ impl Editor {
                 egui::ScrollArea::vertical().id_salt("tone").show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     group(ui, "Tuning", 0, None, |ui, _| {
-                        ui.horizontal(|ui| {
+                        centered(ui, "pitch", |ui| {
                             ui.label("Reference pitch A4 =");
                             let mut hz = t.pitch as f32 / 10.0;
                             let mut moved = ui
@@ -1204,7 +1236,7 @@ impl Editor {
                                 t.pitch = (hz * 10.0).round() as u16;
                             }
                         });
-                        ui.horizontal(|ui| {
+                        centered(ui, "transposition", |ui| {
                             ui.label("Transposition");
                             ui.add(egui::DragValue::new(&mut transpose).range(-24..=24))
                                 .on_hover_text(
@@ -1213,20 +1245,20 @@ impl Editor {
                         });
                     });
                     group(ui, "Velocity", 1, None, |ui, _| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label("Curve");
-                                velocity_curve(ui, t.curve);
-                                ui.add(egui::Slider::new(&mut t.curve, -4..=4).show_value(false))
-                                    .on_hover_text("left harder, right softer");
-                            });
-                            ui.vertical(|ui| {
-                                ui.label("Volume");
-                                ui.add(egui::DragValue::new(&mut volume).range(0..=64))
-                                    .on_hover_text(
-                                        "the instrument's volume, which velocity is made from",
-                                    );
-                            });
+                        // The curve takes what the two knobs leave, and they sit beside it,
+                        // centred on its height.
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let spacing = ui.spacing().item_spacing.x;
+                            let width = ui.available_width() - 2.0 * (KNOB + spacing);
+                            velocity_curve(ui, t.curve, egui::vec2(width.max(96.0), 110.0));
+                            let mut curve = t.curve as f32;
+                            if knob(ui, &mut curve, -4.0..=4.0, 0, "", "Curve") {
+                                t.curve = curve.round() as i8;
+                            }
+                            let mut level = volume as f32;
+                            if knob(ui, &mut level, 0.0..=64.0, 0, "", "Volume") {
+                                volume = level.round() as u8;
+                            }
                         });
                     });
                     group(
@@ -1235,11 +1267,11 @@ impl Editor {
                         5,
                         Some(&mut t.temper),
                         |ui, _| {
-                            ui.horizontal(|ui| {
+                            centered(ui, "temperament", |ui| {
                                 ui.vertical(|ui| {
                                     let names = rocktamed::tone::TEMPERAMENTS;
                                     egui::ComboBox::from_id_salt("temperament")
-                                        .width(200.0)
+                                        .width(150.0)
                                         .selected_text(
                                             names[t.temperament as usize % names.len()].0,
                                         )
@@ -1273,7 +1305,7 @@ impl Editor {
                         },
                     );
                     group(ui, "Reverb", 4, Some(&mut t.reverb), |ui, _| {
-                        ui.horizontal(|ui| {
+                        centered(ui, "reverb", |ui| {
                             percent_knob(ui, &mut t.reverb_level, "Level");
                             percent_knob(ui, &mut t.reverb_size, "Size");
                             percent_knob(ui, &mut t.reverb_width, "Width");
@@ -1281,7 +1313,7 @@ impl Editor {
                         });
                     });
                     group(ui, "Chorus", 2, Some(&mut t.chorus), |ui, _| {
-                        ui.horizontal(|ui| {
+                        centered(ui, "chorus", |ui| {
                             percent_knob(ui, &mut t.chorus_level, "Level");
                             percent_knob(ui, &mut t.chorus_depth, "Depth");
                             percent_knob(ui, &mut t.chorus_frequency, "Frequency");

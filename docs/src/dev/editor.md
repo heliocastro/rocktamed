@@ -207,9 +207,10 @@ last five fonts opened. Down the left, the patches by bank, program and name. Be
 
 - **Tuning** — the reference pitch, A4 from 400 to 480 Hz, and the transposition, which is the
   instrument's own.
-- **Velocity** — the curve, drawn as velocity in against out, from harder through straight to
-  softer: the velocity raised to 2^(curve/2), -4 to 4. Beside it the instrument's volume, which
-  velocity is made from.
+- **Velocity** — the curve, drawn as velocity in against out across most of the box, and to its
+  right two knobs, centred on its height: **Curve**, from harder (-4) through straight (0) to
+  softer (4), the velocity raised to 2^(curve/2); and **Volume**, the instrument's, which velocity
+  is made from.
 - **Temperaments and scales** — on or off, a temperament, and the tonality it is turned to, with
   one octave of keys showing what it does to each, in cents. Equal, Pythagorean, just intonation,
   quarter-comma meantone, Werckmeister III, Kirnberger III and Vallotti, each twelve offsets from
@@ -221,8 +222,10 @@ last five fonts opened. Down the left, the patches by bank, program and name. Be
 The boxes are one column, stacked and left-aligned, all the same width, each on a muted
 background of its own — track colours, laid over the panel as a coloured track's are, with text in
 the theme's strong colour, which those colours are checked to carry (4.5:1 or better): Tuning
-slate, Velocity sage, Temperaments teal, Reverb plum, Chorus ochre. The column scrolls when the
-window is short. **Panic**, under it, silences everything at once. The keyboard along the bottom of the
+slate, Velocity sage, Temperaments teal, Reverb plum, Chorus ochre. Inside a box the title stays at the
+top left and the controls are centred; the controls' own wells — knob tracks, number fields,
+lists — are drawn in the theme's extreme background, near black or white, so they stand off the
+tint. The column scrolls when the window is short. **Panic**, under it, silences everything at once. The keyboard along the bottom of the
 window plays the instrument. Knobs turn by dragging up and down, or take a number typed under
 them. Changes are heard as soon as the mouse is let go: the stream is reopened then, not on every
 frame of a drag, which would stutter. A tone that is all defaults is not written; otherwise the
