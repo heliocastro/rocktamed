@@ -202,16 +202,75 @@ pub struct Transport {
     /// one takes seconds. When there is one it plays instead of the SoundFont.
     #[cfg(feature = "vst3")]
     pub plugin: Option<Arc<std::sync::Mutex<rocktamed::vst3::Synth>>>,
+    /// The output picked, as cpal's device id (`coreaudio:…`, `alsa:…`); none follows the
+    /// system's default, read again each time a stream opens.
+    pub output: Option<String>,
 }
 
-/// The default output device's rate, which a plugin has to be loaded at.
-#[cfg(feature = "vst3")]
-pub fn device_rate() -> Option<u32> {
+/// An audio device as the picker lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+}
+
+/// Every output and input device of every audio system cpal was built with: on macOS the
+/// CoreAudio devices Audio MIDI Setup shows, aggregate and multi-output ones included; on Linux
+/// ALSA's. Devices whose id or name cannot be read are left out.
+pub fn devices() -> (Vec<Device>, Vec<Device>) {
+    let (mut outputs, mut inputs) = (Vec::new(), Vec::new());
+    for host in cpal::available_hosts()
+        .into_iter()
+        .filter_map(|id| cpal::host_from_id(id).ok())
+    {
+        let list = |devices: Option<Vec<cpal::Device>>| {
+            devices
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|d| {
+                    Some(Device {
+                        id: d.id().ok()?.to_string(),
+                        name: d.description().ok()?.name().to_string(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        outputs.extend(list(host.output_devices().ok().map(Iterator::collect)));
+        inputs.extend(list(host.input_devices().ok().map(Iterator::collect)));
+    }
+    (outputs, inputs)
+}
+
+/// The system's default output, by name, for the picker to say what "default" means now.
+pub fn default_output() -> Option<String> {
     let device = cpal::default_host().default_output_device()?;
-    Some(device.default_output_config().ok()?.sample_rate())
+    Some(device.description().ok()?.name().to_string())
 }
 
 impl Transport {
+    /// The output device to open: the one picked, or the system default when none was or the
+    /// one picked is gone (unplugged, say), which `missing` reports.
+    fn device(&self) -> Option<cpal::Device> {
+        self.picked()
+            .or_else(|| cpal::default_host().default_output_device())
+    }
+
+    fn picked(&self) -> Option<cpal::Device> {
+        let id: cpal::DeviceId = self.output.as_ref()?.parse().ok()?;
+        cpal::host_from_id(id.host()).ok()?.device_by_id(&id)
+    }
+
+    /// The output picked is not there, so the default plays instead.
+    pub fn missing(&self) -> bool {
+        self.output.is_some() && self.picked().is_none()
+    }
+
+    /// The output device's rate, which a plugin has to be loaded at.
+    #[cfg(feature = "vst3")]
+    pub fn device_rate(&self) -> Option<u32> {
+        Some(self.device()?.default_output_config().ok()?.sample_rate())
+    }
+
     pub fn is_playing(&self) -> bool {
         self.stream.is_some() && self.song
     }
@@ -241,9 +300,7 @@ impl Transport {
 
     fn start(&mut self, module: Module, song: bool) -> Result<(), Box<dyn std::error::Error>> {
         self.stop();
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or("no default output device")?;
+        let device = self.device().ok_or("no audio output device")?;
         let config = device.default_output_config()?;
         let channels = config.channels() as usize;
         let mut player = Player::new(module, config.sample_rate());

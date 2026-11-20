@@ -367,6 +367,13 @@ in) gets a cache, so the picker in steps 2–4 does not wait on every plugin eac
 is added to the same picker when the CLAP host of Phase 6 step 5 has been heard on a real plugin;
 until then it stays unverified.
 
+**Before step 1 is tested: the audio output is picked**, in the toolbar, and remembered; the
+default is always the system's ([The editor](docs/src/dev/editor.md)). On macOS the list was checked
+against `system_profiler SPAudioDataType`: the same eight devices, an aggregate one included, and
+every saved id finds its device again. **Unverified on Linux**, where cpal is built with ALSA only:
+PulseAudio, PipeWire and JACK are cpal features not turned on, and would each be a dependency to
+justify here. `rocktamed-play` still plays on the default.
+
 **Settled in step 1.** Sample edits are in the undo history, one step each, as loading a sample
 already was: the slot's sample before and after, beside the module's parts. Two slots never share
 a plugin instance: each gets its own, which costs memory and never steals a voice.

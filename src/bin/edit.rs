@@ -437,6 +437,79 @@ impl Editor {
         self.transport.stop();
     }
 
+    /// The audio output picker, for the toolbar: the system default, then every output there is.
+    /// The inputs are listed, not picked — nothing records yet. The list is read again each time
+    /// it is opened, since devices come and go.
+    #[cfg(feature = "audio")]
+    fn output_picker(&mut self, ui: &mut egui::Ui) {
+        let label = match &self.transport.output {
+            None => "audio: default".to_string(),
+            Some(_) if self.transport.missing() => "audio: default (picked one missing)".into(),
+            Some(id) => format!("audio: {}", self.settings_name(id)),
+        };
+        let mut picked = None;
+        ui.menu_button(label, |ui| {
+            let (outputs, inputs) = transport::devices();
+            let default = transport::default_output().unwrap_or_else(|| "none".into());
+            if ui
+                .selectable_label(
+                    self.transport.output.is_none(),
+                    format!("system default ({default})"),
+                )
+                .clicked()
+            {
+                picked = Some(None);
+            }
+            ui.separator();
+            ui.label("Outputs");
+            for device in &outputs {
+                let on = self.transport.output.as_deref() == Some(device.id.as_str());
+                if ui
+                    .selectable_label(on, &device.name)
+                    .on_hover_text(&device.id)
+                    .clicked()
+                {
+                    picked = Some(Some(device.clone()));
+                }
+            }
+            ui.separator();
+            ui.label("Inputs (listed only: nothing records yet)");
+            for device in &inputs {
+                ui.add_enabled(false, egui::Label::new(&device.name))
+                    .on_disabled_hover_text(&device.id);
+            }
+        });
+        if let Some(device) = picked {
+            self.transport.output = device.as_ref().map(|d| d.id.clone());
+            self.settings.audio_output = self.transport.output.clone();
+            self.settings.audio_output_name = device.map(|d| d.name);
+            self.remember();
+            // A stream keeps the device it was opened on: reopen it on the new one.
+            if self.transport.is_playing() {
+                if let Err(e) = self.transport.play(self.module.clone()) {
+                    self.status = format!("cannot play: {e}");
+                }
+            } else {
+                self.transport.stop();
+                self.idle();
+            }
+            // A plugin runs at the rate it was loaded at, and the new device's may differ.
+            #[cfg(feature = "vst3")]
+            if let Some((path, _)) = self.plugins.loaded.clone() {
+                self.load_plugin(path);
+            }
+        }
+    }
+
+    /// The name an output was picked by, for the toolbar, or its id when that was not kept.
+    #[cfg(feature = "audio")]
+    fn settings_name(&self, id: &str) -> String {
+        self.settings
+            .audio_output_name
+            .clone()
+            .unwrap_or_else(|| id.to_string())
+    }
+
     #[cfg(feature = "sf2")]
     fn load_font(&mut self, path: &str) {
         match rocktamed::sf2::load(path) {
@@ -612,7 +685,9 @@ impl Editor {
         };
         if let Some(path) = due {
             self.plugins.loading = None;
-            let result = transport::device_rate()
+            let result = self
+                .transport
+                .device_rate()
                 .ok_or_else(|| "no audio device to load a plugin for".to_string())
                 .and_then(|rate| rocktamed::vst3::Synth::load(&path, rate));
             match result {
@@ -1195,6 +1270,14 @@ impl Editor {
             self.settings = settings::Settings::load(path);
         }
         self.settings_path = path;
+        #[cfg(feature = "audio")]
+        {
+            self.transport.output = self.settings.audio_output.clone();
+            if self.transport.missing() {
+                self.status =
+                    "the audio output picked last time is not there: playing on the default".into();
+            }
+        }
         if !self.path.is_empty() {
             let path = self.path.clone();
             self.settings.opened(&path);
@@ -1843,6 +1926,7 @@ impl eframe::App for Editor {
                         }
                     }
                     ui.checkbox(&mut self.follow, "follow");
+                    self.output_picker(ui);
                     #[cfg(feature = "midi-input")]
                     {
                         self.midi_picker(ui);

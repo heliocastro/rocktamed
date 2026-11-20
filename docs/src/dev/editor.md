@@ -300,6 +300,19 @@ MIDI instrument on channel 1. *remove* empties the current slot — sample, sett
 one undo; the save then writes the slot with no sample, and the old sample's bytes stay in the
 file unreferenced, as everything the writer replaces does.
 
+## Audio output
+
+*audio* in the toolbar picks where the editor plays. *system default* — the default — follows the
+machine's own setting, read again each time playback starts, so changing it in the system
+settings takes effect on the next play. Below it are every output device there is: on macOS the
+CoreAudio devices Audio MIDI Setup lists, aggregate and multi-output devices and virtual ones like
+BlackHole included, and on Linux ALSA's. The inputs are listed under them, greyed: nothing records
+yet. Picking a device reopens a running stream on it, and reloads a VST3 plugin at its rate.
+
+The pick is remembered by device id (`coreaudio:<UID>`, `alsa:<name>`), which survives a device
+being plugged into another port. When it is not there at start, the editor plays on the default
+and says so; the pick stays, for when the device is back.
+
 ## The instrument window
 
 *instruments* in the toolbar, or `F2`, switches to it; *tracker*, or `F1`, back. The slots are

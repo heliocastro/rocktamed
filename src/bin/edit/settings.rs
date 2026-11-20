@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the editor remembers between runs: the last songs opened and the MIDI input.
+//! What the editor remembers between runs: the last songs opened, the MIDI input and the audio
+//! output.
 //!
 //! One line per setting, `key value`, in a file in the platform's configuration directory. A
 //! missing or unreadable file is no settings, and a line this version does not know is skipped,
@@ -20,6 +21,10 @@ pub struct Settings {
     pub midi_input: Option<String>,
     /// The VST3 instrument last loaded, by path.
     pub vst3: Option<String>,
+    /// The audio output picked, by cpal device id; none is the system default.
+    pub audio_output: Option<String>,
+    /// Its name, for the toolbar, which cannot list every device each frame to find it.
+    pub audio_output_name: Option<String>,
 }
 
 impl Settings {
@@ -32,6 +37,10 @@ impl Settings {
                 }
                 Some(("midi-input", name)) => settings.midi_input = Some(name.to_string()),
                 Some(("vst3", path)) => settings.vst3 = Some(path.to_string()),
+                Some(("audio-output", id)) => settings.audio_output = Some(id.to_string()),
+                Some(("audio-output-name", name)) => {
+                    settings.audio_output_name = Some(name.to_string())
+                }
                 _ => {}
             }
         }
@@ -48,6 +57,12 @@ impl Settings {
         }
         if let Some(path) = &self.vst3 {
             out += &format!("vst3 {path}\n");
+        }
+        if let Some(id) = &self.audio_output {
+            out += &format!("audio-output {id}\n");
+        }
+        if let Some(name) = &self.audio_output_name {
+            out += &format!("audio-output-name {name}\n");
         }
         out
     }
@@ -102,6 +117,8 @@ mod tests {
         settings.opened("/b/with space.med");
         settings.midi_input = Some("KeyLab mkII 49 MIDI".into());
         settings.vst3 = Some("/Library/Audio/Plug-Ins/VST3/Mini V3.vst3".into());
+        settings.audio_output = Some("coreaudio:BuiltInSpeakerDevice".into());
+        settings.audio_output_name = Some("MacBook Pro Speakers".into());
         assert_eq!(Settings::parse(&settings.format()), settings);
     }
 
