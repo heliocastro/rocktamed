@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicI8, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rocktamed::midi::{MidiSink, Voice};
 use rocktamed::mmd::Module;
 use rocktamed::replay::{Player, Playhead};
 
@@ -137,6 +138,7 @@ impl Live {
     }
 
     /// Any other channel message from the keyboard, for the current instrument.
+    #[cfg_attr(not(feature = "midi-input"), allow(dead_code))]
     pub fn message(&self, message: [u8; 3]) {
         self.push(Key {
             on: false,
@@ -198,16 +200,17 @@ pub struct Transport {
     /// Song tracks silenced by mute and solo, one bit each, read by every callback so a change
     /// is heard while the song plays.
     pub silenced: Arc<AtomicU64>,
-    /// The SoundFont the MIDI instruments play through, if one is loaded, and the bank each MIDI
-    /// channel takes its programs from. Read when playback starts.
+    /// The SoundFonts MIDI instruments play through: each with the MIDI channels it plays, one
+    /// bit each, and the bank its programs come from (none for the font's own choice). Read when
+    /// a stream opens.
     #[cfg(feature = "sf2")]
-    pub font: Option<Arc<rocktamed::sf2::SoundFont>>,
-    #[cfg(feature = "sf2")]
-    pub banks: [Option<u8>; 16],
-    /// A VST3 instrument the MIDI instruments play through, kept loaded across streams: loading
-    /// one takes seconds. When there is one it plays instead of the SoundFont.
+    pub fonts: Vec<(u16, Arc<rocktamed::sf2::SoundFont>, Option<u8>)>,
+    /// A VST3 instrument, kept loaded across streams: loading one takes seconds. It plays the
+    /// channels in `vst_channels`.
     #[cfg(feature = "vst3")]
     pub plugin: Option<Arc<std::sync::Mutex<rocktamed::vst3::Synth>>>,
+    #[cfg(feature = "vst3")]
+    pub vst_channels: u16,
     /// The output picked, as cpal's device id (`coreaudio:…`, `alsa:…`); none follows the
     /// system's default, read again each time a stream opens.
     pub output: Option<String>,
@@ -357,19 +360,22 @@ impl Transport {
             // The old stream is gone, so nothing else holds the lock.
             if let Ok(mut synth) = plugin.lock() {
                 synth.reset();
+                synth.set_channels(self.vst_channels);
             }
         }
         #[cfg(feature = "sf2")]
-        let mut synth = match &self.font {
-            Some(font) => {
+        let mut fonts = self
+            .fonts
+            .iter()
+            .map(|(channels, font, bank)| {
                 let mut synth = rocktamed::sf2::Synth::new(font, config.sample_rate())?;
-                for (channel, bank) in self.banks.iter().enumerate() {
-                    synth.set_bank(channel as u8, *bank);
+                synth.set_channels(*channels);
+                for channel in (0..16u8).filter(|c| channels >> c & 1 != 0) {
+                    synth.set_bank(channel, *bank);
                 }
-                Some(synth)
-            }
-            None => None,
-        };
+                Ok(synth)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let head = Arc::clone(&self.head);
         let mut scratch = vec![0.0f32; 8192 * 2];
 
@@ -391,25 +397,18 @@ impl Transport {
                 while done < frames {
                     let run = (frames - done).min(scratch.len() / 2);
                     let stereo = &mut scratch[..run * 2];
+                    // The plugin's lock is the UI's only while it opens the plugin's window;
+                    // a buffer in that moment plays without it.
                     #[cfg(feature = "vst3")]
-                    let plugin_rendered = match plugin.as_ref().map(|p| p.try_lock()) {
-                        Some(Ok(mut plugin)) => {
-                            plugin.render(&mut player, stereo);
-                            true
-                        }
-                        _ => false,
-                    };
-                    #[cfg(not(feature = "vst3"))]
-                    let plugin_rendered = false;
-                    if !plugin_rendered {
+                    let mut plugin = plugin.as_ref().and_then(|p| p.try_lock().ok());
+                    let mut rig = Rig {
                         #[cfg(feature = "sf2")]
-                        match &mut synth {
-                            Some(synth) => synth.render(&mut player, stereo),
-                            None => player.render(stereo),
-                        }
-                        #[cfg(not(feature = "sf2"))]
-                        player.render(stereo);
-                    }
+                        fonts: &mut fonts,
+                        #[cfg(feature = "vst3")]
+                        plugin: plugin.as_deref_mut(),
+                        _rig: std::marker::PhantomData,
+                    };
+                    rocktamed::midi::render(&mut player, stereo, &mut [&mut rig]);
                     let block = &mut out[done * channels..(done + run) * channels];
                     for (frame, pair) in block.chunks_mut(channels).zip(stereo.as_chunks::<2>().0) {
                         match frame {
@@ -450,6 +449,42 @@ impl Transport {
         self.stream = Some(stream);
         self.song = song;
         Ok(())
+    }
+}
+
+/// Everything the MIDI instruments play through, for one buffer: the SoundFonts and the plugin,
+/// borrowed so the audio thread allocates nothing to put them together.
+struct Rig<'a> {
+    #[cfg(feature = "sf2")]
+    fonts: &'a mut [rocktamed::sf2::Synth],
+    #[cfg(feature = "vst3")]
+    plugin: Option<&'a mut rocktamed::vst3::Synth>,
+    _rig: std::marker::PhantomData<&'a mut ()>,
+}
+
+impl MidiSink for Rig<'_> {
+    fn event(&mut self, _frame: u64, _message: &[u8]) {
+        #[cfg(feature = "sf2")]
+        for font in self.fonts.iter_mut() {
+            font.event(_frame, _message);
+        }
+        #[cfg(feature = "vst3")]
+        if let Some(plugin) = &mut self.plugin {
+            plugin.event(_frame, _message);
+        }
+    }
+}
+
+impl Voice for Rig<'_> {
+    fn play(&mut self, _piece: &mut [f32]) {
+        #[cfg(feature = "sf2")]
+        for font in self.fonts.iter_mut() {
+            font.play(_piece);
+        }
+        #[cfg(feature = "vst3")]
+        if let Some(plugin) = &mut self.plugin {
+            plugin.play(_piece);
+        }
     }
 }
 

@@ -22,7 +22,7 @@ use vst3_host::audio::AudioBuffers;
 use vst3_host::midi::MidiEvent;
 pub use vst3_host::{Plugin, PluginInfo, PluginWindow};
 
-use crate::midi::MidiSink;
+use crate::midi::{MidiSink, Voice};
 use crate::replay::Player;
 
 /// The most frames the plugin is given at once. A longer buffer goes in several pieces.
@@ -93,6 +93,10 @@ pub struct Synth {
     plugin: Arc<Mutex<Plugin>>,
     buffers: AudioBuffers,
     events: Vec<(u64, [u8; 3], u8)>,
+    /// Frames played since [`Synth::reset`]: where the next piece starts in the player's count.
+    frame: u64,
+    /// The MIDI channels this plugin plays, one bit each.
+    channels: u16,
 }
 
 impl Synth {
@@ -105,13 +109,21 @@ impl Synth {
             plugin: Arc::new(Mutex::new(plugin)),
             buffers: AudioBuffers::new(0, 2, SCRATCH, rate as f64),
             events: Vec::with_capacity(EVENTS),
+            frame: 0,
+            channels: 0xFFFF,
         })
+    }
+
+    /// Play only `channels`, one bit per MIDI channel (bit 0 is channel 1).
+    pub fn set_channels(&mut self, channels: u16) {
+        self.channels = channels;
     }
 
     /// Silence the plugin before a new player starts on it: every note off, every sound off, on
     /// all sixteen channels, sent with the next piece.
     pub fn reset(&mut self) {
         self.events.clear();
+        self.frame = 0;
         for channel in 0..16u8 {
             self.events.push((0, [0xB0 | channel, 123, 0], 3));
             self.events.push((0, [0xB0 | channel, 120, 0], 3));
@@ -125,12 +137,16 @@ impl Synth {
 
     /// Render the player and the plugin together into `out`, interleaved stereo.
     pub fn render(&mut self, player: &mut Player, out: &mut [f32]) {
-        for piece in out.chunks_mut(SCRATCH * 2) {
-            // The player's own count, so a plugin kept across several players, or skipping a
-            // piece, never drifts out of time with the messages.
-            let start = player.frames_rendered();
-            player.render_midi(piece, self);
+        crate::midi::render(player, out, &mut [self]);
+    }
+}
+
+impl Voice for Synth {
+    fn play(&mut self, piece: &mut [f32]) {
+        for piece in piece.chunks_mut(SCRATCH * 2) {
+            let start = self.frame;
             let frames = piece.len() / 2;
+            self.frame += frames as u64;
             let Ok(mut plugin) = self.plugin.try_lock() else {
                 continue;
             };
@@ -167,7 +183,7 @@ impl Synth {
 
 impl MidiSink for Synth {
     fn event(&mut self, frame: u64, message: &[u8]) {
-        if self.events.len() < EVENTS {
+        if self.events.len() < EVENTS && crate::midi::on(self.channels, message) {
             let mut bytes = [0u8; 3];
             let len = message.len().min(3);
             bytes[..len].copy_from_slice(&message[..len]);

@@ -353,14 +353,23 @@ result is handed over for testing before step 2 starts.
    byte. `Module::save` learned to clear a removed slot's pointer, and only where the file had a
    sample — two modules point at slots that parse as empty, and the first attempt zeroed those.
    Bugs and enhancements found in use are taken up later, alongside the steps below.
-2. **The SoundFont instrument window:** pick the `.sf2`, list its presets, choose one. Reuses
-   `sf2::Synth`; the per-slot binding and the sidecar are written here.
-3. **The MIDI instrument window:** list the host's MIDI outputs, choose one and a channel. It is
-   a direct signal to the device — a second `MidiSink` that sends bytes out through `midir`
-   (already a dependency of `midi-input`) rather than synthesising.
-4. **The VST3 instrument window,** last because it is the heaviest: the plugin per slot (the
-   "plugin per MIDI channel" left over from Phase 6 step 4), the patch picker, and a button that
-   opens the plugin's own window. Saving a plugin's state with the song comes here.
+2. **Rethought (2026-11-20): steps 2 to 4 are one MIDI instrument with three destinations.**
+   A SoundFont, a plugin and a MIDI port all sit on the other end of the same cable, so the window
+   adds a MIDI instrument and then asks what it *plays through*, and the widget below follows the
+   choice. **SoundFont — done.** Each slot can have its own font and patch (bank by the sidecar,
+   program by the module's preset); the sidecar `song.med.instruments` is written with the
+   module, and keeps the track colours too. Routing is by MIDI channel, not by slot: the player
+   stays a faithful `Player_midi` and its stream carries channels, so a destination plays what
+   arrives on its slot's channel. New MIDI slots take a free channel; two on one channel are
+   warned about. Tagging each message with its slot would lift that, at the cost of the core's
+   stream no longer being the original's, and is not done. `--sf2` left the editor (the
+   renderer keeps it).
+3. **MIDI device:** list the host's MIDI outputs, choose one. A third `midi::Voice`, sending
+   bytes out through `midir` (already a dependency of `midi-input`) rather than synthesising.
+4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per
+   MIDI channel" left over from Phase 6 step 4), the patch picker, and its window. Saving a
+   plugin's state with the song comes here. Until then the one loaded plugin plays every slot set
+   to VST3.
 
 **Plugin scan comes with it, not before.** Scanning (`--scan-vst3` run out of process, already
 in) gets a cache, so the picker in steps 2–4 does not wait on every plugin each time. CLAP scanning
@@ -432,8 +441,8 @@ strip, and a colour per track from a fixed set of muted hues
 can keep them. The player takes a mask of silenced tracks and
 mixes them at zero gain rather than skipping them, so they stay in time.
 
-**Next: Phase 7, the instrument window.** Step 1 is in; step 2,
-the SoundFont window, follows it. The list below is what was open before it.
+**Next: Phase 7, the instrument window.** Steps 1 and 2 (SoundFont) are in;
+the MIDI device destination is next. The list below is what was open before it.
 
 Phase 5 is closed, and with it every phase but the verification Phase 3 still owes. Ranked.
 

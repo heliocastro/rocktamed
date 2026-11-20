@@ -5,7 +5,7 @@
 //! The editor: a module viewer that can be typed into.
 //!
 //!     cargo run --features gui --bin rocktamed-edit -- song.med
-//!     cargo run --features gui,audio,sf2 --bin rocktamed-edit -- song.med [--sf2 font.sf2]
+//!     cargo run --features gui,audio,sf2 --bin rocktamed-edit -- song.med
 //!     cargo run --features gui,audio,sf2,midi-input --bin rocktamed-edit -- song.med
 //!
 //! A tracker screen is a large grid of monospace cells redrawn every frame, which is what
@@ -14,9 +14,9 @@
 //! of them make it an editor. `Ctrl+S` saves, by patching the edited cells into the file the
 //! module was read from — see [`rocktamed::mmd::Module::save`] for what that can and cannot do.
 //!
-//! `F2` shows the instrument window (see `edit/instruments.rs`), which sets a slot's MIDI channel and preset. Built with `sf2`, a SoundFont can
-//! be loaded (from the panel or with `--sf2`) and the MIDI instruments play through it; the preset
-//! is then picked from the font's own list, by name.
+//! `F2` shows the instrument window (`edit/instruments.rs`). A MIDI slot's channel is set there,
+//! and what it plays through: a SoundFont of its own with `sf2`, the plugin with `vst3`. What the
+//! MMD format has no place for is kept beside the song (`edit/sidecar.rs`).
 //!
 //! Built with `midi-input`, the toolbar picks a MIDI input, and a keyboard on it plays the
 //! current instrument: key 48, the C under middle C, plays C-3.
@@ -59,6 +59,9 @@ mod settings;
 #[path = "edit/instruments.rs"]
 mod instruments;
 
+#[path = "edit/sidecar.rs"]
+mod sidecar;
+
 /// The highest preset the song header can hold: the byte is read sign-extended, so 128 and up
 /// need the extension block's long preset.
 const HEADER_PRESETS: u16 = 127;
@@ -85,12 +88,12 @@ struct Plugins {
 /// A loaded SoundFont, with its presets listed once rather than every frame.
 #[cfg(feature = "sf2")]
 struct Font {
-    path: String,
+    font: std::sync::Arc<rocktamed::sf2::SoundFont>,
     presets: Vec<rocktamed::sf2::Preset>,
 }
 
 fn main() -> eframe::Result {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
     // The editor runs itself this way to scan for plugins in a process of its own: see
     // rocktamed::vst3::scan_isolated.
     #[cfg(feature = "vst3")]
@@ -109,14 +112,6 @@ fn main() -> eframe::Result {
         }
         std::process::exit(0);
     }
-    let font = match args.iter().position(|a| a == "--sf2") {
-        Some(at) if at + 1 < args.len() => {
-            let font = args.remove(at + 1);
-            args.remove(at);
-            Some(font)
-        }
-        _ => None,
-    };
     // No module on the command line starts a new song.
     let path = args.first().cloned().unwrap_or_default();
     let module = if path.is_empty() {
@@ -144,14 +139,6 @@ fn main() -> eframe::Result {
             #[cfg(not(feature = "midi-input"))]
             let _ = cc;
             editor.restore(settings::path());
-            #[cfg(feature = "sf2")]
-            if let Some(font) = font {
-                editor.load_font(&font);
-            }
-            #[cfg(not(feature = "sf2"))]
-            if font.is_some() {
-                eprintln!("built without SoundFont support: rebuild with --features gui,audio,sf2");
-            }
             Ok(Box::new(editor))
         }),
     )
@@ -178,6 +165,8 @@ struct Parts {
     instrument_names: Vec<String>,
     name: Option<String>,
     annotation: Option<String>,
+    /// What each MIDI slot plays through: the sidecar's, not the module's, but undone with it.
+    dests: std::collections::BTreeMap<usize, sidecar::Dest>,
 }
 
 /// A sample slot, before and after a load.
@@ -264,8 +253,9 @@ struct Editor {
     settings_path: Option<std::path::PathBuf>,
     #[cfg(feature = "audio")]
     transport: transport::Transport,
+    /// SoundFonts loaded, by path: each read once however many slots play through it.
     #[cfg(feature = "sf2")]
-    font: Option<Font>,
+    fonts: std::collections::HashMap<String, Font>,
     #[cfg(feature = "midi-input")]
     keyboard: keyboard::Keyboard,
     #[cfg(feature = "vst3")]
@@ -279,6 +269,8 @@ struct Editor {
     /// Each track's colour, as an index into [`TRACK_COLORS`]; none for no colour. Not saved yet:
     /// it belongs in the sidecar Phase 7 step 2 writes.
     colors: [Option<u8>; 64],
+    /// What each MIDI slot (0-based) plays through, from the song's sidecar.
+    dests: std::collections::BTreeMap<usize, sidecar::Dest>,
     /// What is playing is one block, looped, rather than the song.
     block_only: bool,
     /// Where in the play order the song starts: where it was last stopped, or the entry picked
@@ -291,7 +283,7 @@ struct Editor {
 
 impl Editor {
     fn new(module: Module, path: String) -> Self {
-        Editor {
+        let mut editor = Editor {
             module,
             path,
             block: 0,
@@ -317,13 +309,14 @@ impl Editor {
             #[cfg(feature = "audio")]
             transport: transport::Transport::default(),
             #[cfg(feature = "sf2")]
-            font: None,
+            fonts: std::collections::HashMap::new(),
             #[cfg(feature = "vst3")]
             plugins: Plugins::default(),
             window: instruments::Window::default(),
             mute: 0,
             solo: 0,
             colors: [None; 64],
+            dests: Default::default(),
             block_only: false,
             from: 0,
             sequence_seen: None,
@@ -333,7 +326,9 @@ impl Editor {
                 keyboard.refresh();
                 keyboard
             },
-        }
+        };
+        editor.load_sidecar();
+        editor
     }
 
     /// Everything the instrument panel can change that the keyboard would play differently.
@@ -343,17 +338,62 @@ impl Editor {
     ) -> (
         Vec<rocktamed::mmd::Instrument>,
         Vec<rocktamed::mmd::InstrumentExt>,
-        [Option<u8>; 16],
+        std::collections::BTreeMap<usize, sidecar::Dest>,
     ) {
-        #[cfg(feature = "sf2")]
-        let banks = self.transport.banks;
-        #[cfg(not(feature = "sf2"))]
-        let banks = [None; 16];
         (
             self.module.song.instruments.clone(),
             self.module.instrument_ext.clone(),
-            banks,
+            self.dests.clone(),
         )
+    }
+
+    /// Tell the transport what each MIDI channel plays through, from the slots' destinations:
+    /// a slot's SoundFont or the plugin plays what arrives on the slot's channel. Read when a
+    /// stream opens, so this goes before every start.
+    #[cfg(feature = "audio")]
+    fn route(&mut self) {
+        // Each slot's channel as a bit, taken first: loading a font below needs the editor.
+        let bits: Vec<Option<u16>> = self
+            .module
+            .song
+            .instruments
+            .iter()
+            .map(|i| {
+                (1..=16)
+                    .contains(&i.midi_channel)
+                    .then(|| 1u16 << (i.midi_channel - 1))
+            })
+            .collect();
+        let channel = |slot: usize| bits.get(slot).copied().flatten();
+        #[cfg(feature = "sf2")]
+        {
+            let mut fonts: Vec<(String, u8, u16)> = Vec::new();
+            for (slot, dest) in &self.dests {
+                if let (sidecar::Dest::Font { path, bank }, Some(bit)) = (dest, channel(*slot)) {
+                    match fonts.iter_mut().find(|(p, b, _)| p == path && b == bank) {
+                        Some((_, _, channels)) => *channels |= bit,
+                        None => fonts.push((path.clone(), *bank, bit)),
+                    }
+                }
+            }
+            self.transport.fonts = fonts
+                .into_iter()
+                .filter_map(|(path, bank, channels)| {
+                    let font = std::sync::Arc::clone(&self.font(&path)?.font);
+                    Some((channels, font, (bank != 0).then_some(bank)))
+                })
+                .collect();
+        }
+        #[cfg(feature = "vst3")]
+        {
+            self.transport.vst_channels = self
+                .dests
+                .iter()
+                .filter(|(_, d)| **d == sidecar::Dest::Vst3)
+                .filter_map(|(slot, _)| channel(*slot))
+                .fold(0, |all, bit| all | bit);
+        }
+        let _ = channel;
     }
 
     /// The MIDI input picker, for the toolbar. The list is read again each time it is opened,
@@ -445,6 +485,7 @@ impl Editor {
         if self.transport.is_playing() {
             return;
         }
+        self.route();
         #[cfg(feature = "midi-input")]
         let keyboard = self.keyboard.connected().is_some();
         #[cfg(not(feature = "midi-input"))]
@@ -508,6 +549,7 @@ impl Editor {
             // A stream keeps the device it was opened on: reopen it on the new one, at the block
             // it had reached.
             if self.transport.is_playing() {
+                self.route();
                 let started = if self.block_only {
                     self.transport
                         .play_block(self.module.clone(), self.block as u16)
@@ -539,21 +581,23 @@ impl Editor {
             .unwrap_or_else(|| id.to_string())
     }
 
+    /// The SoundFont at `path`, read once and kept. A font that will not load says so on the
+    /// status line, and the slots playing it play nothing.
     #[cfg(feature = "sf2")]
-    fn load_font(&mut self, path: &str) {
-        match rocktamed::sf2::load(path) {
-            Ok(font) => {
-                let presets = rocktamed::sf2::presets(&font);
-                self.status = format!("{path}: {} presets", presets.len());
-                self.transport.font = Some(font);
-                self.font = Some(Font {
-                    path: path.to_string(),
-                    presets,
-                });
-                self.idle();
+    fn font(&mut self, path: &str) -> Option<&Font> {
+        if !self.fonts.contains_key(path) {
+            match rocktamed::sf2::load(path) {
+                Ok(font) => {
+                    let presets = rocktamed::sf2::presets(&font);
+                    self.fonts.insert(path.to_string(), Font { font, presets });
+                }
+                Err(e) => {
+                    self.status = format!("cannot load {path}: {e}");
+                    return None;
+                }
             }
-            Err(e) => self.status = format!("cannot load {path}: {e}"),
         }
+        self.fonts.get(path)
     }
 
     /// The preset an instrument slot (0-based) sends, 1-based, 0 for none: the extension block's
@@ -576,6 +620,16 @@ impl Editor {
     /// past 127 with no long preset in the file to hold it.
     fn set_preset(&mut self, slot: usize, preset: u16) -> bool {
         let before = self.parts();
+        if !self.put_preset(slot, preset) {
+            return false;
+        }
+        self.record(before, None);
+        true
+    }
+
+    /// [`Editor::set_preset`] without the undo step, for an edit that records several changes as
+    /// one.
+    fn put_preset(&mut self, slot: usize, preset: u16) -> bool {
         if let Some(long) = self
             .module
             .instrument_ext
@@ -591,7 +645,6 @@ impl Editor {
         } else {
             return false;
         }
-        self.record(before, None);
         true
     }
 
@@ -855,6 +908,7 @@ impl Editor {
             midi_channel,
             ..Default::default()
         };
+        self.dests.remove(&slot);
         self.instrument = slot as u8 + 1;
         #[cfg(feature = "audio")]
         self.idle();
@@ -937,101 +991,27 @@ impl Editor {
         }
     }
 
-    /// A MIDI instrument on channel 1 in the first free slot.
+    /// A MIDI instrument in the first free slot, on the first channel no other MIDI slot uses,
+    /// so what it plays through is its own; on channel 1 when all sixteen are taken.
     fn add_midi(&mut self) {
         let Some(slot) = self.free_slot() else {
             self.status = "all 63 instrument slots are in use".into();
             return;
         };
-        let before = self.parts();
-        self.take_slot(slot, 1);
-        self.record(before, None);
-        self.status = format!("instrument {:02X} is MIDI channel 1", slot + 1);
-    }
-
-    /// A MIDI slot's channel and preset, in the instrument window — the preset by name from the
-    /// SoundFont when one is loaded.
-    fn instrument_panel(&mut self, ui: &mut egui::Ui) {
-        let slot = self.instrument as usize - 1;
-        let Some(mut channel) = self
-            .module
-            .song
-            .instruments
-            .get(slot)
-            .map(|i| i.midi_channel)
-        else {
-            return;
-        };
-        let changed = ui
-            .horizontal(|ui| {
-                ui.label("MIDI channel");
-                ui.add(
-                    egui::DragValue::new(&mut channel)
-                        .range(0..=16)
-                        .custom_formatter(|v, _| {
-                            if v == 0.0 {
-                                "off".into()
-                            } else {
-                                format!("{v}")
-                            }
-                        }),
-                )
+        let channel = (1..=16u8)
+            .find(|c| {
+                !self
+                    .module
+                    .song
+                    .instruments
+                    .iter()
+                    .any(|i| i.midi_channel == *c)
             })
-            .inner
-            .changed();
-        if changed {
-            let before = self.parts();
-            self.module.song.instruments[slot].midi_channel = channel;
-            self.record(before, None);
-        }
-        if channel == 0 {
-            ui.label("plays its sample");
-            return;
-        }
-
-        let mut preset = self.preset(slot);
-        #[cfg(feature = "sf2")]
-        if let Some(font) = &self.font {
-            let index = (channel as usize - 1) & 0x0F;
-            let bank = self.transport.banks[index].unwrap_or(0);
-            let current = font
-                .presets
-                .iter()
-                .find(|p| p.bank == bank && preset == p.program as u16 + 1)
-                .map_or_else(|| format!("preset {preset}"), label);
-            let mut picked = None;
-            egui::ComboBox::from_id_salt("preset")
-                .width(220.0)
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    for p in &font.presets {
-                        let on = p.bank == bank && preset == p.program as u16 + 1;
-                        if ui.selectable_label(on, label(p)).clicked() {
-                            picked = Some((p.bank, p.program));
-                        }
-                    }
-                });
-            if let Some((bank, program)) = picked {
-                // MED sends no bank select, so a bank other than 0 is ours to remember, per
-                // channel, and not the module's.
-                self.transport.banks[index] = (bank != 0).then_some(bank);
-                if !self.set_preset(slot, program as u16 + 1) {
-                    self.status = format!("program {program} does not fit in this module");
-                }
-            }
-            if bank != 0 {
-                ui.label(format!("bank {bank}: this session only, not saved"));
-            }
-            return;
-        }
-        let was = preset;
-        ui.horizontal(|ui| {
-            ui.label("preset");
-            ui.add(egui::DragValue::new(&mut preset).range(0..=128));
-        });
-        if preset != was && !self.set_preset(slot, preset) {
-            self.status = format!("preset {preset} does not fit in this module");
-        }
+            .unwrap_or(1);
+        let before = self.parts();
+        self.take_slot(slot, channel);
+        self.record(before, None);
+        self.status = format!("instrument {:02X} is MIDI channel {channel}", slot + 1);
     }
 
     /// Start or stop. The song starts at [`Editor::from`]: where it was last stopped, or the
@@ -1055,6 +1035,7 @@ impl Editor {
         if play == Play::Beginning {
             self.from = 0;
         }
+        self.route();
         let started = match play {
             Play::Block => self
                 .transport
@@ -1270,6 +1251,7 @@ impl Editor {
             instrument_names: self.module.instrument_names.clone(),
             name: self.module.name.clone(),
             annotation: self.module.annotation.clone(),
+            dests: self.dests.clone(),
         }
     }
 
@@ -1324,6 +1306,7 @@ impl Editor {
         self.module.instrument_names = parts.instrument_names;
         self.module.name = parts.name;
         self.module.annotation = parts.annotation;
+        self.dests = parts.dests;
         if let Some((slot, data)) = sample {
             let samples = &mut self.module.samples;
             if samples.len() <= slot {
@@ -1508,8 +1491,35 @@ impl Editor {
         self.history.clear();
         self.applied = 0;
         self.saved = Some(0);
+        self.load_sidecar();
         #[cfg(feature = "audio")]
         self.idle();
+    }
+
+    /// Read the song's sidecar: what its MIDI slots play through, and its track colours.
+    fn load_sidecar(&mut self) {
+        let sidecar = if self.path.is_empty() {
+            sidecar::Sidecar::default()
+        } else {
+            sidecar::Sidecar::load(&self.path)
+        };
+        self.dests = sidecar.dests;
+        self.colors = [None; 64];
+        for (track, color) in sidecar.colors {
+            self.colors[track] = Some(color % TRACK_COLORS.len() as u8);
+        }
+    }
+
+    fn sidecar(&self) -> sidecar::Sidecar {
+        sidecar::Sidecar {
+            dests: self.dests.clone(),
+            colors: self
+                .colors
+                .iter()
+                .enumerate()
+                .filter_map(|(track, c)| Some((track, (*c)?)))
+                .collect(),
+        }
     }
 
     /// Ask where to save, then save there. The module keeps the new path.
@@ -1543,7 +1553,11 @@ impl Editor {
             .save()
             .map_err(|e| e.to_string())
             .and_then(|bytes| write_file(Path::new(&self.path), &bytes))
-        {
+            .and_then(|()| {
+                self.sidecar()
+                    .store(&self.path)
+                    .map_err(|e| format!("instruments file: {e}"))
+            }) {
             Ok(()) => {
                 self.saved = Some(self.applied);
                 self.status = format!("saved {}", self.path);
@@ -2839,6 +2853,45 @@ mod tests {
             0b1101,
             "a muted track stays muted when soloed"
         );
+    }
+
+    /// New MIDI instruments take channels of their own; what one plays through undoes like any
+    /// edit, and is saved beside the song with its track colours, and read back on opening it.
+    #[test]
+    fn a_midi_instrument_keeps_its_channel_and_destination_beside_the_song() {
+        let path = std::env::temp_dir()
+            .join(format!("rocktamed-dest-{}.med", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let mut editor = Editor::new(Module::new_song(), path.clone());
+        editor.add_midi();
+        editor.add_midi();
+        let channels: Vec<u8> = editor.module.song.instruments[..2]
+            .iter()
+            .map(|i| i.midi_channel)
+            .collect();
+        assert_eq!(channels, [1, 2], "each on a channel of its own");
+
+        let font = sidecar::Dest::Font {
+            path: "/fonts/a.sf2".into(),
+            bank: 3,
+        };
+        editor.set_dest(1, Some(font.clone()));
+        editor.undo();
+        assert!(editor.dests.is_empty(), "undone");
+        editor.redo();
+        assert_eq!(editor.dests.get(&1), Some(&font));
+        editor.colors[2] = Some(1);
+
+        editor.save();
+        assert!(!editor.dirty(), "{}", editor.status);
+        let opened = Editor::new(read_module(&path).unwrap(), path.clone());
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(format!("{path}.bak")).ok();
+        std::fs::remove_file(sidecar::path(&path)).ok();
+        assert_eq!(opened.dests.get(&1), Some(&font));
+        assert_eq!(opened.colors[2], Some(1));
+        assert!(opened.module.song.instruments[1].is_midi());
     }
 
     /// Typing a name is one undo, not one per letter.
