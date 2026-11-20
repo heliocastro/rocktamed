@@ -20,6 +20,45 @@ pub trait MidiSink: Send {
     fn event(&mut self, frame: u64, message: &[u8]);
 }
 
+/// A sink that sounds: it is handed a piece's messages through [`MidiSink::event`], and then
+/// [`Voice::play`] adds what they play to that piece. A SoundFont and a plugin are both one, and
+/// several play one song together through [`render`].
+pub trait Voice: MidiSink {
+    /// Add this piece's sound to `piece`, interleaved stereo, at most [`PIECE`] frames.
+    fn play(&mut self, piece: &mut [f32]);
+}
+
+/// Frames per piece in [`render`]: the most a plugin is handed at once.
+pub const PIECE: usize = 1024;
+
+/// Whether a message is for one of `channels`, one bit per MIDI channel (bit 0 is channel 1).
+/// Messages that are for no channel in particular — system messages, dumps — are for all.
+pub fn on(channels: u16, message: &[u8]) -> bool {
+    match message.first() {
+        Some(&status) if (0x80..0xF0).contains(&status) => channels >> (status & 0x0F) & 1 != 0,
+        _ => true,
+    }
+}
+
+/// Render the player and `voices` together into `out`, interleaved stereo: each piece the player
+/// renders, every voice is given its messages and adds its sound.
+pub fn render(player: &mut crate::replay::Player, out: &mut [f32], voices: &mut [&mut dyn Voice]) {
+    struct Fan<'a, 'b>(&'a mut [&'b mut dyn Voice]);
+    impl MidiSink for Fan<'_, '_> {
+        fn event(&mut self, frame: u64, message: &[u8]) {
+            for voice in self.0.iter_mut() {
+                voice.event(frame, message);
+            }
+        }
+    }
+    for piece in out.chunks_mut(PIECE * 2) {
+        player.render_midi(piece, &mut Fan(voices));
+        for voice in voices.iter_mut() {
+            voice.play(piece);
+        }
+    }
+}
+
 /// A sink that keeps everything, for tests, for comparison against the original and for writing
 /// files. Not for the audio thread: it allocates.
 #[derive(Debug, Default, Clone)]

@@ -13,7 +13,16 @@
 use eframe::egui;
 use rocktamed::mmd::{Instrument, Sample, SampleData};
 
+use super::sidecar::Dest;
 use super::Editor;
+
+/// What a MIDI slot plays through, as the window offers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Nothing,
+    Font,
+    Vst3,
+}
 
 /// Which of the two screens the editor shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -264,6 +273,7 @@ impl Editor {
         if let Some(name) = self.module.instrument_names.get_mut(slot) {
             name.clear();
         }
+        self.dests.remove(&slot);
         self.window.selection = None;
         self.record_sample(before, None, Some((slot, old, None)));
         self.status = format!("instrument {:02X} removed", slot + 1);
@@ -387,7 +397,14 @@ impl Editor {
                     };
                     let sample = self.module.samples.get(i).and_then(Option::as_ref);
                     let what = match sample {
-                        _ if settings.is_midi() => format!("midi {:>2}", settings.midi_channel),
+                        _ if settings.is_midi() => {
+                            let via = match self.dests.get(&i) {
+                                Some(Dest::Font { .. }) => "sf2",
+                                Some(Dest::Vst3) => "vst",
+                                None => "midi",
+                            };
+                            format!("{via} {:>2}", settings.midi_channel)
+                        }
                         Some(sample) => super::kind(sample).to_string(),
                         None => "—".to_string(),
                     };
@@ -492,11 +509,7 @@ impl Editor {
         ui.separator();
 
         if settings.is_midi() {
-            #[cfg(feature = "sf2")]
-            self.font_picker(ui);
-            #[cfg(feature = "vst3")]
-            self.plugin_panel(ui);
-            self.instrument_panel(ui);
+            self.midi_instrument(ui, slot, settings);
             return;
         }
         let Some(sample) = sample else {
@@ -698,28 +711,184 @@ impl Editor {
         }
     }
 
-    /// The SoundFont loader that used to sit in the tracker's side panel. Step 2 of Phase 7 gives
-    /// each slot a font of its own; until then there is one for all MIDI slots.
-    #[cfg(feature = "sf2")]
-    fn font_picker(&mut self, ui: &mut egui::Ui) {
+    /// Set what a slot plays through, as one undo.
+    pub(super) fn set_dest(&mut self, slot: usize, dest: Option<Dest>) {
+        let before = self.parts();
+        match dest {
+            Some(dest) => self.dests.insert(slot, dest),
+            None => self.dests.remove(&slot),
+        };
+        self.record(before, None);
+    }
+
+    /// A MIDI slot: its channel, what it plays through, and that kind's own settings.
+    fn midi_instrument(&mut self, ui: &mut egui::Ui, slot: usize, settings: Instrument) {
+        let mut channel = settings.midi_channel;
         ui.horizontal(|ui| {
-            if ui.button("load soundfont…").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("SoundFont", &["sf2", "SF2"])
-                    .pick_file()
-                {
-                    self.load_font(&path.to_string_lossy());
+            ui.label("MIDI channel");
+            if ui
+                .add(egui::DragValue::new(&mut channel).range(1..=16))
+                .changed()
+            {
+                self.set_instrument(slot, "channel", |i| i.midi_channel = channel);
+            }
+        });
+        let sharing: Vec<String> = self
+            .module
+            .song
+            .instruments
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| *i != slot && s.midi_channel == channel)
+            .map(|(i, _)| format!("{:02X}", i + 1))
+            .collect();
+        if !sharing.is_empty() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!(
+                    "channel {channel} is instrument {} too: what plays one channel hears both",
+                    sharing.join(", ")
+                ),
+            );
+        }
+
+        let kind = match self.dests.get(&slot) {
+            None => Kind::Nothing,
+            Some(Dest::Font { .. }) => Kind::Font,
+            Some(Dest::Vst3) => Kind::Vst3,
+        };
+        let mut picked = kind;
+        ui.horizontal(|ui| {
+            ui.label("plays through");
+            ui.selectable_value(&mut picked, Kind::Nothing, "nothing");
+            ui.add_enabled_ui(cfg!(feature = "sf2"), |ui| {
+                ui.selectable_value(&mut picked, Kind::Font, "SoundFont")
+                    .on_disabled_hover_text("built without sf2");
+            });
+            ui.add_enabled_ui(cfg!(feature = "vst3"), |ui| {
+                ui.selectable_value(&mut picked, Kind::Vst3, "VST3")
+                    .on_disabled_hover_text("built without vst3");
+            });
+            ui.add_enabled(false, egui::Button::selectable(false, "MIDI device"))
+                .on_disabled_hover_text("next: a MIDI port on this machine");
+        });
+        if picked != kind {
+            match picked {
+                Kind::Nothing => self.set_dest(slot, None),
+                Kind::Vst3 => self.set_dest(slot, Some(Dest::Vst3)),
+                Kind::Font => {
+                    #[cfg(feature = "sf2")]
+                    self.pick_font(slot);
                 }
             }
-            match &self.font {
-                Some(font) => ui.label(
-                    std::path::Path::new(&font.path)
-                        .file_name()
-                        .map_or(font.path.clone(), |n| n.to_string_lossy().into()),
-                ),
-                None => ui.label("no soundfont"),
-            };
+        }
+        ui.separator();
+
+        match self.dests.get(&slot).cloned() {
+            None => {
+                ui.label("It sends its notes, and nothing plays them yet.");
+                self.preset_number(ui, slot);
+            }
+            #[cfg(feature = "sf2")]
+            Some(Dest::Font { path, bank }) => self.font_patch(ui, slot, &path, bank),
+            #[cfg(not(feature = "sf2"))]
+            Some(Dest::Font { path, .. }) => {
+                ui.label(format!("{path}: built without sf2, so it plays nothing"));
+            }
+            Some(Dest::Vst3) => {
+                #[cfg(feature = "vst3")]
+                self.plugin_panel(ui);
+                ui.label("One plugin plays every VST3 slot, until each gets its own.");
+                self.preset_number(ui, slot);
+            }
+        }
+    }
+
+    /// Ask for a SoundFont and make it what `slot` plays through, from bank 0.
+    #[cfg(feature = "sf2")]
+    fn pick_font(&mut self, slot: usize) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("SoundFont", &["sf2", "SF2"])
+            .pick_file()
+        else {
+            return;
+        };
+        let path = super::sidecar::absolute(&path);
+        if self.font(&path).is_some() {
+            self.set_dest(slot, Some(Dest::Font { path, bank: 0 }));
+        }
+    }
+
+    /// The font a slot plays and the patch it plays from it: a bank and program by name. The
+    /// program is the slot's preset, in the module; the bank is the sidecar's, since MED sends
+    /// no bank select.
+    #[cfg(feature = "sf2")]
+    fn font_patch(&mut self, ui: &mut egui::Ui, slot: usize, path: &str, bank: u8) {
+        ui.horizontal(|ui| {
+            ui.label(
+                std::path::Path::new(path)
+                    .file_name()
+                    .map_or(path.into(), |n| n.to_string_lossy().into_owned()),
+            )
+            .on_hover_text(path);
+            if ui.button("change…").clicked() {
+                self.pick_font(slot);
+            }
         });
+        let Some(presets) = self.font(path).map(|f| f.presets.clone()) else {
+            ui.label("the font did not load: it plays nothing");
+            return;
+        };
+        let preset = self.preset(slot);
+        let current = presets
+            .iter()
+            .find(|p| p.bank == bank && preset == p.program as u16 + 1)
+            .map_or_else(|| format!("bank {bank}, preset {preset}"), super::label);
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.label("patch");
+            egui::ComboBox::from_id_salt("patch")
+                .width(280.0)
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for p in &presets {
+                        let on = p.bank == bank && preset == p.program as u16 + 1;
+                        if ui.selectable_label(on, super::label(p)).clicked() {
+                            picked = Some((p.bank, p.program));
+                        }
+                    }
+                });
+        });
+        if let Some((bank, program)) = picked {
+            let before = self.parts();
+            self.dests.insert(
+                slot,
+                Dest::Font {
+                    path: path.to_string(),
+                    bank,
+                },
+            );
+            if self.put_preset(slot, program as u16 + 1) {
+                self.record(before, None);
+            } else {
+                self.restore_parts(&before, None);
+                self.status = format!("program {program} does not fit in this module");
+            }
+        }
+    }
+
+    /// The preset as a number, for a slot with no font to name it from: 1 to 128, the program
+    /// change sent being one less.
+    fn preset_number(&mut self, ui: &mut egui::Ui, slot: usize) {
+        let mut preset = self.preset(slot);
+        let was = preset;
+        ui.horizontal(|ui| {
+            ui.label("preset");
+            ui.add(egui::DragValue::new(&mut preset).range(0..=128));
+        });
+        if preset != was && !self.set_preset(slot, preset) {
+            self.status = format!("preset {preset} does not fit in this module");
+        }
     }
 
     /// Three octaves from the editor's octave, played with the mouse.

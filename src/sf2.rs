@@ -21,7 +21,7 @@ use std::sync::Arc;
 pub use rustysynth::SoundFont;
 use rustysynth::{Synthesizer, SynthesizerSettings};
 
-use crate::midi::MidiSink;
+use crate::midi::{MidiSink, Voice};
 use crate::replay::Player;
 
 /// Frames rendered per pass. A buffer longer than this is done in several.
@@ -71,6 +71,8 @@ pub struct Synth {
     right: Vec<f32>,
     /// Frames rendered so far: where the next buffer starts, in the player's frame count.
     frame: u64,
+    /// The MIDI channels this font plays, one bit each; the others' messages are not for it.
+    channels: u16,
 }
 
 impl Synth {
@@ -83,7 +85,14 @@ impl Synth {
             left: vec![0.0; SCRATCH],
             right: vec![0.0; SCRATCH],
             frame: 0,
+            channels: 0xFFFF,
         })
+    }
+
+    /// Play only `channels`, one bit per MIDI channel (bit 0 is channel 1): what an instrument
+    /// slot plays through this font is what arrives on its channel.
+    pub fn set_channels(&mut self, channels: u16) {
+        self.channels = channels;
     }
 
     /// Play `channel`'s (0-15) programs from `bank` rather than bank 0.
@@ -95,22 +104,7 @@ impl Synth {
 
     /// Render the player and the SoundFont together into `out`, interleaved stereo.
     pub fn render(&mut self, player: &mut Player, out: &mut [f32]) {
-        for piece in out.chunks_mut(SCRATCH * 2) {
-            player.render_midi(piece, self);
-            let frames = piece.len() / 2;
-            let start = self.frame;
-            let mut done = 0;
-            let mut events = std::mem::take(&mut self.events);
-            for (frame, bytes, len) in events.drain(..) {
-                let at = (frame.saturating_sub(start) as usize).min(frames);
-                self.mix(&mut piece[done * 2..at * 2]);
-                done = done.max(at);
-                self.send(&bytes[..len as usize]);
-            }
-            self.events = events;
-            self.mix(&mut piece[done * 2..]);
-            self.frame += frames as u64;
-        }
+        crate::midi::render(player, out, &mut [self]);
     }
 
     fn mix(&mut self, out: &mut [f32]) {
@@ -152,9 +146,29 @@ impl Synth {
     }
 }
 
+impl Voice for Synth {
+    fn play(&mut self, piece: &mut [f32]) {
+        for piece in piece.chunks_mut(SCRATCH * 2) {
+            let frames = piece.len() / 2;
+            let start = self.frame;
+            let mut done = 0;
+            let mut events = std::mem::take(&mut self.events);
+            for (frame, bytes, len) in events.drain(..) {
+                let at = (frame.saturating_sub(start) as usize).min(frames);
+                self.mix(&mut piece[done * 2..at * 2]);
+                done = done.max(at);
+                self.send(&bytes[..len as usize]);
+            }
+            self.events = events;
+            self.mix(&mut piece[done * 2..]);
+            self.frame += frames as u64;
+        }
+    }
+}
+
 impl MidiSink for Synth {
     fn event(&mut self, frame: u64, message: &[u8]) {
-        if self.events.len() < EVENTS {
+        if self.events.len() < EVENTS && crate::midi::on(self.channels, message) {
             let mut bytes = [0u8; 3];
             let len = message.len().min(3);
             bytes[..len].copy_from_slice(&message[..len]);
@@ -276,6 +290,37 @@ mod tests {
         let mut module = crate::replay::tests::midi_module();
         module.blocks[0].notes[0] = Note::default();
         module
+    }
+
+    /// A font kept to other channels hears nothing of this one; two fonts on two channels play
+    /// together, each its own.
+    #[test]
+    fn a_font_plays_only_its_channels() {
+        let rate = 44_100;
+        let play = |channels: &[u16]| {
+            let mut player = Player::new(song(), rate);
+            let mut synths: Vec<Synth> = channels
+                .iter()
+                .map(|c| {
+                    let mut s = Synth::new(&loaded(4), rate).unwrap();
+                    s.set_channels(*c);
+                    s
+                })
+                .collect();
+            let mut voices: Vec<&mut dyn Voice> =
+                synths.iter_mut().map(|s| s as &mut dyn Voice).collect();
+            let mut out = vec![0.0f32; 20_000 * 2];
+            crate::midi::render(&mut player, &mut out, &mut voices);
+            out.iter().map(|s| s.abs()).fold(0.0f32, f32::max)
+        };
+        // song() plays on MIDI channel 3: bit 2.
+        let alone = play(&[1 << 2]);
+        assert!(alone > 1e-3, "its own channel sounds");
+        assert_eq!(play(&[!(1 << 2)]), 0.0, "every other channel: silence");
+        assert!(
+            (play(&[1 << 2, 1 << 5]) - alone).abs() < 1e-6,
+            "a second font on another channel adds nothing to this one"
+        );
     }
 
     /// The note sounds from the frame the player sent it, and not before, however the buffer is

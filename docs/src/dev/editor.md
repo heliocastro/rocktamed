@@ -16,7 +16,7 @@ instrument's in the instrument window. `MMD0` has nowhere to keep a block name, 
 `MMD1` none for a sequence name, so those fields are not shown there. The toolbar has *new*,
 *open…*, *recent* (the last five songs opened or saved) and *save as…*. A new song has no file
 until it is saved, so its first *save* asks where to put it. Opening or starting a song keeps the
-SoundFont and the MIDI input, and with unsaved edits it asks once, on the status line, before
+loaded plugin and the MIDI input, and with unsaved edits it asks once, on the status line, before
 dropping them. The song's name is the field at the top of the left panel, saved with the song.
 
 A new song is `MMD2`: one block of four tracks by 64 lines, at 125 BPM with four lines to the
@@ -92,8 +92,8 @@ Beside **M** and **S** is a checkbox that colours the track: ticked, the column 
 and a swatch beside it opens the colours to choose from. They are eight muted hues only — slate,
 sage, ochre, clay, plum, teal, olive, rose — laid over the panel at 35%, and a coloured track's
 notes are drawn in the theme's strong text colour. A test checks every one against WCAG's 4.5:1
-contrast for text, in the dark theme and the light one. Colours are not saved yet: they belong in
-the sidecar the SoundFont window brings.
+contrast for text, in the dark theme and the light one. Colours are saved in the song's sidecar
+(below), not in the module.
 
 *▶ block* plays the block on screen, round and round, instead of the song. *▶ play* plays the
 song in its order. The song starts where it was last stopped, at the start of that block, or at the entry last
@@ -166,35 +166,60 @@ and names, the song name and the annotation), and a loaded sample records its sl
 sample. The audio itself is never copied into the history otherwise. A text field merges its
 keystrokes into one step, so typing a name is one undo. It stops merging at a save, so the saved
 point stays reachable. Shortening a block no longer loses anything: an undo brings back the cells
-it dropped. The SoundFont bank chosen for a channel lives outside the module and is not undone.
+it dropped. What a MIDI slot plays through, and its SoundFont bank, live in the sidecar rather than
+the module, and undo with everything else; track colours are not in the history.
 
 Undo did not need the writer, which an earlier version of this page claimed. It only needs the
 module in memory, and the module in memory is the thing the editor already owns.
 
-## MIDI instruments and SoundFonts
+## MIDI instruments
 
 ```
-cargo run --release --features gui,audio,sf2 --bin rocktamed-edit -- song.med [--sf2 font.sf2]
+cargo run --release --features gui,audio,sf2,vst3 --bin rocktamed-edit -- song.med
 ```
 
-The instrument window (below) edits a MIDI slot's channel and preset. A MIDI channel of 1 to 16 makes the slot a MIDI instrument, and it
-stops playing its sample, as in the original. `off` gives the sample back. The list shows MIDI
-slots even when they have no sample, since most don't.
+A MIDI instrument is a slot with a MIDI channel, 1 to 16: it plays no sample, as in the original,
+and sends its notes on that channel instead. *+ MIDI* adds one on the first channel no other MIDI
+slot uses. What is on the other end of the channel is picked in the instrument window, under
+*plays through*, and the rest of the window follows the choice:
 
-Without a SoundFont, the preset is a number from 1 to 128, and that number minus one is the
-program change sent. Built with `sf2`, *load soundfont…* (or `--sf2`) plays the MIDI instruments
-through the font with [RustySynth](https://github.com/sinshu/rustysynth), mixed with the samples.
-The preset then becomes a list of the font's presets by bank, program and name. The font is read
-when playback starts, like the rest of the song.
+- **nothing** — the notes go nowhere, as from an Amiga with nothing on its serial port. The
+  preset is a number from 1 to 128, one more than the program change sent.
+- **SoundFont** — asks for an `.sf2`, and plays the slot through it with
+  [RustySynth](https://github.com/sinshu/rustysynth), mixed with the samples. *patch* lists the
+  font's presets by bank, program and name. Every slot can have a font of its own; one font file
+  is read once however many slots play it.
+- **VST3** — the loaded plugin (below). One plugin plays every VST3 slot for now.
+- **MIDI device** — not yet: a MIDI port on the machine is next.
 
-The preset is written where the player reads it, so it plays and saves as picked. That place is
-the extension block's long preset when the file has one, which MMD3 files usually do, and the song
-header's preset byte otherwise. The header byte is read sign-extended, so without a long preset,
-presets above 127 do not fit, and the panel says so instead of saving something else.
+A destination plays what arrives on its slot's channel, because that is all a MIDI stream says:
+the player sends exactly what `Player_midi` sends, by channel, and what is on the other end is
+not the player's business. So two slots on one channel hear each other's notes, and the window
+says so when they share one.
 
-MED sends no bank select, so picking a preset outside bank 0 makes the editor send one before
-each program change on that channel. That choice lasts for the session and is not saved: the
-module has nowhere to keep it. Channel 10 plays the font's drum kit (bank 128), as in General MIDI.
+The program is the slot's preset, written where the player reads it, so it plays and saves as
+picked. That place is the extension block's long preset when the file has one, which MMD3 files
+usually do, and the song header's preset byte otherwise. The header byte is read sign-extended,
+so without a long preset, programs above 127 do not fit, and the window says so instead of saving
+something else. MED sends no bank select, so a patch outside bank 0 makes the editor send one
+before each program change on the slot's channel; a font's channel 10 is its drum kit (bank 128),
+as in General MIDI, unless a bank is picked.
+
+### The sidecar
+
+The MMD format has no place for a SoundFont or a plugin, and a module saved by Rocktamed has to
+stay one OctaMED opens. So what each MIDI slot plays through, its bank, and the track colours are
+saved beside the song, in `song.med.instruments`, one line each:
+
+```text
+sf2 05 0 /Users/me/fonts/Piano.sf2
+vst3 06
+color 3 2
+```
+
+It is written with the module and read when the song opens; a song with nothing to keep there has
+no such file, and an old one is removed. A font's path is kept absolute, so the song finds it from
+anywhere on the same machine.
 
 The same playback works offline:
 
@@ -223,7 +248,7 @@ It was loaded on a thread of its own at first, and Arturia's ARP 2600 V3 then fl
 run loop with timers and callbacks until the editor never drew another frame: JUCE plugins take
 whichever thread initialises them for their message thread. Loading blocks the window for a
 second or so, after a frame that says so. Once it has loaded, it plays every MIDI instrument
-in the song and the keyboard's notes, in place of the SoundFont. *editor* opens the plugin's own
+set to *VST3* in the song, and the keyboard's notes on them. *editor* opens the plugin's own
 window, which is where a plugin like Arturia's chooses its sound. The plugin is remembered in the
 settings file and loaded again at start.
 
@@ -349,8 +374,7 @@ and says so; the pick stays, for when the device is back.
 *instruments* in the toolbar, or `F2`, switches to it; *tracker*, or `F1`, back. The slots are
 listed on the left, and the one picked there is the current instrument, the one typed notes get.
 The window edits that one: its name (up to 39 characters), volume and transpose, and then
-whatever its kind has. A MIDI slot has the channel, the preset and, built with `sf2` and `vst3`,
-the SoundFont and the plugin — one for all MIDI slots, until Phase 7 gives each slot its own.
+whatever its kind has. A MIDI slot has its channel and what it plays through (above).
 
 A sampled slot has the sample editor, in the manner of OctaMED's:
 
