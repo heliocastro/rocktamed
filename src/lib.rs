@@ -6,6 +6,8 @@
 //!
 //! See `PLAN.md` for the strategy and `docs/` for the reverse-engineering record.
 
+#[cfg(feature = "clap")]
+pub mod clap;
 #[cfg(feature = "flac")]
 pub mod flac;
 pub mod import;

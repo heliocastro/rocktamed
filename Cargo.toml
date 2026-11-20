@@ -10,6 +10,7 @@ license = "GPL-3.0-or-later"
 description = "Reimplementation of OctaMED SoundStudio"
 
 [dependencies]
+clack-host = { version = "0.2", optional = true }
 cpal = { version = "0.18.2", optional = true }
 eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "wgpu"], optional = true }
 flacenc = { version = "0.5.1", optional = true }
@@ -36,6 +37,8 @@ midi-input = ["dep:midir"]
 # VST3 instruments for MIDI slots, with vst3-host (MIT), which keeps VST3's COM behind a safe
 # API. See PLAN.md, Phase 6.
 vst3 = ["dep:vst3-host"]
+# CLAP instruments for MIDI slots, with clack-host (MIT/Apache-2.0). See PLAN.md, Phase 6.
+clap = ["dep:clack-host"]
 
 [[bin]]
 name = "rocktamed-render"
