@@ -1039,6 +1039,19 @@ impl Player {
     }
 
     /// Release the live note played for MIDI key `key`, if one is sounding.
+    /// Each live voice's slot (1-based) and the frame it has reached in that slot's sample, or
+    /// `None` for a voice not playing a sample — for an editor to show where a key is sounding.
+    pub fn jam_positions(&self) -> impl Iterator<Item = Option<(u8, usize)>> + '_ {
+        self.channels[self.song_tracks..].iter().map(|c| {
+            (c.playing && !c.synth && c.midi_held == 0).then(|| {
+                (
+                    c.instrument as u8 + 1,
+                    (c.pos as usize).saturating_sub(c.start),
+                )
+            })
+        })
+    }
+
     pub fn jam_off(&mut self, key: u8) {
         let Some(index) = self.jam_keys.iter().position(|k| *k == Some(key)) else {
             return;
@@ -2960,6 +2973,27 @@ pub(crate) mod tests {
         p.jam_off(60);
         p.render(&mut out);
         assert!(out.iter().all(|s| *s == 0.0), "released");
+    }
+
+    /// A live voice reports its slot and how far into the sample it is, and nothing once released.
+    #[test]
+    fn a_live_voice_reports_where_it_is_in_its_sample() {
+        let mut p = audible(44_100);
+        p.module.song.instruments[0].loop_len = 128;
+        p.stop();
+        assert!(p.jam_positions().all(|v| v.is_none()));
+        p.jam_on(60, 25, 1, 127);
+        let mut out = vec![0.0f32; 2 * 64];
+        p.render(&mut out);
+        let (slot, frame) = p
+            .jam_positions()
+            .flatten()
+            .next()
+            .expect("one voice sounds");
+        assert_eq!(slot, 1);
+        assert!(frame > 0, "it has moved on: {frame}");
+        p.jam_off(60);
+        assert!(p.jam_positions().all(|v| v.is_none()));
     }
 
     /// The bottom of a keyboard is a sampled instrument's lowest note, not silence.

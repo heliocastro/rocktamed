@@ -346,10 +346,13 @@ tracker keeps only the current instrument number for note entry, which the windo
 **Steps, each shippable and checked on its own, in this order.** After step 1 work stops and the
 result is handed over for testing before step 2 starts.
 
-1. **The window, the virtual keyboard, add/remove, and the sample instrument with its editor.**
-   Includes dropping the left-hand list. Verified against the corpus: opening and re-saving an
-   instrument without touching it leaves the module byte for byte unchanged. **Hand over for
-   testing here.**
+1. **The window, the virtual keyboard, add/remove, and the sample instrument with its editor —
+   done, accepted on 2026-11-20 as the first installment.** `F1`/`F2` switch screens; the left-hand list is gone
+   ([The editor](docs/src/dev/editor.md)). Verified against the corpus: for every sample slot of
+   all 679 modules, emptying it saves an empty slot, and putting it back saves the module byte for
+   byte. `Module::save` learned to clear a removed slot's pointer, and only where the file had a
+   sample — two modules point at slots that parse as empty, and the first attempt zeroed those.
+   Bugs and enhancements found in use are taken up later, alongside the steps below.
 2. **The SoundFont instrument window:** pick the `.sf2`, list its presets, choose one. Reuses
    `sf2::Synth`; the per-slot binding and the sidecar are written here.
 3. **The MIDI instrument window:** list the host's MIDI outputs, choose one and a channel. It is
@@ -364,9 +367,16 @@ in) gets a cache, so the picker in steps 2–4 does not wait on every plugin eac
 is added to the same picker when the CLAP host of Phase 6 step 5 has been heard on a real plugin;
 until then it stays unverified.
 
-**Open questions, to settle in step 1:** where the sample editor's edits sit in the undo history
-(structural edits are not in it today); whether two slots may share one plugin instance (a
-plugin's polyphony is limited; separate instances are the safe default and cost memory).
+**Before step 1 is tested: the audio output is picked**, in the toolbar, and remembered; the
+default is always the system's ([The editor](docs/src/dev/editor.md)). On macOS the list was checked
+against `system_profiler SPAudioDataType`: the same eight devices, an aggregate one included, and
+every saved id finds its device again. **Unverified on Linux**, where cpal is built with ALSA only:
+PulseAudio, PipeWire and JACK are cpal features not turned on, and would each be a dependency to
+justify here. `rocktamed-play` still plays on the default.
+
+**Settled in step 1.** Sample edits are in the undo history, one step each, as loading a sample
+already was: the slot's sample before and after, beside the module's parts. Two slots never share
+a plugin instance: each gets its own, which costs memory and never steals a voice.
 
 ## Documentation
 
@@ -416,8 +426,8 @@ It is split three ways, and the split is load-bearing:
 
 ## Where to pick up
 
-**Next: Phase 7, the instrument window.** Step 1 is the sample instrument window with its editor and the
-virtual keyboard; stop there for testing. The list below is what was open before it.
+**Next: Phase 7, the instrument window.** Step 1 is in; step 2,
+the SoundFont window, follows it. The list below is what was open before it.
 
 Phase 5 is closed, and with it every phase but the verification Phase 3 still owes. Ranked.
 
