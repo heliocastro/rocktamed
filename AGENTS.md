@@ -35,6 +35,7 @@ Rules any agent (or human) working in this repository must follow.
 | FLAC output (optional) | `flacenc` | Apache-2.0 |
 | Audio output (optional) | `cpal` | Apache-2.0 |
 | Editor UI (optional) | `eframe` / `egui` on `wgpu` | MIT/Apache-2.0 |
+| Editor snapshot tests (optional, `snapshot` feature) | `egui_kittest` | MIT/Apache-2.0 |
 | File dialog in the editor | `rfd` | MIT |
 | SoundFont playback (optional) | `oxisynth` (with its `oxisynth-reverb`, `oxisynth-chorus` and `soundfont`) | LGPL-2.1 (`soundfont`: MIT) |
 | SF3 Ogg Vorbis samples (with `oxisynth`) | `lewton`, `ogg` | MIT/Apache-2.0, BSD-3-Clause |

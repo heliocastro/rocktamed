@@ -13,6 +13,7 @@ description = "Reimplementation of OctaMED SoundStudio"
 clack-host = { version = "0.2", optional = true }
 cpal = { version = "0.18.2", optional = true }
 eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "wgpu"], optional = true }
+egui_kittest = { version = "0.36.2", features = ["snapshot", "wgpu"], optional = true }
 flacenc = { version = "0.5.1", optional = true }
 midir = { version = "0.11.0", optional = true }
 oxisynth = { version = "0.1", features = ["sf3"], optional = true }
@@ -32,6 +33,10 @@ eframe = ["dep:eframe"]
 # through its Ogg Vorbis decoder. See PLAN.md, Phase 7.
 # The editor loads one through a native file dialog, which is why gui brings rfd.
 sf2 = ["dep:oxisynth"]
+# Snapshot tests of the editor's panels: egui_kittest (MIT/Apache-2.0) renders a panel with wgpu
+# into a PNG, compared against the one kept in tests/snapshots. A feature, not a dev-dependency,
+# so plain `cargo test` stays dependency-free. See PLAN.md, Phase 7.
+snapshot = ["gui", "audio", "sf2", "dep:egui_kittest"]
 # MIDI input in the editor, to play the current instrument from a keyboard. midir (MIT) wraps
 # CoreMIDI, ALSA and WinMM.
 midi-input = ["dep:midir"]

@@ -478,6 +478,25 @@ entering anything into a block. A name being typed keeps its letters. The window
 stream open while it shows, so a key sounds at once; the on-screen keys reach it through a ring of
 their own beside the MIDI keyboard's, because each ring takes one writer.
 
+## Snapshot tests
+
+```
+cargo test --features snapshot --bin rocktamed-edit snapshot
+```
+
+A panel is rendered with wgpu by [egui_kittest](https://crates.io/crates/egui_kittest) into a
+picture and compared against the one kept in `tests/snapshots/`; one that no longer matches fails
+the test and leaves a `.diff.png` and a `.new.png` beside it (ignored by git). `UPDATE_SNAPSHOTS=1`
+in front of the command writes the new picture where the old one no longer matches — after
+looking at it. It is a feature rather than a dev-dependency, so a plain `cargo test` builds none of
+it. So far: the SoundFont instrument's panel, every box switched on, playing the library's tiny
+test font (`sf2::tiny_font`), since `assets/` is not in the repository. Narrowing its boxes by
+forty points fails it on 48 655 pixels.
+
+The first picture showed what four rounds of describing the layout had not: egui's built-in font
+has no ▾, which the recent-fonts button was labelled with and which drew as an empty box. It is
+*Recent* now.
+
 ## What is not here
 
 Editing the play sequence itself (only adding a block appends to it), and adding or removing
