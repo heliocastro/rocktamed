@@ -63,9 +63,15 @@ enum End {
     End,
 }
 
-/// The width of a knob with its value and label.
+/// The width and height of a knob with its value and label.
 #[cfg(feature = "sf2")]
 const KNOB: f32 = 68.0;
+#[cfg(feature = "sf2")]
+const KNOB_HEIGHT: f32 = 96.0;
+
+/// The height of the velocity curve, and so of the row its knobs sit in.
+#[cfg(feature = "sf2")]
+const CURVE_HEIGHT: f32 = 110.0;
 
 /// The width of every box in the SoundFont panel, so they stack in one even column.
 #[cfg(feature = "sf2")]
@@ -146,8 +152,9 @@ fn knob(
 ) -> bool {
     let (lo, hi) = (*range.start(), *range.end());
     let before = *value;
+    // A fixed footprint, so knobs in a row line up whatever their label.
     ui.allocate_ui_with_layout(
-        egui::vec2(KNOB, 0.0),
+        egui::vec2(KNOB, KNOB_HEIGHT),
         egui::Layout::top_down(egui::Align::Center),
         |ui| {
             ui.set_width(KNOB);
@@ -202,9 +209,9 @@ fn knob(
 fn centered(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
     let id = ui.id().with(id);
     let known: Option<f32> = ui.ctx().data(|d| d.get_temp(id));
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         ui.add_space(((ui.available_width() - known.unwrap_or(0.0)) / 2.0).max(0.0));
-        let width = ui.horizontal(add).response.rect.width();
+        let width = ui.horizontal_top(add).response.rect.width();
         if known != Some(width) {
             ui.ctx().data_mut(|d| d.insert_temp(id, width));
             ui.ctx().request_repaint();
@@ -1247,19 +1254,29 @@ impl Editor {
                     group(ui, "Velocity", 1, None, |ui, _| {
                         // The curve takes what the two knobs leave, and they sit beside it,
                         // centred on its height.
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let spacing = ui.spacing().item_spacing.x;
-                            let width = ui.available_width() - 2.0 * (KNOB + spacing);
-                            velocity_curve(ui, t.curve, egui::vec2(width.max(96.0), 110.0));
-                            let mut curve = t.curve as f32;
-                            if knob(ui, &mut curve, -4.0..=4.0, 0, "", "Curve") {
-                                t.curve = curve.round() as i8;
-                            }
-                            let mut level = volume as f32;
-                            if knob(ui, &mut level, 0.0..=64.0, 0, "", "Volume") {
-                                volume = level.round() as u8;
-                            }
-                        });
+                        // A row of the curve's height, not of all the height there is.
+                        let row = egui::vec2(ui.available_width(), CURVE_HEIGHT);
+                        ui.allocate_ui_with_layout(
+                            row,
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                let spacing = ui.spacing().item_spacing.x;
+                                let width = ui.available_width() - 2.0 * (KNOB + spacing);
+                                velocity_curve(
+                                    ui,
+                                    t.curve,
+                                    egui::vec2(width.max(96.0), CURVE_HEIGHT),
+                                );
+                                let mut curve = t.curve as f32;
+                                if knob(ui, &mut curve, -4.0..=4.0, 0, "", "Curve") {
+                                    t.curve = curve.round() as i8;
+                                }
+                                let mut level = volume as f32;
+                                if knob(ui, &mut level, 0.0..=64.0, 0, "", "Volume") {
+                                    volume = level.round() as u8;
+                                }
+                            },
+                        );
                     });
                     group(
                         ui,
