@@ -350,6 +350,19 @@ take is written beside the song as `song.med.take.wav`, 16-bit stereo at the inp
 not saved yet keeps it until its first save). Only a song played from its start records one, so the
 take and the render share time zero; started anywhere else, the status line says so.
 
+**monitor**, in the same menu, plays that input through the editor's output with the song, so
+an FM-1 is heard where everything else is: the input on one device and clock (the FM-1's own USB
+audio is "Felucca", 2 channels at 48 kHz), the output on another. The input's thread pushes stereo
+frames into a ring of atomics — one writer, one reader, neither ever waits — and the output's
+thread reads them, converting the rate as it goes and keeping a cushion of 20 ms against the two
+clocks drifting apart: an input running ahead is skipped back to it, one running dry waits for it
+to fill again rather than clicking on every frame. So monitoring adds about 20 ms to the input's
+and the output's own buffers. An input of more than two channels gives its first two (the
+UMC404HD's inputs 1 and 2). While it is on, the stream stays open with nothing playing, as for
+the instrument window's keys, and the switch is remembered. It goes through the output's level and
+limiter with the song. macOS asks for microphone permission the first time a program records;
+until it is given, an input reads as silence.
+
 `rocktamed-render` mixes the take into what it writes — resampled to the render's rate when the
 input ran at another — unless given `--no-take`. A recording lags the song by the way out and back
 in (the MIDI out, the device, the input), so the take menu has an **offset** in milliseconds, kept

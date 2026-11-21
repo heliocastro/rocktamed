@@ -31,6 +31,8 @@ pub struct Settings {
     pub output: Option<i8>,
     /// The input takes are recorded from, by cpal device id; none is the system's default input.
     pub take_input: Option<String>,
+    /// That input heard through the output.
+    pub monitor: bool,
 }
 
 impl Settings {
@@ -51,6 +53,7 @@ impl Settings {
                     settings.recent_fonts.push(path.to_string())
                 }
                 Some(("take-input", id)) => settings.take_input = Some(id.to_string()),
+                Some(("monitor", on)) => settings.monitor = on == "on",
                 Some(("output", db)) => {
                     settings.output = db.parse::<i8>().ok().map(|db| db.clamp(-24, 24))
                 }
@@ -85,6 +88,9 @@ impl Settings {
         }
         if let Some(id) = &self.take_input {
             out += &format!("take-input {id}\n");
+        }
+        if self.monitor {
+            out += "monitor on\n";
         }
         out
     }
@@ -152,6 +158,7 @@ mod tests {
         settings.font_opened("/fonts/Activate.sf2");
         settings.output = Some(-3);
         settings.take_input = Some("coreaudio:AppleUSBAudioEngine:Felucca:1".into());
+        settings.monitor = true;
         assert_eq!(Settings::parse(&settings.format()), settings);
     }
 
