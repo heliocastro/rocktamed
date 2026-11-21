@@ -230,7 +230,7 @@ impl Desc {
                 const NAMES: [&str; 12] = [
                     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
                 ];
-                format!("{}", NAMES[value.rem_euclid(12) as usize])
+                NAMES[value.rem_euclid(12) as usize].to_string()
             }
             fmt::FILT => match value {
                 0 => "OFF".into(),
