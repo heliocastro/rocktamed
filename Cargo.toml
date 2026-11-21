@@ -36,10 +36,13 @@ sf2 = ["dep:oxisynth"]
 # Snapshot tests of the editor's panels: egui_kittest (MIT/Apache-2.0) renders a panel with wgpu
 # into a PNG, compared against the one kept in tests/snapshots. A feature, not a dev-dependency,
 # so plain `cargo test` stays dependency-free. See PLAN.md, Phase 7.
-snapshot = ["gui", "audio", "sf2", "dep:egui_kittest"]
+snapshot = ["gui", "audio", "sf2", "midi-output", "dep:egui_kittest"]
 # MIDI input in the editor, to play the current instrument from a keyboard. midir (MIT) wraps
 # CoreMIDI, ALSA and WinMM.
 midi-input = ["dep:midir"]
+# MIDI instruments played by a device on a MIDI output port, through midir (MIT), as the MIDI
+# keyboard comes in. See PLAN.md, Phase 7.
+midi-output = ["audio", "dep:midir"]
 # VST3 instruments for MIDI slots, with vst3-host (MIT), which keeps VST3's COM behind a safe
 # API. See PLAN.md, Phase 6.
 vst3 = ["dep:vst3-host"]

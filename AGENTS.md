@@ -40,7 +40,7 @@ Rules any agent (or human) working in this repository must follow.
 | SoundFont playback (optional) | `oxisynth` (with its `oxisynth-reverb`, `oxisynth-chorus` and `soundfont`) | LGPL-2.1 (`soundfont`: MIT) |
 | SF3 Ogg Vorbis samples (with `oxisynth`) | `lewton`, `ogg` | MIT/Apache-2.0, BSD-3-Clause |
 | CLAP hosting (optional) | `clack-host` | MIT/Apache-2.0 |
-| MIDI input (optional) | `midir` | MIT |
+| MIDI input and output (optional) | `midir` | MIT |
 | VST3 hosting (optional) | `vst3-host` | MIT |
 | Documentation | `mdbook` | MPL-2.0 |
 | VCS | `git` | GPL-2.0 |

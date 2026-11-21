@@ -216,6 +216,10 @@ pub struct Transport {
     pub plugin: Option<Arc<std::sync::Mutex<rocktamed::vst3::Synth>>>,
     #[cfg(feature = "vst3")]
     pub vst_channels: u16,
+    /// The MIDI devices the MIDI instruments play through, one per port in use, with the
+    /// channels routed to each.
+    #[cfg(feature = "midi-output")]
+    pub devices: Vec<crate::midiout::Device>,
     /// The output picked, as cpal's device id (`coreaudio:…`, `alsa:…`); none follows the
     /// system's default, read again each time a stream opens.
     pub output: Option<String>,
@@ -317,6 +321,13 @@ impl Transport {
     }
 
     pub fn stop(&mut self) {
+        // A device keeps sounding what the player no longer plays.
+        #[cfg(feature = "midi-output")]
+        if self.stream.is_some() {
+            for device in &self.devices {
+                device.silence();
+            }
+        }
         self.stream = None;
         for voice in self.voices.iter() {
             voice.store(u64::MAX, Ordering::Relaxed);
@@ -388,6 +399,8 @@ impl Transport {
         }
         #[cfg(feature = "sf2")]
         player.set_font_slots(self.font_slots);
+        #[cfg(feature = "midi-output")]
+        let mut devices = self.devices.clone();
         let head = Arc::clone(&self.head);
         let mut scratch = vec![0.0f32; 8192 * 2];
 
@@ -422,6 +435,8 @@ impl Transport {
                     #[cfg(feature = "sf2")]
                     let mut synths = held.each_mut().map(|g| g.as_deref_mut());
                     let mut rig = Rig {
+                        #[cfg(feature = "midi-output")]
+                        devices: &mut devices,
                         #[cfg(feature = "sf2")]
                         fonts: &mut synths,
                         #[cfg(feature = "vst3")]
@@ -479,6 +494,8 @@ impl Transport {
 /// Everything the MIDI instruments play through, for one buffer: the SoundFonts and the plugin,
 /// borrowed so the audio thread allocates nothing to put them together.
 struct Rig<'a, 'b> {
+    #[cfg(feature = "midi-output")]
+    devices: &'a mut [crate::midiout::Device],
     #[cfg(feature = "sf2")]
     fonts: &'a mut [Option<&'b mut rocktamed::sf2::Synth>],
     #[cfg(feature = "vst3")]
@@ -488,6 +505,10 @@ struct Rig<'a, 'b> {
 
 impl MidiSink for Rig<'_, '_> {
     fn event(&mut self, _frame: u64, _message: &[u8]) {
+        #[cfg(feature = "midi-output")]
+        for device in self.devices.iter_mut() {
+            device.event(_frame, _message);
+        }
         #[cfg(feature = "vst3")]
         if let Some(plugin) = &mut self.plugin {
             plugin.event(_frame, _message);

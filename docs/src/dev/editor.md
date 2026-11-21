@@ -260,7 +260,22 @@ slot uses. What is on the other end of the channel is picked in the instrument w
 
 - **nothing** — the notes go nowhere, as from an Amiga with nothing on its serial port.
 - **VST3** — the loaded plugin (below). One plugin plays every VST3 slot for now.
-- **MIDI device** — not yet: a MIDI port on the machine is next.
+- **MIDI device** — a device on a MIDI output port: a synth on a cable, a hardware module, or
+  another program listening on a virtual port (macOS's IAC bus, say). Built with `midi-output`.
+  The window picks the port, listed as the menu opens since devices come and go, and warns when
+  the one picked is not there. **bank select** sends controller 0 before each program change on
+  the slot's channel — MED sends no bank, and most devices keep their own otherwise. **send
+  patch** sends the bank and program at once, so the patch can be heard before a note asks for
+  it; the song itself sends the program before the instrument's first note, as OctaMED does.
+
+  Several MIDI instruments on one port share it: it is opened once, and carries every channel
+  routed to it. The audio thread never calls into CoreMIDI or ALSA: it queues each message for a
+  thread of the port's own, and a full queue drops a message rather than make the audio wait.
+  Messages leave as the player makes them, ahead of the audio of the same buffer by the output's
+  latency, since midir has no timestamps to schedule them with. When playback stops, every routed
+  channel gets all notes off and all sound off, since the device keeps sounding what the player
+  no longer plays. A MIDI dump (`10` in the song) is not sent yet: it is system exclusive, and the
+  queue carries three-byte messages.
 
 The preset is a number from 1 to 128, one more than the program change sent, written where the
 player reads it, so it plays and saves as set. That place is the extension block's long preset
@@ -285,6 +300,7 @@ slot plays through, and the track colours are saved beside the song, in
 sf2 05 0 12 /Users/me/fonts/Piano.sf2
 tone 05 -6 4400 2 1 4 2 1 30 60 0 0 0 20 40 0
 vst3 06
+midi 07 3 IAC Driver Bus 1
 color 3 2
 ```
 
