@@ -261,7 +261,10 @@ slot uses. What is on the other end of the channel is picked in the instrument w
 - **nothing** — the notes go nowhere, as from an Amiga with nothing on its serial port.
 - **VST3** — the loaded plugin (below). One plugin plays every VST3 slot for now.
 - **MIDI device** — a device on a MIDI output port: a synth on a cable, a hardware module, or
-  another program listening on a virtual port (macOS's IAC bus, say). Built with `midi-output`.
+  another program listening on a virtual port (macOS's IAC bus, say). Built with `midi-output`,
+  which `midi-input` brings with it: the same crate, and a build that took a keyboard but could
+  not reach a device on the same machine was taken, on first use, for one that did not list the
+  machine's devices. A build without it says so beside the greyed-out choice.
   The window picks the port, listed as the menu opens since devices come and go, and warns when
   the one picked is not there. **bank select** sends controller 0 before each program change on
   the slot's channel — MED sends no bank, and most devices keep their own otherwise. **send

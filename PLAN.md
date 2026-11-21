@@ -396,7 +396,9 @@ result is handed over for testing before step 2 starts.
    an output port, the slot's channel, an optional bank select before each program change, and
    *send patch* to hear the patch at once; the song sends its programs as OctaMED does. Kept in
    the sidecar as `midi <slot> <bank|-> <port>`. Behind `midi-output`, through `midir`, which
-   `midi-input` already brought: no new dependency. The audio thread queues messages for a
+   `midi-input` already brought: no new dependency; `midi-input` turns `midi-output` on, after a
+   build with only the first left MIDI device greyed out and the machine's devices (a Melodee
+   FM-1 among them) apparently unlisted. The audio thread queues messages for a
    thread per port and never touches CoreMIDI or ALSA. Checked end to end on macOS through a
    virtual port: the bytes arrive as sent. Not done: MIDI dumps (system exclusive) are not sent;
    messages are not timestamped, so they lead the audio by the output latency.

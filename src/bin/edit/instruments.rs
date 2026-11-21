@@ -1048,6 +1048,11 @@ impl Editor {
                 ui.selectable_value(&mut picked, Kind::Device, "MIDI device")
                     .on_disabled_hover_text("built without midi-output");
             });
+            #[cfg(not(feature = "midi-output"))]
+            ui.label(
+                egui::RichText::new("(rebuild with --features midi-input to reach a device)")
+                    .weak(),
+            );
         });
         if picked != kind {
             match picked {
