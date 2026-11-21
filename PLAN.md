@@ -392,8 +392,14 @@ result is handed over for testing before step 2 starts.
    a PNG kept in `tests/snapshots/` and fails on any change, behind a `snapshot` feature so plain
    `cargo test` stays dependency-free: the dependency is justified by layout being checked by
    looking at it, by the agent as well as the user.
-3. **MIDI device:** list the host's MIDI outputs, choose one. A third `midi::Voice`, sending
-   bytes out through `midir` (already a dependency of `midi-input`) rather than synthesising.
+3. **MIDI device — done (2026-11-21).** A MIDI instrument's *plays through* has **MIDI device**:
+   an output port, the slot's channel, an optional bank select before each program change, and
+   *send patch* to hear the patch at once; the song sends its programs as OctaMED does. Kept in
+   the sidecar as `midi <slot> <bank|-> <port>`. Behind `midi-output`, through `midir`, which
+   `midi-input` already brought: no new dependency. The audio thread queues messages for a
+   thread per port and never touches CoreMIDI or ALSA. Checked end to end on macOS through a
+   virtual port: the bytes arrive as sent. Not done: MIDI dumps (system exclusive) are not sent;
+   messages are not timestamped, so they lead the audio by the output latency.
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per
    MIDI channel" left over from Phase 6 step 4), the patch picker, and its window. Saving a
    plugin's state with the song comes here. Until then the one loaded plugin plays every slot set
@@ -469,8 +475,8 @@ strip, and a colour per track from a fixed set of muted hues
 can keep them. The player takes a mask of silenced tracks and
 mixes them at zero gain rather than skipping them, so they stay in time.
 
-**Next: Phase 7, the instrument window.** Steps 1 and 2 (SoundFont instruments) are
-in; the MIDI device destination is next. The list below is what was open before it.
+**Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
+instruments, MIDI device) are in; a VST3 plugin per slot is next. The list below is what was open before it.
 
 Phase 5 is closed, and with it every phase but the verification Phase 3 still owes. Ranked.
 

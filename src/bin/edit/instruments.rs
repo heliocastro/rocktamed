@@ -23,6 +23,7 @@ use super::Editor;
 enum Kind {
     Nothing,
     Vst3,
+    Device,
 }
 
 /// Which of the two screens the editor shows.
@@ -655,6 +656,7 @@ impl Editor {
                         _ if settings.is_midi() => {
                             let via = match self.dests.get(&i) {
                                 Some(Dest::Vst3) => "vst",
+                                Some(Dest::Device { .. }) => "dev",
                                 _ => "midi",
                             };
                             format!("{via} {:>2}", settings.midi_channel)
@@ -1031,6 +1033,7 @@ impl Editor {
 
         let kind = match self.dests.get(&slot) {
             Some(Dest::Vst3) => Kind::Vst3,
+            Some(Dest::Device { .. }) => Kind::Device,
             _ => Kind::Nothing,
         };
         let mut picked = kind;
@@ -1041,18 +1044,38 @@ impl Editor {
                 ui.selectable_value(&mut picked, Kind::Vst3, "VST3")
                     .on_disabled_hover_text("built without vst3");
             });
-            ui.add_enabled(false, egui::Button::selectable(false, "MIDI device"))
-                .on_disabled_hover_text("next: a MIDI port on this machine");
+            ui.add_enabled_ui(cfg!(feature = "midi-output"), |ui| {
+                ui.selectable_value(&mut picked, Kind::Device, "MIDI device")
+                    .on_disabled_hover_text("built without midi-output");
+            });
         });
         if picked != kind {
             match picked {
                 Kind::Nothing => self.set_dest(slot, None),
                 Kind::Vst3 => self.set_dest(slot, Some(Dest::Vst3)),
+                Kind::Device => self.set_dest(
+                    slot,
+                    Some(Dest::Device {
+                        port: String::new(),
+                        bank: None,
+                    }),
+                ),
             }
         }
         ui.separator();
 
         match self.dests.get(&slot).cloned() {
+            Some(Dest::Device { port, bank }) => {
+                #[cfg(feature = "midi-output")]
+                self.device_panel(ui, slot, channel, &port, bank);
+                #[cfg(not(feature = "midi-output"))]
+                {
+                    let _ = bank;
+                    ui.label(format!(
+                        "{port}: built without midi-output, so it plays nothing"
+                    ));
+                }
+            }
             Some(Dest::Vst3) => {
                 #[cfg(feature = "vst3")]
                 self.plugin_panel(ui);
@@ -1064,6 +1087,98 @@ impl Editor {
                 self.preset_number(ui, slot);
             }
         }
+    }
+
+    /// A MIDI instrument played by a device: the output port, the bank selected before each
+    /// program change, the preset, and a button that sends the patch to the device now, so it can
+    /// be heard before a note asks for it.
+    #[cfg(feature = "midi-output")]
+    fn device_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        slot: usize,
+        channel: u8,
+        port: &str,
+        bank: Option<u8>,
+    ) {
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.label("output");
+            egui::ComboBox::from_id_salt("midi output")
+                .width(260.0)
+                .selected_text(if port.is_empty() { "pick a port" } else { port })
+                .show_ui(ui, |ui| {
+                    // Listed as the menu opens: devices come and go.
+                    let ports = super::midiout::ports();
+                    if ports.is_empty() {
+                        ui.label("no MIDI outputs on this machine");
+                    }
+                    for name in ports {
+                        if ui.selectable_label(name == port, &name).clicked() {
+                            picked = Some(name);
+                        }
+                    }
+                });
+        });
+        if let Some(name) = picked {
+            self.set_dest(slot, Some(Dest::Device { port: name, bank }));
+            return;
+        }
+        if !port.is_empty() && self.port(port).is_none() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("{port} is not there: plug it in, or pick another"),
+            );
+        }
+        let mut selected = bank.is_some();
+        let mut value = bank.unwrap_or(0);
+        let changed = ui
+            .horizontal(|ui| {
+                let a = ui
+                    .checkbox(&mut selected, "bank select")
+                    .on_hover_text(
+                        "send controller 0 before each program change: MED sends none, and most \
+                         devices keep their own bank otherwise",
+                    )
+                    .changed();
+                let b = ui
+                    .add_enabled(selected, egui::DragValue::new(&mut value).range(0..=127))
+                    .changed();
+                a || b
+            })
+            .inner;
+        if changed {
+            let bank = selected.then_some(value);
+            self.set_dest(
+                slot,
+                Some(Dest::Device {
+                    port: port.to_string(),
+                    bank,
+                }),
+            );
+        }
+        self.preset_number(ui, slot);
+        let preset = self.preset(slot);
+        if ui
+            .add_enabled(
+                !port.is_empty() && preset != 0,
+                egui::Button::new("send patch"),
+            )
+            .on_hover_text("send the bank and program to the device now")
+            .clicked()
+        {
+            let bank = selected.then_some(value);
+            if let Some(device) = self.port(port) {
+                device.patch(channel - 1, bank, (preset - 1) as u8);
+            }
+        }
+        ui.label(
+            egui::RichText::new(
+                "The song sends the program itself, before the instrument's first note, as \
+                 OctaMED does.",
+            )
+            .weak(),
+        );
     }
 
     /// Ask for a SoundFont for `slot`, at the font's first patch. `fresh` makes the slot a new

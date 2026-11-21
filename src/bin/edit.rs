@@ -53,6 +53,10 @@ compile_error!("a MIDI keyboard plays through the audio device: build with gui,a
 #[path = "edit/keyboard.rs"]
 mod keyboard;
 
+#[cfg(feature = "midi-output")]
+#[path = "edit/midiout.rs"]
+mod midiout;
+
 #[path = "edit/settings.rs"]
 mod settings;
 
@@ -265,6 +269,9 @@ struct Editor {
     /// SoundFonts loaded, by path: each read once however many slots play through it.
     #[cfg(feature = "sf2")]
     fonts: std::collections::HashMap<String, Font>,
+    /// MIDI output ports opened, by name: each opened once however many slots play through it.
+    #[cfg(feature = "midi-output")]
+    ports: std::collections::HashMap<String, midiout::Port>,
     /// Each SoundFont instrument's synth, by slot, with the font and the rate it was made for:
     /// kept across streams, as making one reads the whole font.
     #[cfg(feature = "sf2")]
@@ -333,6 +340,8 @@ impl Editor {
             transport: transport::Transport::default(),
             #[cfg(feature = "sf2")]
             fonts: std::collections::HashMap::new(),
+            #[cfg(feature = "midi-output")]
+            ports: std::collections::HashMap::new(),
             #[cfg(feature = "sf2")]
             synths: Default::default(),
             #[cfg(feature = "vst3")]
@@ -431,6 +440,48 @@ impl Editor {
                 .map(|(_, _, synth)| std::sync::Arc::clone(synth))
                 .collect();
             self.transport.font_slots = slots;
+        }
+        #[cfg(feature = "midi-output")]
+        {
+            // One device per port in use, with every channel routed to it and its bank.
+            let wanted: Vec<(String, u8, Option<u8>)> = self
+                .dests
+                .iter()
+                .filter_map(|(slot, dest)| match dest {
+                    sidecar::Dest::Device { port, bank } => {
+                        let channel = self.module.song.instruments.get(*slot)?.midi_channel;
+                        (1..=16)
+                            .contains(&channel)
+                            .then(|| (port.clone(), channel - 1, *bank))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let mut devices: Vec<(String, midiout::Device)> = Vec::new();
+            for (name, channel, bank) in wanted {
+                let Some(port) = self.port(&name) else {
+                    continue;
+                };
+                let queue = port.queue();
+                let at = match devices.iter().position(|(n, _)| *n == name) {
+                    Some(at) => at,
+                    None => {
+                        devices.push((
+                            name,
+                            midiout::Device {
+                                channels: 0,
+                                banks: [None; 16],
+                                queue,
+                            },
+                        ));
+                        devices.len() - 1
+                    }
+                };
+                let device = &mut devices[at].1;
+                device.channels |= 1 << channel;
+                device.banks[channel as usize] = bank;
+            }
+            self.transport.devices = devices.into_iter().map(|(_, d)| d).collect();
         }
         #[cfg(feature = "vst3")]
         {
@@ -657,6 +708,24 @@ impl Editor {
             }
         }
         self.fonts.get(path)
+    }
+
+    /// The MIDI output port `name`, opened once and kept. One that will not open says so on the
+    /// status line, and the slots playing through it play nothing.
+    #[cfg(feature = "midi-output")]
+    fn port(&mut self, name: &str) -> Option<&midiout::Port> {
+        if !self.ports.contains_key(name) {
+            match midiout::Port::open(name) {
+                Ok(port) => {
+                    self.ports.insert(name.to_string(), port);
+                }
+                Err(e) => {
+                    self.status = format!("cannot open MIDI output {name}: {e}");
+                    return None;
+                }
+            }
+        }
+        self.ports.get(name)
     }
 
     /// The preset an instrument slot (0-based) sends, 1-based, 0 for none: the extension block's
@@ -3028,6 +3097,45 @@ mod tests {
         std::fs::remove_file(sidecar::path(&path)).ok();
     }
 
+    /// MIDI instruments on one device share it: one port opened, one device carrying both their
+    /// channels, each with its own bank. Through a virtual port, which stands for the device.
+    #[cfg(all(feature = "midi-output", unix))]
+    #[test]
+    fn midi_instruments_on_one_device_share_it() {
+        use midir::os::unix::VirtualInput;
+        let name = format!("rocktamed-route-{}", std::process::id());
+        let input = midir::MidiInput::new("rocktamed-test").unwrap();
+        let _listening = input.create_virtual(&name, |_, _, _| {}, ()).unwrap();
+        let mut editor = Editor::new(Module::new_song(), String::new());
+        editor.add_midi();
+        editor.add_midi();
+        editor.module.song.instruments[1].midi_channel = 5;
+        for (slot, bank) in [(0, None), (1, Some(9))] {
+            editor.set_dest(
+                slot,
+                Some(sidecar::Dest::Device {
+                    port: name.clone(),
+                    bank,
+                }),
+            );
+        }
+        // The system takes a moment to list a new port.
+        for _ in 0..50 {
+            editor.ports.clear();
+            editor.route();
+            if !editor.transport.devices.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let devices = &editor.transport.devices;
+        assert_eq!(devices.len(), 1, "one port, one device");
+        assert_eq!(devices[0].channels, 1 << 0 | 1 << 4, "channels 1 and 5");
+        assert_eq!(devices[0].banks[0], None);
+        assert_eq!(devices[0].banks[4], Some(9));
+        assert_eq!(editor.ports.len(), 1, "opened once");
+    }
+
     /// Typing a name is one undo, not one per letter.
     #[test]
     fn a_name_typed_letter_by_letter_is_one_undo() {
@@ -3370,5 +3478,32 @@ mod snapshot {
             );
         harness.run();
         harness.snapshot("soundfont_panel");
+    }
+
+    /// A MIDI instrument played by a device: the port, the bank select, the preset. The port is
+    /// one no machine has, so the picture shows the same warning everywhere.
+    #[test]
+    fn the_midi_device_panel() {
+        let mut editor = Editor::new(Module::new_song(), String::new());
+        editor.add_midi();
+        editor.module.song.instruments[0].midi_preset = 5;
+        editor.module.instrument_names = vec!["Strings".into()];
+        editor.dests.insert(
+            0,
+            sidecar::Dest::Device {
+                port: "rocktamed: no such port".into(),
+                bank: Some(3),
+            },
+        );
+        editor.instrument = 1;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(780.0, 360.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, editor: &mut Editor| editor.instrument_window(ui),
+                editor,
+            );
+        harness.run();
+        harness.snapshot("midi_device_panel");
     }
 }

@@ -18,7 +18,7 @@ tools of the build itself, and the licence of each, are in the table of the
 | `flacenc` | `flac` | Apache-2.0 | FLAC output from `rocktamed-render`; WAV needs no crate. |
 | `eframe` / `egui` on `wgpu` | `gui` | MIT/Apache-2.0 | The editor's window and widgets. |
 | `rfd` | `gui` | MIT | The native file dialogs: open, save, load a sample or a font. |
-| `midir` | `midi-input` | MIT | A MIDI keyboard playing the editor's current instrument. |
+| `midir` | `midi-input`, `midi-output` | MIT | A MIDI keyboard playing the editor's current instrument; MIDI instruments played by a device on an output port. |
 | `oxisynth` | `sf2` | LGPL-2.1 | SoundFont instruments, `.sf2` and `.sf3`; a pure-Rust port of FluidSynth. |
 | `vst3-host` | `vst3` | MIT | VST3 plugins playing MIDI instruments. |
 | `clack-host` | `clap` | MIT/Apache-2.0 | CLAP plugins playing MIDI instruments (unheard so far). |
@@ -55,8 +55,8 @@ How it is kept out of the way:
 
 - It is an optional dependency behind the `snapshot` feature, **not a dev-dependency**. Cargo
   builds every dev-dependency for every test run, and a plain `cargo test` must stay free of
-  dependencies (see the [Conventions](conventions.md)). `snapshot` turns on `gui`, `audio` and
-  `sf2` with it, since the panels it draws need them.
+  dependencies (see the [Conventions](conventions.md)). `snapshot` turns on `gui`, `audio`, `sf2`
+  and `midi-output` with it, since the panels it draws need them.
 - It is pinned to the same minor version as `eframe` (0.36): egui_kittest drives egui directly,
   and the two must move together.
 - Its `snapshot` and `wgpu` features are on: the first writes and compares the pictures, the
@@ -66,8 +66,9 @@ How it is kept out of the way:
 - A test that needs a SoundFont uses `sf2::tiny_font`, the smallest font there is, built in code,
   because the fonts in `assets/` are not in the repository.
 
-What it covers so far is the SoundFont instrument's panel, every box switched on
-(`snapshot::the_soundfont_panel` in `src/bin/edit.rs`). It has been checked to catch a change:
+What it covers so far is the SoundFont instrument's panel, every box switched on, and the MIDI
+device panel on a port no machine has (`snapshot::the_soundfont_panel` and
+`snapshot::the_midi_device_panel` in `src/bin/edit.rs`). It has been checked to catch a change:
 narrowing the panel's boxes by forty points fails it on 48 655 pixels. A picture is rendered on
 this machine's GPU through wgpu; another GPU or driver may draw text a pixel differently, and if
 that happens the threshold is the thing to look at, not the picture.
