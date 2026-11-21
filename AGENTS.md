@@ -83,7 +83,9 @@ table in the same commit that introduces it.
 
 ## Code
 
-- Standard library first. A dependency needs a justification in `PLAN.md`.
+- Standard library first. A dependency needs a justification in `PLAN.md`, a row in the tooling
+  table above, and an entry in `docs/src/dev/dependencies.md` — what it is for, the feature that
+  brings it in, its licence — all in the commit that introduces it.
 - No speculative abstraction. The smallest thing that works, then stop.
 - Non-trivial logic ships with a test in the same commit. The audio adapter's own tests live in
   `src/bin/play.rs` and need `cargo test --features audio`; plain `cargo test` must stay

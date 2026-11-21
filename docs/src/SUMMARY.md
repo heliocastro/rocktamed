@@ -48,4 +48,5 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 - [Plan](dev/plan.md)
 - [The editor](dev/editor.md)
+- [Dependencies](dev/dependencies.md)
 - [Conventions](dev/conventions.md)
