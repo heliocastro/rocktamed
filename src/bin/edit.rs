@@ -531,10 +531,13 @@ impl Editor {
     /// is now — or close it when no keyboard is connected. Called whenever either changes.
     #[cfg(feature = "audio")]
     fn idle(&mut self) {
+        // First, and while playing too: a SoundFont's settings go to its synth straight away.
+        // Returning before this while a song played was why moving a SoundFont's gain did
+        // nothing until playback stopped.
+        self.route();
         if self.transport.is_playing() {
             return;
         }
-        self.route();
         #[cfg(feature = "midi-input")]
         let keyboard = self.keyboard.connected().is_some();
         #[cfg(not(feature = "midi-input"))]
@@ -2469,6 +2472,9 @@ impl eframe::App for Editor {
                 {
                     if self.instrument_state() != before {
                         self.window.restart = true;
+                        // Heard while dragging, not only once the mouse is let go: a synth that
+                        // exists takes its new gain, patch and tone through its lock now.
+                        self.route();
                     }
                     let held = ui.ctx().input(|i| i.pointer.any_down());
                     if self.window.restart && !held {
