@@ -232,6 +232,10 @@ pub struct Transport {
     input: Option<Recording>,
     /// A take the last stop finished, stereo, with its rate: the editor's to write.
     pub recorded: Option<(Vec<f32>, u32)>,
+    /// Hear the take's input through the output, with the song, while a stream is open; and the
+    /// input stream that feeds it.
+    pub monitor: bool,
+    monitoring: Option<cpal::Stream>,
 }
 
 /// An audio device as the picker lists it.
@@ -343,6 +347,26 @@ impl Transport {
         picked.or_else(|| cpal::default_host().default_input_device())
     }
 
+    /// Open the input for monitoring: its stream, the ring it fills, and its rate.
+    fn open_monitor(
+        &self,
+    ) -> Result<(cpal::Stream, Arc<crate::monitor::Ring>, u32), Box<dyn std::error::Error>> {
+        let device = self.input_device().ok_or("no audio input device")?;
+        let config = device.default_input_config()?;
+        let (channels, rate) = (config.channels() as usize, config.sample_rate());
+        // Half a second of room: far more than the reader's 20 ms cushion ever lets it hold.
+        let ring = Arc::new(crate::monitor::Ring::new(rate as usize / 2));
+        let filling = Arc::clone(&ring);
+        let stream = device.build_input_stream(
+            config.into(),
+            move |data: &[f32], _| filling.push(data, channels),
+            |e| eprintln!("monitor input error: {e}"),
+            None,
+        )?;
+        stream.play()?;
+        Ok((stream, ring, rate))
+    }
+
     /// Start recording a take, beside a song stream about to start.
     fn record(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let device = self.input_device().ok_or("no audio input device")?;
@@ -374,6 +398,7 @@ impl Transport {
     }
 
     pub fn stop(&mut self) {
+        self.monitoring = None;
         if let Some(recording) = self.input.take() {
             let rate = recording.rate;
             let channels = recording.channels as usize;
@@ -441,6 +466,22 @@ impl Transport {
         let voices = Arc::clone(&self.voices);
         let silenced = Arc::clone(&self.silenced);
         let level = Arc::clone(&self.level);
+        // Monitoring: the input's own stream fills a ring the output reads, converting the
+        // rate. Opened before the output, so the cushion is filling when it starts. An input that
+        // will not open is said and left out; the song plays without it.
+        let mut monitor = None;
+        if self.monitor {
+            match self.open_monitor() {
+                Ok((stream, ring, rate)) => {
+                    self.monitoring = Some(stream);
+                    monitor = Some((
+                        ring,
+                        crate::monitor::Reader::new(rate, config.sample_rate()),
+                    ));
+                }
+                Err(e) => eprintln!("cannot monitor the input: {e}"),
+            }
+        }
         #[cfg(feature = "vst3")]
         let plugin = self.plugin.clone();
         #[cfg(feature = "vst3")]
@@ -507,6 +548,9 @@ impl Transport {
                         _rig: std::marker::PhantomData,
                     };
                     rocktamed::midi::render(&mut player, stereo, &mut [&mut rig]);
+                    if let Some((ring, reader)) = &mut monitor {
+                        reader.add(ring, stereo, 1.0);
+                    }
                     let gain = f32::from_bits(level.load(Ordering::Relaxed));
                     for sample in stereo.iter_mut() {
                         *sample = limit(*sample * gain);

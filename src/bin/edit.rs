@@ -40,6 +40,10 @@ const TOP_NOTE: u8 = 63;
 #[path = "edit/transport.rs"]
 mod transport;
 
+#[cfg(feature = "audio")]
+#[path = "edit/monitor.rs"]
+mod monitor;
+
 #[cfg(all(feature = "sf2", not(feature = "audio")))]
 compile_error!("the editor plays SoundFonts through the audio device: build with gui,audio,sf2");
 
@@ -549,6 +553,10 @@ impl Editor {
         let recording = self.transport.is_recording();
         let label = if recording {
             egui::RichText::new("REC take").color(ui.visuals().error_fg_color)
+        } else if self.transport.monitor && self.transport.take_armed {
+            egui::RichText::new("take armed, monitoring").color(ui.visuals().warn_fg_color)
+        } else if self.transport.monitor {
+            egui::RichText::new("monitoring")
         } else if self.transport.take_armed {
             egui::RichText::new("take armed").color(ui.visuals().warn_fg_color)
         } else {
@@ -556,10 +564,13 @@ impl Editor {
         };
         let mut picked = None;
         let mut armed = self.transport.take_armed;
+        let mut monitor = self.transport.monitor;
         let mut offset = self.take_offset;
         ui.menu_button(label, |ui| {
             ui.label("Record an input while the song plays from its start; it is kept beside the song as a take, and rocktamed-render mixes it in.");
             ui.checkbox(&mut armed, "armed: the next play from the start records");
+            ui.checkbox(&mut monitor, "monitor: hear this input with the song")
+                .on_hover_text("the input played through the output, playing or not: an FM-1 heard with the song");
             ui.separator();
             ui.label("input");
             let (_, inputs) = transport::devices();
@@ -593,10 +604,23 @@ impl Editor {
                 };
             }
         });
+        let input_changed = picked.is_some();
         if let Some(input) = picked {
             self.transport.take_input = input;
             self.settings.take_input = self.transport.take_input.clone();
             self.remember();
+        }
+        if monitor != self.transport.monitor || (monitor && input_changed) {
+            self.transport.monitor = monitor;
+            self.settings.monitor = monitor;
+            self.remember();
+            // The stream takes the input when it opens: open it again.
+            if self.transport.is_playing() {
+                self.status = "monitoring changes when playback next starts".into();
+            } else {
+                self.transport.stop();
+                self.idle();
+            }
         }
         self.transport.take_armed = armed;
         if offset != self.take_offset {
@@ -701,7 +725,12 @@ impl Editor {
         let keyboard = self.keyboard.connected().is_some();
         #[cfg(not(feature = "midi-input"))]
         let keyboard = false;
-        if keyboard || self.window.screen == instruments::Screen::Instruments {
+        // A stream is kept open to listen whenever something should be heard with nothing
+        // playing: a keyboard, the instrument window's keys, or the monitored input.
+        if keyboard
+            || self.window.screen == instruments::Screen::Instruments
+            || self.transport.monitor
+        {
             if let Err(e) = self.transport.listen(self.module.clone()) {
                 self.status = format!("cannot open audio: {e}");
             }
@@ -1625,6 +1654,7 @@ impl Editor {
                 .set_level(self.settings.output.unwrap_or(OUTPUT) as f32);
             self.transport.output = self.settings.audio_output.clone();
             self.transport.take_input = self.settings.take_input.clone();
+            self.transport.monitor = self.settings.monitor;
             if self.transport.missing() {
                 self.status =
                     "the audio output picked last time is not there: playing on the default".into();

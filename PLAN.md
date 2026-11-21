@@ -425,6 +425,10 @@ result is handed over for testing before step 2 starts.
    - **audio take — done:** an input recorded while the song plays from its start, written as
      `song.med.take.wav`, mixed into `rocktamed-render` (resampled, at the sidecar's offset; `--no-take`
      leaves it out). Checked offline with a known tone; not yet recorded through the FM-1 by ear.
+     **Monitoring — done:** the input heard through the output with the song, through a ring of
+     atomics and a rate-converting reader with a 20 ms cushion against clock drift (tests feed it
+     buffer by buffer at 48 → 44.1 kHz). The FM-1's audio input ("Felucca", 2 ch at 48 kHz) opens
+     and streams; not yet heard by ear.
      Not done: the offset is set by hand, not measured; the editor does not play the take back;
      the input's thread grows its buffer as it goes (marked `ponytail:`).
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per
