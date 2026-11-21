@@ -3538,9 +3538,7 @@ mod snapshot {
         let mut editor = Editor::new(Module::new_song(), String::new());
         editor.add_midi();
         editor.module.instrument_names = vec!["FM-1".into()];
-        editor
-            .dests
-            .insert(0, sidecar::Dest::Sloop { port, track });
+        editor.dests.insert(0, sidecar::Dest::Sloop { port, track });
         editor.instrument = 1;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1100.0, 1400.0))
