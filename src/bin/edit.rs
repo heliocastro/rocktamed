@@ -2532,7 +2532,7 @@ impl eframe::App for Editor {
                     self.redo();
                 }
                 if self.dirty() {
-                    ui.label(egui::RichText::new("● edited").color(ui.visuals().warn_fg_color));
+                    ui.label(egui::RichText::new("edited").color(ui.visuals().warn_fg_color));
                 }
                 if !self.status.is_empty() {
                     ui.separator();
@@ -3523,8 +3523,9 @@ mod snapshot {
         harness.snapshot("midi_device_panel");
     }
 
-    /// The FM-1 SLOOP panel against a real device, on the port `SLOOP_PORT` names, drawn into
-    /// `target/sloop_panel.png` to be looked at; not run unless asked for, and not compared, since
+    /// The FM-1 SLOOP panel against a real device, on the port `SLOOP_PORT` names, the page
+    /// `SLOOP_PAGE` names (0 Sound, 1 Tracks, 2 LIVE), drawn into `target/sloop_panel_<page>.png`
+    /// to be looked at; not run unless asked for, and not compared, since
     /// the picture is whatever the device holds. It selects the instrument's track on the device
     /// when another is selected there, and changes nothing else.
     #[test]
@@ -3540,6 +3541,12 @@ mod snapshot {
         editor.module.instrument_names = vec!["FM-1".into()];
         editor.dests.insert(0, sidecar::Dest::Sloop { port, track });
         editor.instrument = 1;
+        // SLOOP_PAGE: 0 Sound, 1 Tracks, 2 LIVE.
+        let page: u8 = std::env::var("SLOOP_PAGE")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(0);
+        editor.window.sloop_page = page;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1100.0, 1400.0))
             .wgpu()
@@ -3558,7 +3565,7 @@ mod snapshot {
         harness
             .render()
             .unwrap()
-            .save("target/sloop_panel.png")
+            .save(format!("target/sloop_panel_{page}.png"))
             .unwrap();
     }
 }

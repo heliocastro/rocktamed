@@ -38,6 +38,9 @@ pub struct State {
     /// Each engine's preset names and its two edit pages' titles.
     pub presets: HashMap<u8, (Vec<String>, [String; 2])>,
     pub live: Option<Live>,
+    /// Parameters of any track, by track and id, as read or pushed: the pans, for the Tracks
+    /// page, since `TRACK` gives only level and mute.
+    pub track_params: HashMap<(u8, u8), i32>,
     /// Why the link is down, if it is.
     pub error: Option<String>,
 }
@@ -136,6 +139,8 @@ fn same_target(a: &[u8], b: &[u8]) -> bool {
         (Some((ca, aa)), Some((cb, ab))) if ca == cb => match ca {
             cmd::SET | cmd::TRACK_PARAM => aa.get(..2) == ab.get(..2),
             cmd::TRACK_MIX => aa.first() == ab.first(),
+            // A poll of the LIVE state still waiting makes another one pointless.
+            cmd::LIVE => aa == [0] && ab == [0],
             _ => false,
         },
         _ => false,
@@ -281,7 +286,16 @@ fn take(command: u8, args: &[u8], state: &Mutex<State>) -> Vec<Vec<u8>> {
             next.push(request::dump());
             next.push(request::tracks());
         }
-        cmd::TRACK_CHANGED | cmd::TRACK_MIX | cmd::TRACK_PARAM => next.push(request::tracks()),
+        cmd::TRACK_CHANGED | cmd::TRACK_PARAM => {
+            let mut r = Reader::new(args);
+            let (track, id, value) = (r.u8(), r.u8(), r.v14());
+            state.track_params.insert((track, id), value);
+            if command == cmd::TRACK_CHANGED {
+                // A level or a mute changed on the device: TRACK has them all.
+                next.push(request::tracks());
+            }
+        }
+        cmd::TRACK_MIX => next.push(request::tracks()),
         cmd::LIVE => {
             if let Some((_, state_bytes)) = args.split_first() {
                 state.live = Some(Live::read(state_bytes));

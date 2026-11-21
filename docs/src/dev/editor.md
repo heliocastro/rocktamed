@@ -311,6 +311,15 @@ names) and the panel draws a knob for a number, written as SLOOP writes it ("HP 
 The drum track shows what it uses: its kit, its pattern and its mix. Choosing a track selects it on
 the device too, since the device's pages edit the selected one.
 
+**Tracks** is SLOOP's mixer: a strip per track with its engine and preset, its level and pan,
+mute and solo, and its meter. **LIVE** drives the groovebox itself, each control doing what the
+FM-1's own buttons do: play and stop, REC, undo and redo, the tempo, the master level (and *knob*,
+which gives it back to the FM-1's MASTER knob), the four sections A..D — playing, next, stored or
+empty, a tap asking for one on the next bar — the fill while held and the fill on the next bar,
+the CPU load and the four meters. Both read SLOOP's LIVE state, asked for about eight times a
+second while one of them shows, as SLOOP's own page does. A meter is SLOOP's, 8 log2 of the peak:
+48 is -54 dB and 128 is +6 dB. Solo is GLO + white keys 5..8, as on the device: a tap toggles it.
+
 The link runs on a thread of its own: one request at a time (the device holds one incoming frame),
 each waiting for its reply; a value dragged makes a request a frame, and a newer one for the same
 parameter replaces the one still waiting. It watches the device and pings it every second, so a
@@ -325,7 +334,11 @@ selects the instrument's track):
 SLOOP_PORT="Melodee FM-1" cargo test --features snapshot --bin rocktamed-edit -- --ignored sloop
 ```
 
-`the_sloop_panel_on_a_real_device` draws the panel into `target/sloop_panel.png`.
+`the_sloop_panel_on_a_real_device` draws the panel into `target/sloop_panel_<page>.png`, the page
+`SLOOP_PAGE` names: 0 Sound, 1 Tracks, 2 LIVE. Those pictures found two things before anyone saw
+them: a box laid its title beside its contents inside a row of boxes (a box now always stacks
+them), and egui's built-in font has no ● either — the LIVE page's *rec*, and the tracker's toolbar
+marker for unsaved edits, which has read *edited* in plain text since.
 
 ## The sidecar
 
