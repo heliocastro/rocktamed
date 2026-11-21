@@ -115,7 +115,7 @@ impl Reader {
         while ring.frames() > self.cushion * 3 {
             ring.pop();
         }
-        for pair in out.chunks_exact_mut(2) {
+        for pair in out.as_chunks_mut::<2>().0 {
             self.at += self.step;
             while self.at >= 1.0 {
                 self.now = self.next;
