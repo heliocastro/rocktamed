@@ -423,6 +423,10 @@ pub mod request {
         let [lo, hi] = v14(level);
         frame(cmd::TRACK_MIX, &[track, lo, hi, mute as u8])
     }
+    /// Read a parameter of any track, without changing the selection.
+    pub fn track_param_get(track: u8, id: u8) -> Vec<u8> {
+        frame(cmd::TRACK_PARAM, &[track, id])
+    }
     pub fn track_param(track: u8, id: u8, value: i32) -> Vec<u8> {
         let [lo, hi] = v14(value);
         frame(cmd::TRACK_PARAM, &[track, id, lo, hi])

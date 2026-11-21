@@ -53,6 +53,14 @@ pub struct Window {
     pub sloop_page: u8,
     #[cfg(feature = "midi-output")]
     pub sloop_selecting: Option<u8>,
+    /// When the LIVE state was last asked for; whether the Tracks page asked for the pans and
+    /// preset names; whether the LIVE page's fill is held.
+    #[cfg(feature = "midi-output")]
+    pub sloop_polled: Option<std::time::Instant>,
+    #[cfg(feature = "midi-output")]
+    pub sloop_asked: bool,
+    #[cfg(feature = "midi-output")]
+    pub sloop_fill: bool,
     /// The patch the list last scrolled to, so it scrolls once per patch and not every frame.
     #[cfg(feature = "sf2")]
     shown_patch: Option<(usize, u8, u8)>,
@@ -112,28 +120,32 @@ pub(super) fn sized_group(
 ) {
     let fill = super::tint(ui.visuals().panel_fill, color);
     egui::Frame::group(ui.style()).fill(fill).show(ui, |ui| {
-        ui.set_width(width);
-        let visuals = ui.visuals_mut();
-        visuals.override_text_color = Some(visuals.strong_text_color());
-        // The widgets' own fill would sink into the tint: the theme's extreme background —
-        // near black when dark, white when light — stands off it either way.
-        let well = visuals.extreme_bg_color;
-        visuals.widgets.inactive.bg_fill = well;
-        visuals.widgets.inactive.weak_bg_fill = well;
-        let enabled = ui
-            .horizontal(|ui| {
-                let enabled = match on {
-                    Some(on) => {
-                        switch(ui, on);
-                        *on
-                    }
-                    None => true,
-                };
-                ui.label(egui::RichText::new(title).strong());
-                enabled
-            })
-            .inner;
-        ui.add_enabled_ui(enabled, |ui| body(ui, enabled));
+        // Down, whatever the parent's direction: the title, then what is in the box. A box in a
+        // row of boxes would otherwise lay its title and contents side by side.
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(width);
+            let visuals = ui.visuals_mut();
+            visuals.override_text_color = Some(visuals.strong_text_color());
+            // The widgets' own fill would sink into the tint: the theme's extreme background —
+            // near black when dark, white when light — stands off it either way.
+            let well = visuals.extreme_bg_color;
+            visuals.widgets.inactive.bg_fill = well;
+            visuals.widgets.inactive.weak_bg_fill = well;
+            let enabled = ui
+                .horizontal(|ui| {
+                    let enabled = match on {
+                        Some(on) => {
+                            switch(ui, on);
+                            *on
+                        }
+                        None => true,
+                    };
+                    ui.label(egui::RichText::new(title).strong());
+                    enabled
+                })
+                .inner;
+            ui.add_enabled_ui(enabled, |ui| body(ui, enabled));
+        });
     });
 }
 

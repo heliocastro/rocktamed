@@ -102,7 +102,7 @@ impl Editor {
         // Pushes and replies arrive between frames; look again soon.
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(120));
-        let (info, view, selected, engine, presets, error) = {
+        let (info, view, selected, engine, presets, error, tracks, live, pans, all_presets) = {
             let Ok(state) = link.state.lock() else {
                 return;
             };
@@ -132,6 +132,10 @@ impl Editor {
                 engine,
                 engine.and_then(|e| state.presets.get(&e).cloned()),
                 state.error.clone(),
+                state.tracks.clone(),
+                state.live.clone(),
+                state.track_params.clone(),
+                state.presets.clone(),
             )
         };
         if let Some(error) = error {
@@ -191,6 +195,7 @@ impl Editor {
                     .clicked()
                 {
                     self.window.sloop_page = i as u8;
+                    self.window.sloop_asked = false;
                 }
             }
         });
@@ -199,11 +204,23 @@ impl Editor {
             ui.label("Selecting the track on the FM-1…");
             return;
         }
+        // The Tracks and LIVE pages show the LIVE state: ask for it about eight times a second
+        // while one of them shows, as SLOOP's own page does.
+        if self.window.sloop_page != 0
+            && self
+                .window
+                .sloop_polled
+                .is_none_or(|at| at.elapsed() > std::time::Duration::from_millis(125))
+        {
+            if let Some(link) = &self.sloop {
+                link.send(request::live(0, &[]));
+            }
+            self.window.sloop_polled = Some(std::time::Instant::now());
+        }
         match self.window.sloop_page {
             0 => self.sloop_sound(ui, &info, &view, track, engine, presets),
-            _ => {
-                ui.label("Next: the Tracks and LIVE pages.");
-            }
+            1 => self.sloop_tracks(ui, &info, &view, tracks, live, &pans, &all_presets),
+            _ => self.sloop_live(ui, &view, live),
         }
     }
 
@@ -306,6 +323,303 @@ impl Editor {
             }
         }
     }
+}
+
+impl Editor {
+    /// The Tracks page: a strip per track — its sound, level, pan, mute, solo and meter — as
+    /// SLOOP's mixer.
+    #[allow(clippy::too_many_arguments)]
+    fn sloop_tracks(
+        &mut self,
+        ui: &mut egui::Ui,
+        info: &Info,
+        view: &DescsAndValues,
+        tracks: Option<rocktamed::sloop::Tracks>,
+        live: Option<rocktamed::sloop::Live>,
+        pans: &std::collections::HashMap<(u8, u8), i32>,
+        presets: &std::collections::HashMap<u8, (Vec<String>, [String; 2])>,
+    ) {
+        let Some(tracks) = tracks else {
+            ui.label("Reading the tracks…");
+            return;
+        };
+        let pan = view
+            .params
+            .iter()
+            .find(|(d, _)| d.label == "PAN")
+            .map(|(d, _)| d.clone());
+        let mut asks = Vec::new();
+        let mut actions: Vec<Vec<u8>> = Vec::new();
+        ui.horizontal_top(|ui| {
+            for (t, strip) in tracks.tracks.iter().enumerate() {
+                let t = t as u8;
+                let name = TRACKS.get(t as usize).copied().unwrap_or("?");
+                let sound = match info.engines.get(strip.engine as usize) {
+                    Some(engine) => {
+                        let preset = presets
+                            .get(&strip.engine)
+                            .and_then(|(names, _)| names.get(strip.preset as usize));
+                        if preset.is_none() && !presets.contains_key(&strip.engine) {
+                            asks.push(request::names(strip.engine));
+                        }
+                        match preset {
+                            Some(p) => format!("{engine}\n{p}"),
+                            None => engine.clone(),
+                        }
+                    }
+                    None => "drum kit".to_string(),
+                };
+                sized_group(ui, 170.0, name, t * 2 % 8, None, |ui, _| {
+                    // A box takes its parent's direction: a strip's own is down.
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(sound).small());
+                        ui.horizontal_top(|ui| {
+                            let mut level = strip.level as f32;
+                            if named_knob(ui, &mut level, 0.0..=127.0, "level", |n| {
+                                format!("{}", n.round())
+                            }) {
+                                actions.push(request::mix(t, level.round() as i32, strip.mute));
+                            }
+                            if let Some(pan) = &pan {
+                                match pans.get(&(t, pan.id)) {
+                                    Some(value) => {
+                                        let mut v = *value as f32;
+                                        let shown = pan.clone();
+                                        if named_knob(
+                                            ui,
+                                            &mut v,
+                                            pan.min as f32..=pan.max as f32,
+                                            "pan",
+                                            move |n| shown.show(n.round() as i32),
+                                        ) {
+                                            actions.push(request::track_param(
+                                                t,
+                                                pan.id,
+                                                v.round() as i32,
+                                            ));
+                                        }
+                                    }
+                                    None => asks.push(request::track_param_get(t, pan.id)),
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            let mut mute = strip.mute;
+                            super::instruments::switch(ui, &mut mute);
+                            ui.label("mute");
+                            if mute != strip.mute {
+                                actions.push(request::mix(t, strip.level, mute));
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            let mut solo = tracks.solo >> t & 1 != 0;
+                            let was = solo;
+                            super::instruments::switch(ui, &mut solo);
+                            ui.label("solo");
+                            if solo != was {
+                                // GLO + white keys 5..8, as on the device: a press toggles.
+                                actions.push(request::live(2, &[6, 4 + t, 1]));
+                                actions.push(request::live(2, &[6, 4 + t, 0]));
+                                actions.push(request::tracks());
+                            }
+                        });
+                        if let Some(live) = &live {
+                            meter(ui, live.meters.get(t as usize).copied().unwrap_or(0));
+                        }
+                    });
+                });
+            }
+        });
+        if let Some(link) = &self.sloop {
+            // Asked once: the pans and names come back, and are kept.
+            if !self.window.sloop_asked {
+                for ask in asks {
+                    link.send(ask);
+                }
+                self.window.sloop_asked = true;
+            }
+            for action in actions {
+                link.send(action);
+            }
+        }
+    }
+
+    /// The LIVE page: the transport, the sections, the fill, the master, as SLOOP's own.
+    fn sloop_live(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &DescsAndValues,
+        live: Option<rocktamed::sloop::Live>,
+    ) {
+        let Some(live) = live else {
+            ui.label("Reading the LIVE state…");
+            return;
+        };
+        let mut actions: Vec<Vec<u8>> = Vec::new();
+        let mut sets = Vec::new();
+        sized_group(
+            ui,
+            ui.available_width() - 16.0,
+            "Transport",
+            0,
+            None,
+            |ui, _| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(if live.playing { "■ stop" } else { "▶ play" })
+                        .clicked()
+                    {
+                        actions.push(request::live(1, &[2]));
+                    }
+                    if ui
+                        .add(egui::Button::selectable(live.rec_armed, "rec"))
+                        .on_hover_text("as the REC button: arm, and record from the next note")
+                        .clicked()
+                    {
+                        actions.push(request::live(4, &[]));
+                    }
+                    if ui
+                        .add_enabled(live.can_undo, egui::Button::new("undo"))
+                        .clicked()
+                    {
+                        actions.push(request::live(5, &[0]));
+                    }
+                    if ui
+                        .add_enabled(live.can_redo, egui::Button::new("redo"))
+                        .clicked()
+                    {
+                        actions.push(request::live(5, &[1]));
+                    }
+                    ui.label(format!("CPU {}%", live.cpu));
+                    if live.song_mode {
+                        ui.label("song mode");
+                    }
+                });
+                if let Some((bpm, _)) = view.globals.iter().find(|(d, _)| d.label == "BPM") {
+                    let mut value = live.bpm as f32;
+                    ui.horizontal(|ui| {
+                        if named_knob(
+                            ui,
+                            &mut value,
+                            bpm.min as f32..=bpm.max as f32,
+                            "BPM",
+                            |n| format!("{}", n.round()),
+                        ) {
+                            sets.push((GLOBAL_SCOPE, bpm.id, value.round() as i32));
+                        }
+                        let mut master = live.master.saturating_sub(1) as f32;
+                        if named_knob(ui, &mut master, 0.0..=126.0, "master", |n| {
+                            format!("{}", n.round())
+                        }) {
+                            actions.push(request::live(11, &[master.round() as u8]));
+                        }
+                        if live.master != 0
+                            && ui
+                                .button("knob")
+                                .on_hover_text(
+                                    "give the master level back to the FM-1's MASTER knob",
+                                )
+                                .clicked()
+                        {
+                            actions.push(request::live(11, &[127]));
+                        }
+                    });
+                }
+            },
+        );
+        sized_group(
+            ui,
+            ui.available_width() - 16.0,
+            "Sections",
+            1,
+            None,
+            |ui, _| {
+                ui.horizontal(|ui| {
+                    for (i, name) in ["A", "B", "C", "D"].iter().enumerate() {
+                        let playing = live.section == i as u8 + 1;
+                        let next = live.asked == i as u8 + 1;
+                        let stored = live.stored >> i & 1 != 0;
+                        let text = match (playing, next, stored) {
+                            (true, _, _) => format!("{name} playing"),
+                            (_, true, _) => format!("{name} next"),
+                            (_, _, true) => name.to_string(),
+                            _ => format!("{name} empty"),
+                        };
+                        if ui
+                            .add_sized([96.0, 40.0], egui::Button::selectable(playing, text))
+                            .on_hover_text("plays on the next bar; stopped, at once")
+                            .clicked()
+                        {
+                            actions.push(request::live(2, &[7, i as u8, 1]));
+                            actions.push(request::live(2, &[7, i as u8, 0]));
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    // Fill while held, as GLO + key 9; fill the next bar, as GLO + key 10.
+                    let held = ui
+                        .add(egui::Button::selectable(live.fill, "fill (hold)"))
+                        .is_pointer_button_down_on();
+                    if held != self.window.sloop_fill {
+                        actions.push(request::live(2, &[6, 8, held as u8]));
+                        self.window.sloop_fill = held;
+                    }
+                    if ui
+                        .add(egui::Button::selectable(live.fill_next_bar, "fill bar"))
+                        .clicked()
+                    {
+                        actions.push(request::live(2, &[6, 9, 1]));
+                        actions.push(request::live(2, &[6, 9, 0]));
+                    }
+                });
+            },
+        );
+        sized_group(
+            ui,
+            ui.available_width() - 16.0,
+            "Meters",
+            2,
+            None,
+            |ui, _| {
+                ui.horizontal(|ui| {
+                    for (t, name) in TRACKS.iter().enumerate() {
+                        ui.vertical(|ui| {
+                            ui.label(*name);
+                            meter(ui, live.meters[t]);
+                        });
+                    }
+                });
+            },
+        );
+        if let Some(link) = &self.sloop {
+            for action in actions {
+                link.send(action);
+            }
+            for (scope, id, value) in sets {
+                link.set(scope, id, value);
+            }
+        }
+    }
+}
+
+/// A track's meter as SLOOP sends it, 8 log2 |peak|: 48 is -54 dB, 128 is +6 dB, 0 silence.
+fn meter(ui: &mut egui::Ui, value: u8) {
+    let fraction = if value == 0 {
+        0.0
+    } else {
+        ((value as f32 - 48.0) / 80.0).clamp(0.0, 1.0)
+    };
+    let db = 6.0 - (128.0 - value as f32) * 0.75;
+    let text = if value == 0 {
+        "silent".to_string()
+    } else {
+        format!("{db:.0} dB")
+    };
+    ui.add(
+        egui::ProgressBar::new(fraction)
+            .desired_width(120.0)
+            .text(text),
+    );
 }
 
 /// One parameter: a menu for a list of names, a knob for a number, written as the device writes

@@ -419,7 +419,9 @@ result is handed over for testing before step 2 starts.
      `PING`, a newer value replacing one still queued; the panel drawn from the device's own
      descriptions, grouped as its pages. Checked against the FM-1: it learns the device in
      ~0.27 s, and the panel was drawn from it and looked at (`target/sloop_panel.png`).
-   - **Tracks and LIVE pages.**
+   - **Tracks and LIVE pages — done:** the mixer strips, and the transport, sections, fill,
+     master and meters, from the LIVE state polled eight times a second; drawn from the FM-1 and
+     looked at.
    - **audio take:** record an input while the song plays, saved beside the song, mixed into
      `rocktamed-render`.
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per
