@@ -415,8 +415,10 @@ result is handed over for testing before step 2 starts.
      from it. Taken from SLOOP's `web/EDITOR_PROTOCOL.md` (published documentation) where the
      capture does not cover it; the LIVE state's layout is the capture's, one byte shorter than
      the document says.
-   - **link and Sound page:** one request at a time on a thread of its own, `WATCH` and `PING`,
-     parameters described by the device and grouped as its pages.
+   - **link and Sound page — done:** one request at a time on a thread of its own, `WATCH` and
+     `PING`, a newer value replacing one still queued; the panel drawn from the device's own
+     descriptions, grouped as its pages. Checked against the FM-1: it learns the device in
+     ~0.27 s, and the panel was drawn from it and looked at (`target/sloop_panel.png`).
    - **Tracks and LIVE pages.**
    - **audio take:** record an input while the song plays, saved beside the song, mixed into
      `rocktamed-render`.

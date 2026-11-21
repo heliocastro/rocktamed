@@ -57,6 +57,14 @@ mod keyboard;
 #[path = "edit/midiout.rs"]
 mod midiout;
 
+#[cfg(feature = "midi-output")]
+#[path = "edit/sloop.rs"]
+mod sloop;
+
+#[cfg(feature = "midi-output")]
+#[path = "edit/sloop_ui.rs"]
+mod sloop_ui;
+
 #[path = "edit/settings.rs"]
 mod settings;
 
@@ -272,6 +280,9 @@ struct Editor {
     /// MIDI output ports opened, by name: each opened once however many slots play through it.
     #[cfg(feature = "midi-output")]
     ports: std::collections::HashMap<String, midiout::Port>,
+    /// The link to an FM-1 running SLOOP, once an instrument needs it.
+    #[cfg(feature = "midi-output")]
+    sloop: Option<sloop::Link>,
     /// Each SoundFont instrument's synth, by slot, with the font and the rate it was made for:
     /// kept across streams, as making one reads the whole font.
     #[cfg(feature = "sf2")]
@@ -342,6 +353,8 @@ impl Editor {
             fonts: std::collections::HashMap::new(),
             #[cfg(feature = "midi-output")]
             ports: std::collections::HashMap::new(),
+            #[cfg(feature = "midi-output")]
+            sloop: None,
             #[cfg(feature = "sf2")]
             synths: Default::default(),
             #[cfg(feature = "vst3")]
@@ -447,14 +460,17 @@ impl Editor {
             let wanted: Vec<(String, u8, Option<u8>)> = self
                 .dests
                 .iter()
-                .filter_map(|(slot, dest)| match dest {
-                    sidecar::Dest::Device { port, bank } => {
-                        let channel = self.module.song.instruments.get(*slot)?.midi_channel;
-                        (1..=16)
-                            .contains(&channel)
-                            .then(|| (port.clone(), channel - 1, *bank))
-                    }
-                    _ => None,
+                .filter_map(|(slot, dest)| {
+                    // A SLOOP track is a device on its port, on the channel SLOOP gives it.
+                    let (port, bank) = match dest {
+                        sidecar::Dest::Device { port, bank } => (port, *bank),
+                        sidecar::Dest::Sloop { port, .. } => (port, None),
+                        _ => return None,
+                    };
+                    let channel = self.module.song.instruments.get(*slot)?.midi_channel;
+                    (1..=16)
+                        .contains(&channel)
+                        .then(|| (port.clone(), channel - 1, bank))
                 })
                 .collect();
             let mut devices: Vec<(String, midiout::Device)> = Vec::new();
@@ -3505,5 +3521,46 @@ mod snapshot {
             );
         harness.run();
         harness.snapshot("midi_device_panel");
+    }
+
+    /// The FM-1 SLOOP panel against a real device, on the port `SLOOP_PORT` names, drawn into
+    /// `target/sloop_panel.png` to be looked at; not run unless asked for, and not compared, since
+    /// the picture is whatever the device holds. It selects the instrument's track on the device
+    /// when another is selected there, and changes nothing else.
+    #[test]
+    #[ignore]
+    fn the_sloop_panel_on_a_real_device() {
+        let port = std::env::var("SLOOP_PORT").expect("SLOOP_PORT names the FM-1's MIDI port");
+        let track: u8 = std::env::var("SLOOP_TRACK")
+            .ok()
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(1);
+        let mut editor = Editor::new(Module::new_song(), String::new());
+        editor.add_midi();
+        editor.module.instrument_names = vec!["FM-1".into()];
+        editor
+            .dests
+            .insert(0, sidecar::Dest::Sloop { port, track });
+        editor.instrument = 1;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1100.0, 1400.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, editor: &mut Editor| editor.instrument_window(ui),
+                editor,
+            );
+        // The link learns the device on its own thread: let it, a frame at a time.
+        for _ in 0..60 {
+            harness.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // The panel keeps asking to be drawn again while the link is up, so a fixed number of
+        // steps rather than `run`, which waits for it to stop.
+        harness.run_steps(2);
+        harness
+            .render()
+            .unwrap()
+            .save("target/sloop_panel.png")
+            .unwrap();
     }
 }

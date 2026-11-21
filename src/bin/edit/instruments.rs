@@ -24,6 +24,7 @@ enum Kind {
     Nothing,
     Vst3,
     Device,
+    Sloop,
 }
 
 /// Which of the two screens the editor shows.
@@ -46,6 +47,12 @@ pub struct Window {
     /// An edit changed what the keyboard plays; the stream is reopened once the mouse is up.
     #[cfg(feature = "audio")]
     pub restart: bool,
+    /// The SLOOP panel's page (0 Sound, 1 Tracks, 2 LIVE), and the track it asked the device to
+    /// select, until the device says it has.
+    #[cfg(feature = "midi-output")]
+    pub sloop_page: u8,
+    #[cfg(feature = "midi-output")]
+    pub sloop_selecting: Option<u8>,
     /// The patch the list last scrolled to, so it scrolls once per patch and not every frame.
     #[cfg(feature = "sf2")]
     shown_patch: Option<(usize, u8, u8)>,
@@ -65,10 +72,10 @@ enum End {
 }
 
 /// The width and height of a knob with its value and label.
-#[cfg(feature = "sf2")]
-const KNOB: f32 = 68.0;
-#[cfg(feature = "sf2")]
-const KNOB_HEIGHT: f32 = 96.0;
+#[cfg(any(feature = "sf2", feature = "midi-output"))]
+pub(super) const KNOB: f32 = 68.0;
+#[cfg(any(feature = "sf2", feature = "midi-output"))]
+pub(super) const KNOB_HEIGHT: f32 = 96.0;
 
 /// The height of the velocity curve, and so of the row its knobs sit in.
 #[cfg(feature = "sf2")]
@@ -90,9 +97,22 @@ fn group(
     on: Option<&mut bool>,
     body: impl FnOnce(&mut egui::Ui, bool),
 ) {
+    sized_group(ui, BOX, title, color, on, body);
+}
+
+/// [`group`], `width` wide.
+#[cfg(any(feature = "sf2", feature = "midi-output"))]
+pub(super) fn sized_group(
+    ui: &mut egui::Ui,
+    width: f32,
+    title: &str,
+    color: u8,
+    on: Option<&mut bool>,
+    body: impl FnOnce(&mut egui::Ui, bool),
+) {
     let fill = super::tint(ui.visuals().panel_fill, color);
     egui::Frame::group(ui.style()).fill(fill).show(ui, |ui| {
-        ui.set_width(BOX);
+        ui.set_width(width);
         let visuals = ui.visuals_mut();
         visuals.override_text_color = Some(visuals.strong_text_color());
         // The widgets' own fill would sink into the tint: the theme's extreme background —
@@ -118,8 +138,8 @@ fn group(
 }
 
 /// An on/off switch, as the plugin's group titles have.
-#[cfg(feature = "sf2")]
-fn switch(ui: &mut egui::Ui, on: &mut bool) {
+#[cfg(any(feature = "sf2", feature = "midi-output"))]
+pub(super) fn switch(ui: &mut egui::Ui, on: &mut bool) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 16.0), egui::Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -151,6 +171,46 @@ fn knob(
     suffix: &str,
     label: &str,
 ) -> bool {
+    let (r, suffix) = (range.clone(), suffix.to_string());
+    show_knob(ui, value, range, label, move |ui, v| {
+        ui.add(
+            egui::DragValue::new(v)
+                .range(r)
+                .fixed_decimals(decimals)
+                .suffix(suffix),
+        );
+    })
+}
+
+/// [`knob`] with its value written as `show` writes it: a device's own way of showing a value,
+/// "LP 40%" or "1/16", rather than the number under it.
+#[cfg(feature = "midi-output")]
+pub(super) fn named_knob(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    label: &str,
+    show: impl Fn(f64) -> String + 'static,
+) -> bool {
+    let r = range.clone();
+    show_knob(ui, value, range, label, move |ui, v| {
+        ui.add(
+            egui::DragValue::new(v)
+                .range(r)
+                .custom_formatter(move |n, _| show(n)),
+        );
+    })
+}
+
+/// The dial both knobs draw, with `field` under it for the value.
+#[cfg(any(feature = "sf2", feature = "midi-output"))]
+fn show_knob(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    label: &str,
+    field: impl FnOnce(&mut egui::Ui, &mut f32),
+) -> bool {
     let (lo, hi) = (*range.start(), *range.end());
     let before = *value;
     // A fixed footprint, so knobs in a row line up whatever their label.
@@ -181,7 +241,7 @@ fn knob(
                     .collect()
             };
             let visuals = ui.visuals();
-            let t = ((*value - lo) / (hi - lo)).clamp(0.0, 1.0);
+            let t = ((*value - lo) / (hi - lo).max(f32::EPSILON)).clamp(0.0, 1.0);
             painter.add(egui::Shape::line(
                 arc(0.0, 1.0),
                 egui::Stroke::new(6.0, visuals.widgets.inactive.bg_fill),
@@ -191,12 +251,7 @@ fn knob(
                 egui::Stroke::new(6.0, visuals.selection.bg_fill),
             ));
             painter.circle_filled(at(t), 6.0, egui::Color32::WHITE);
-            ui.add(
-                egui::DragValue::new(value)
-                    .range(range)
-                    .fixed_decimals(decimals)
-                    .suffix(suffix),
-            );
+            field(ui, value);
             ui.label(label);
         },
     );
@@ -657,6 +712,7 @@ impl Editor {
                             let via = match self.dests.get(&i) {
                                 Some(Dest::Vst3) => "vst",
                                 Some(Dest::Device { .. }) => "dev",
+                                Some(Dest::Sloop { .. }) => "fm1",
                                 _ => "midi",
                             };
                             format!("{via} {:>2}", settings.midi_channel)
@@ -1034,6 +1090,7 @@ impl Editor {
         let kind = match self.dests.get(&slot) {
             Some(Dest::Vst3) => Kind::Vst3,
             Some(Dest::Device { .. }) => Kind::Device,
+            Some(Dest::Sloop { .. }) => Kind::Sloop,
             _ => Kind::Nothing,
         };
         let mut picked = kind;
@@ -1046,6 +1103,8 @@ impl Editor {
             });
             ui.add_enabled_ui(cfg!(feature = "midi-output"), |ui| {
                 ui.selectable_value(&mut picked, Kind::Device, "MIDI device")
+                    .on_disabled_hover_text("built without midi-output");
+                ui.selectable_value(&mut picked, Kind::Sloop, "FM-1 SLOOP")
                     .on_disabled_hover_text("built without midi-output");
             });
             #[cfg(not(feature = "midi-output"))]
@@ -1065,11 +1124,40 @@ impl Editor {
                         bank: None,
                     }),
                 ),
+                Kind::Sloop => {
+                    // The port that looks like the FM-1's, if there is one: SLOOP names it
+                    // "Felucca", and macOS may keep the name the device had before.
+                    #[cfg(feature = "midi-output")]
+                    let port = super::midiout::ports()
+                        .into_iter()
+                        .find(|p| p.contains("Felucca") || p.contains("FM-1"))
+                        .unwrap_or_default();
+                    #[cfg(not(feature = "midi-output"))]
+                    let port = String::new();
+                    let before = self.parts();
+                    if let Some(i) = self.module.song.instruments.get_mut(slot) {
+                        // Track 1 plays on channel 1 unless SLOOP says otherwise; no program
+                        // change, which would change the FM-1's sound under the editor.
+                        i.midi_channel = 1;
+                        i.midi_preset = 0;
+                    }
+                    self.dests.insert(slot, Dest::Sloop { port, track: 0 });
+                    self.record(before, None);
+                }
             }
         }
         ui.separator();
 
         match self.dests.get(&slot).cloned() {
+            Some(Dest::Sloop { port, track }) => {
+                #[cfg(feature = "midi-output")]
+                self.sloop_panel(ui, slot, &port, track);
+                #[cfg(not(feature = "midi-output"))]
+                ui.label(format!(
+                    "{port}, track {}: built without midi-output, so it plays nothing",
+                    track + 1
+                ));
+            }
             Some(Dest::Device { port, bank }) => {
                 #[cfg(feature = "midi-output")]
                 self.device_panel(ui, slot, channel, &port, bank);

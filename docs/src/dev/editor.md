@@ -290,6 +290,43 @@ A destination plays what arrives on its slot's channel, because that is all a MI
 So two MIDI slots on one channel hear each other's notes, and the window says so when they share
 one.
 
+## FM-1 SLOOP instruments
+
+An [M-VAVE FM-1](https://www.m-vave.com/) running [SLOOP](https://github.com/isod89/sloop-fm1) is a
+four-track groovebox — three synth parts on twelve engines, and the drums — with an editor
+protocol spoken as SysEx over its USB-MIDI port (`rocktamed::sloop`). A MIDI instrument's *plays
+through* has **FM-1 SLOOP**: the port, which SLOOP names "Felucca" though macOS may keep the
+name the device had before ("Melodee FM-1" here), and the track it plays, **T1**, **T2**, **T3** or
+**DRUMS**. The song's notes on that instrument go to the track's MIDI channel, the one SLOOP gives
+it (GLO > MIDI: CH1..CH3, and CH4 for the drums; 1, 2, 3 and 10 out of the box), as for a MIDI
+device; no program change is sent, which would change the sound under the editor.
+
+The panel copies SLOOP's web editor. **Sound** is the track's engine, its presets, and every
+parameter of the track in boxes grouped as the device's own pages are — Engine (titled with the
+engine's two pages, VOWL / TONE on VOICE), Envelope, Filter, LFO, Insert, Voice, Mix, Key,
+Arpeggiator, Pattern, Slicer — each on its own muted colour as the SoundFont panel's. None of it is
+built into the editor: the device describes each parameter (its label, range, format and value
+names) and the panel draws a knob for a number, written as SLOOP writes it ("HP 17%", "1/16",
+"+0 st"), and a menu for a list. So a newer firmware's parameters appear without a change here.
+The drum track shows what it uses: its kit, its pattern and its mix. Choosing a track selects it on
+the device too, since the device's pages edit the selected one.
+
+The link runs on a thread of its own: one request at a time (the device holds one incoming frame),
+each waiting for its reply; a value dragged makes a request a frame, and a newer one for the same
+parameter replaces the one still waiting. It watches the device and pings it every second, so a
+knob turned on the FM-1, or a preset loaded there, shows in the panel. On an FM-1 with SLOOP 2.8.5
+the link has the whole device — 121 descriptions, the sound, the tracks — in about a quarter of a
+second.
+
+Two tests reach a real device and are skipped unless asked for, both reading only (the panel's
+selects the instrument's track):
+
+```
+SLOOP_PORT="Melodee FM-1" cargo test --features snapshot --bin rocktamed-edit -- --ignored sloop
+```
+
+`the_sloop_panel_on_a_real_device` draws the panel into `target/sloop_panel.png`.
+
 ## The sidecar
 
 The MMD format has no place for a SoundFont or a plugin, and a module saved by Rocktamed has to
@@ -304,6 +341,7 @@ sf2 05 0 12 /Users/me/fonts/Piano.sf2
 tone 05 -6 4400 2 1 4 2 1 30 60 0 0 0 20 40 0
 vst3 06
 midi 07 3 IAC Driver Bus 1
+sloop 08 1 Melodee FM-1
 color 3 2
 ```
 
