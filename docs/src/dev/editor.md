@@ -227,8 +227,13 @@ top left and the controls are centred; the controls' own wells — knob tracks, 
 lists — are drawn in the theme's extreme background, near black or white, so they stand off the
 tint. The column scrolls when the window is short. **Panic**, under it, silences everything at once. The keyboard along the bottom of the
 window plays the instrument. Knobs turn by dragging up and down, or take a number typed under
-them. Changes are heard as soon as the mouse is let go: the stream is reopened then, not on every
-frame of a drag, which would stutter. A tone that is all defaults is not written; otherwise the
+them. A SoundFont's gain, patch, tuning, velocity curve, reverb and chorus reach its synth as
+they are moved, while a song plays too: each synth is the editor's, kept across streams, and takes
+them through its lock. Until 2026-11-21 they waited for the stream to reopen, which a playing song
+never let happen, so the gain seemed to do nothing against a song — measured note for note, a
+SoundFont at 0 dB was as loud as Lorelie's own samples all along. What the player itself holds,
+an instrument's volume and transposition, needs the stream reopened: that happens once the mouse
+is let go and nothing plays, not on every frame of a drag, which would stutter. A tone that is all defaults is not written; otherwise the
 sidecar has a `tone` line for the slot. Reverb and chorus are each slot's own, since each slot has
 its own synth.
 
