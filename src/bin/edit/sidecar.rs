@@ -49,6 +49,9 @@ pub struct Sidecar {
     pub colors: BTreeMap<usize, u8>,
     /// By slot: how a SoundFont instrument plays beyond its patch, where it is not the default.
     pub tones: BTreeMap<usize, Tone>,
+    /// How many milliseconds earlier the take (`song.med.take.wav`) is mixed in: a recording
+    /// lags the song by the way out and back in. Written as `take <ms>`, when not 0.
+    pub take_offset: i32,
 }
 
 pub use rocktamed::tone::Tone;
@@ -181,6 +184,11 @@ impl Sidecar {
                         out.dests.insert(slot, Dest::Vst3);
                     }
                 }
+                Some("take") => {
+                    if let Some(Ok(ms)) = words.next().map(str::parse::<i32>) {
+                        out.take_offset = ms.clamp(-2000, 2000);
+                    }
+                }
                 Some("color") => {
                     if let (Some(Ok(track)), Some(Ok(color))) =
                         (words.next().map(str::parse), words.next().map(str::parse))
@@ -223,6 +231,9 @@ impl Sidecar {
         }
         for (track, color) in &self.colors {
             out += &format!("color {track} {color}\n");
+        }
+        if self.take_offset != 0 {
+            out += &format!("take {}\n", self.take_offset);
         }
         out
     }
@@ -296,6 +307,7 @@ mod tests {
             },
         );
         sidecar.colors.insert(3, 2);
+        sidecar.take_offset = 12;
         sidecar.tones.insert(
             4,
             Tone {
@@ -312,7 +324,7 @@ mod tests {
         let text = sidecar.format();
         assert_eq!(
             text,
-            "sf2 05 8 12 /fonts/Grand Piano.sf2\nmidi 07 - IAC Driver Bus 1\nmidi 08 3 Synth\nsloop 0A 2 Melodee FM-1\nvst3 3F\ntone 05 -6 4320 2 1 4 2 1 30 60 0 0 0 20 40 0\ncolor 3 2\n",
+            "sf2 05 8 12 /fonts/Grand Piano.sf2\nmidi 07 - IAC Driver Bus 1\nmidi 08 3 Synth\nsloop 0A 2 Melodee FM-1\nvst3 3F\ntone 05 -6 4320 2 1 4 2 1 30 60 0 0 0 20 40 0\ncolor 3 2\ntake 12\n",
             "slots as the tracker shows them"
         );
         assert_eq!(Sidecar::parse(&text), sidecar);

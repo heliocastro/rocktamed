@@ -340,6 +340,26 @@ them: a box laid its title beside its contents inside a row of boxes (a box now 
 them), and egui's built-in font has no ● either — the LIVE page's *rec*, and the tracker's toolbar
 marker for unsaved edits, which has read *edited* in plain text since.
 
+## Takes: recording an input into the song
+
+What a device plays — an FM-1, or anything on the MIDI cable — is in the room, not in the song's
+render. A **take** puts it there: **take** in the toolbar picks an audio input (every input the
+system has, the FM-1's own USB audio among them, or the system's default) and arms it. The next
+time the song plays from its start, the input is recorded alongside it; when playback stops, the
+take is written beside the song as `song.med.take.wav`, 16-bit stereo at the input's rate (a song
+not saved yet keeps it until its first save). Only a song played from its start records one, so the
+take and the render share time zero; started anywhere else, the status line says so.
+
+`rocktamed-render` mixes the take into what it writes — resampled to the render's rate when the
+input ran at another — unless given `--no-take`. A recording lags the song by the way out and back
+in (the MIDI out, the device, the input), so the take menu has an **offset** in milliseconds, kept
+in the sidecar as `take <ms>`, that mixes it that much earlier. It is not measured: set it by ear,
+or by lining up a hit in the render against the same hit in the take.
+
+Checked offline: a one-second tone written as a take at 48 kHz, mixed into a 44.1 kHz render of
+Lorelie, changes the render by exactly the tone (RMS 0.1767 against 0.1768) for that second and by
+nothing after it. The recording itself has not been heard through the FM-1 yet.
+
 ## The sidecar
 
 The MMD format has no place for a SoundFont or a plugin, and a module saved by Rocktamed has to
@@ -355,6 +375,7 @@ tone 05 -6 4400 2 1 4 2 1 30 60 0 0 0 20 40 0
 vst3 06
 midi 07 3 IAC Driver Bus 1
 sloop 08 1 Melodee FM-1
+take 25
 color 3 2
 ```
 

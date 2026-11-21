@@ -312,6 +312,11 @@ struct Editor {
     dests: std::collections::BTreeMap<usize, sidecar::Dest>,
     /// How each SoundFont instrument plays beyond its patch, from the sidecar.
     tones: std::collections::BTreeMap<usize, sidecar::Tone>,
+    /// How many milliseconds earlier the song's take is mixed in, from the sidecar.
+    take_offset: i32,
+    /// A take recorded before the song had a file: written beside it on its first save.
+    #[cfg(feature = "audio")]
+    unsaved_take: Option<(Vec<f32>, u32)>,
     /// What is playing is one block, looped, rather than the song.
     block_only: bool,
     /// Where in the play order the song starts: where it was last stopped, or the entry picked
@@ -365,6 +370,9 @@ impl Editor {
             colors: [None; 64],
             dests: Default::default(),
             tones: Default::default(),
+            take_offset: 0,
+            #[cfg(feature = "audio")]
+            unsaved_take: None,
             block_only: false,
             from: 0,
             sequence_seen: None,
@@ -509,6 +517,90 @@ impl Editor {
                 .filter_map(|(slot, _)| instruments.get(*slot).map(|i| i.midi_channel))
                 .filter(|c| (1..=16).contains(c))
                 .fold(0, |all, c| all | 1 << (c - 1));
+        }
+    }
+
+    /// Write a take beside the song, or hold it until the song has a file.
+    #[cfg(feature = "audio")]
+    fn keep_take(&mut self, (samples, rate): (Vec<f32>, u32)) {
+        let seconds = samples.len() as f32 / 2.0 / rate as f32;
+        if self.path.is_empty() {
+            self.unsaved_take = Some((samples, rate));
+            self.status =
+                format!("take recorded ({seconds:.1}s): save the song to keep it beside it");
+            return;
+        }
+        let path = rocktamed::take::path(&self.path);
+        match std::fs::write(&path, rocktamed::wav::stereo_16(&samples, rate)) {
+            Ok(()) => {
+                self.status = format!(
+                    "take recorded: {} ({seconds:.1}s at {rate} Hz)",
+                    path.display()
+                )
+            }
+            Err(e) => self.status = format!("cannot keep the take: {e}"),
+        }
+    }
+
+    /// The take menu, for the toolbar: the input to record from, arming it, and the offset the
+    /// take is mixed in at. The inputs are read again each time it is opened.
+    #[cfg(feature = "audio")]
+    fn take_menu(&mut self, ui: &mut egui::Ui) {
+        let recording = self.transport.is_recording();
+        let label = if recording {
+            egui::RichText::new("REC take").color(ui.visuals().error_fg_color)
+        } else if self.transport.take_armed {
+            egui::RichText::new("take armed").color(ui.visuals().warn_fg_color)
+        } else {
+            egui::RichText::new("take")
+        };
+        let mut picked = None;
+        let mut armed = self.transport.take_armed;
+        let mut offset = self.take_offset;
+        ui.menu_button(label, |ui| {
+            ui.label("Record an input while the song plays from its start; it is kept beside the song as a take, and rocktamed-render mixes it in.");
+            ui.checkbox(&mut armed, "armed: the next play from the start records");
+            ui.separator();
+            ui.label("input");
+            let (_, inputs) = transport::devices();
+            if ui
+                .selectable_label(self.transport.take_input.is_none(), "system default")
+                .clicked()
+            {
+                picked = Some(None);
+            }
+            for device in inputs {
+                let on = self.transport.take_input.as_deref() == Some(device.id.as_str());
+                if ui
+                    .selectable_label(on, &device.name)
+                    .on_hover_text(&device.id)
+                    .clicked()
+                {
+                    picked = Some(Some(device.id));
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("offset");
+                ui.add(egui::DragValue::new(&mut offset).range(-2000..=2000).suffix(" ms"))
+                    .on_hover_text("how much earlier the take is mixed in: a recording lags the song by the way out and back in");
+            });
+            if !self.path.is_empty() {
+                let path = rocktamed::take::path(&self.path);
+                match std::fs::metadata(&path) {
+                    Ok(meta) => ui.label(format!("take: {} ({} KiB)", path.display(), meta.len() / 1024)),
+                    Err(_) => ui.label("no take yet"),
+                };
+            }
+        });
+        if let Some(input) = picked {
+            self.transport.take_input = input;
+            self.settings.take_input = self.transport.take_input.clone();
+            self.remember();
+        }
+        self.transport.take_armed = armed;
+        if offset != self.take_offset {
+            self.take_offset = offset;
         }
     }
 
@@ -1180,7 +1272,12 @@ impl Editor {
             Play::Song | Play::Beginning => self.transport.play(self.module.clone(), self.from),
         };
         match started {
-            Ok(()) => self.block_only = play == Play::Block,
+            Ok(()) => {
+                self.block_only = play == Play::Block;
+                if self.transport.take_armed && !self.transport.is_recording() {
+                    self.status = "the take records only a song played from its start: shift-space plays from there".into();
+                }
+            }
             Err(e) => self.status = format!("cannot play: {e}"),
         }
     }
@@ -1527,6 +1624,7 @@ impl Editor {
             self.transport
                 .set_level(self.settings.output.unwrap_or(OUTPUT) as f32);
             self.transport.output = self.settings.audio_output.clone();
+            self.transport.take_input = self.settings.take_input.clone();
             if self.transport.missing() {
                 self.status =
                     "the audio output picked last time is not there: playing on the default".into();
@@ -1646,6 +1744,7 @@ impl Editor {
         };
         self.dests = sidecar.dests;
         self.tones = sidecar.tones;
+        self.take_offset = sidecar.take_offset;
         self.colors = [None; 64];
         for (track, color) in sidecar.colors {
             self.colors[track] = Some(color % TRACK_COLORS.len() as u8);
@@ -1656,6 +1755,7 @@ impl Editor {
         sidecar::Sidecar {
             dests: self.dests.clone(),
             tones: self.tones.clone(),
+            take_offset: self.take_offset,
             colors: self
                 .colors
                 .iter()
@@ -1704,6 +1804,10 @@ impl Editor {
             Ok(()) => {
                 self.saved = Some(self.applied);
                 self.status = format!("saved {}", self.path);
+                #[cfg(feature = "audio")]
+                if let Some(take) = self.unsaved_take.take() {
+                    self.keep_take(take);
+                }
             }
             Err(e) => self.status = format!("cannot save: {e}"),
         }
@@ -2263,6 +2367,9 @@ impl eframe::App for Editor {
         #[cfg(feature = "audio")]
         {
             use std::sync::atomic::Ordering::Relaxed;
+            if let Some(take) = self.transport.recorded.take() {
+                self.keep_take(take);
+            }
             let live = &self.transport.live;
             live.slot.store(self.instrument, Relaxed);
             self.transport
@@ -2438,6 +2545,7 @@ impl eframe::App for Editor {
                     }
                     ui.checkbox(&mut self.follow, "follow");
                     self.output_picker(ui);
+                    self.take_menu(ui);
                     let mut db = self.settings.output.unwrap_or(OUTPUT);
                     if ui
                         .add(
