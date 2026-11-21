@@ -39,7 +39,9 @@ sf2 = ["dep:oxisynth"]
 snapshot = ["gui", "audio", "sf2", "midi-output", "dep:egui_kittest"]
 # MIDI input in the editor, to play the current instrument from a keyboard. midir (MIT) wraps
 # CoreMIDI, ALSA and WinMM.
-midi-input = ["dep:midir"]
+# Built with it, MIDI output comes too: the same crate, and a build that could take a keyboard
+# but not reach a device on the same machine surprised the first person to look for one.
+midi-input = ["dep:midir", "midi-output"]
 # MIDI instruments played by a device on a MIDI output port, through midir (MIT), as the MIDI
 # keyboard comes in. See PLAN.md, Phase 7.
 midi-output = ["audio", "dep:midir"]
