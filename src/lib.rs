@@ -17,6 +17,7 @@ pub mod replay;
 #[cfg(feature = "sf2")]
 pub mod sf2;
 pub mod sloop;
+pub mod take;
 pub mod tone;
 #[cfg(feature = "vst3")]
 pub mod vst3;

@@ -422,8 +422,11 @@ result is handed over for testing before step 2 starts.
    - **Tracks and LIVE pages — done:** the mixer strips, and the transport, sections, fill,
      master and meters, from the LIVE state polled eight times a second; drawn from the FM-1 and
      looked at.
-   - **audio take:** record an input while the song plays, saved beside the song, mixed into
-     `rocktamed-render`.
+   - **audio take — done:** an input recorded while the song plays from its start, written as
+     `song.med.take.wav`, mixed into `rocktamed-render` (resampled, at the sidecar's offset; `--no-take`
+     leaves it out). Checked offline with a known tone; not yet recorded through the FM-1 by ear.
+     Not done: the offset is set by hand, not measured; the editor does not play the take back;
+     the input's thread grows its buffer as it goes (marked `ponytail:`).
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per
    MIDI channel" left over from Phase 6 step 4), the patch picker, and its window. Saving a
    plugin's state with the song comes here. Until then the one loaded plugin plays every slot set

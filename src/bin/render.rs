@@ -13,7 +13,8 @@
 //!
 //! The output format follows the extension. WAV needs nothing but the standard library; FLAC is
 //! behind the optional `flac` feature. `--loop` plays the song round again at its end, as the
-//! original player does, which is what a render compared against a recording of it wants. `--sf2`
+//! original player does, which is what a render compared against a recording of it wants. A take
+//! recorded in the editor beside the song (`song.med.take.wav`) is mixed in unless `--no-take`. `--sf2`
 //! plays the song's MIDI instruments with a SoundFont, `--vst3` with a VST3 instrument plugin and `--clap` with a CLAP one.
 
 use std::process::ExitCode;
@@ -25,7 +26,8 @@ const RATE: u32 = 44_100;
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let looping = args.iter().any(|a| a == "--loop");
-    args.retain(|a| a != "--loop");
+    let no_take = args.iter().any(|a| a == "--no-take");
+    args.retain(|a| a != "--loop" && a != "--no-take");
     let mut option = |name: &str| match args.iter().position(|a| a == name) {
         Some(at) if at + 1 < args.len() => {
             let path = args.remove(at + 1);
@@ -44,7 +46,7 @@ fn main() -> ExitCode {
     };
     let [input, output, rest @ ..] = args.as_slice() else {
         eprintln!(
-            "usage: rocktamed-render <module> <out.wav|out.flac|out.mid> [seconds] [--loop] [--sf2 font.sf2 | --vst3 synth.vst3 | --clap synth.clap]"
+            "usage: rocktamed-render <module> <out.wav|out.flac|out.mid> [seconds] [--loop] [--no-take] [--sf2 font.sf2 | --vst3 synth.vst3 | --clap synth.clap]"
         );
         return ExitCode::FAILURE;
     };
@@ -81,22 +83,22 @@ fn main() -> ExitCode {
         ))
     } else if let Some(plugin) = &clap {
         match with_clap(plugin, &mut player, &mut samples) {
-            Ok(()) => encode(output, &samples),
+            Ok(()) => encode(output, &with_take(input, no_take, samples)),
             Err(e) => Err(format!("{plugin}: {e}")),
         }
     } else if let Some(plugin) = &plugin {
         match with_plugin(plugin, &mut player, &mut samples) {
-            Ok(()) => encode(output, &samples),
+            Ok(()) => encode(output, &with_take(input, no_take, samples)),
             Err(e) => Err(format!("{plugin}: {e}")),
         }
     } else if let Some(font) = &font {
         match with_font(font, &mut player, &mut samples) {
-            Ok(()) => encode(output, &samples),
+            Ok(()) => encode(output, &with_take(input, no_take, samples)),
             Err(e) => Err(format!("{font}: {e}")),
         }
     } else {
         player.render(&mut samples);
-        encode(output, &samples)
+        encode(output, &with_take(input, no_take, samples))
     };
     let encoded = match encoded {
         Ok(bytes) => bytes,
@@ -148,6 +150,37 @@ fn with_clap(path: &str, player: &mut Player, out: &mut [f32]) -> Result<(), Str
 #[cfg(not(feature = "clap"))]
 fn with_clap(_: &str, _: &mut Player, _: &mut [f32]) -> Result<(), String> {
     Err("built without CLAP support: rebuild with --features clap".into())
+}
+
+/// The render with the song's take mixed in, when it has one beside it (`song.med.take.wav`) and
+/// `--no-take` was not given, at the offset its sidecar keeps: a `take <ms>` line.
+fn with_take(input: &str, no_take: bool, mut samples: Vec<f32>) -> Vec<f32> {
+    let path = rocktamed::take::path(input);
+    if no_take || !path.exists() {
+        return samples;
+    }
+    let offset = std::fs::read_to_string(format!("{input}.instruments"))
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|l| l.strip_prefix("take ")?.trim().parse::<i32>().ok())
+        })
+        .unwrap_or(0);
+    match std::fs::read(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| rocktamed::take::load(&bytes, RATE))
+    {
+        Ok(take) => {
+            rocktamed::take::mix(&mut samples, &take, RATE, offset);
+            eprintln!(
+                "mixed in {} ({:.1}s, offset {offset} ms)",
+                path.display(),
+                take.len() as f32 / 2.0 / RATE as f32
+            );
+        }
+        Err(e) => eprintln!("{}: {e}; rendered without it", path.display()),
+    }
+    samples
 }
 
 /// Pick the format from the file extension.

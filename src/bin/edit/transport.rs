@@ -223,6 +223,15 @@ pub struct Transport {
     /// The output picked, as cpal's device id (`coreaudio:…`, `alsa:…`); none follows the
     /// system's default, read again each time a stream opens.
     pub output: Option<String>,
+    /// The input a take is recorded from, by the same kind of id (none: the system's default),
+    /// and whether the next song played from its start records one.
+    pub take_input: Option<String>,
+    pub take_armed: bool,
+    /// The input stream while it records, and what it has: the samples as the device gives them,
+    /// its channels and its rate.
+    input: Option<Recording>,
+    /// A take the last stop finished, stereo, with its rate: the editor's to write.
+    pub recorded: Option<(Vec<f32>, u32)>,
 }
 
 /// An audio device as the picker lists it.
@@ -320,7 +329,61 @@ impl Transport {
         unpack(self.head.load(Ordering::Relaxed))
     }
 
+    /// A take is being recorded.
+    pub fn is_recording(&self) -> bool {
+        self.input.is_some()
+    }
+
+    /// The input a take records from: the one picked, or the system's default input.
+    fn input_device(&self) -> Option<cpal::Device> {
+        let picked = self.take_input.as_ref().and_then(|id| {
+            let id: cpal::DeviceId = id.parse().ok()?;
+            cpal::host_from_id(id.host()).ok()?.device_by_id(&id)
+        });
+        picked.or_else(|| cpal::default_host().default_input_device())
+    }
+
+    /// Start recording a take, beside a song stream about to start.
+    fn record(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let device = self.input_device().ok_or("no audio input device")?;
+        let config = device.default_input_config()?;
+        let (channels, rate) = (config.channels(), config.sample_rate());
+        let samples = Arc::new(std::sync::Mutex::new(Vec::<f32>::new()));
+        let filling = Arc::clone(&samples);
+        let stream = device.build_input_stream(
+            config.into(),
+            move |data: &[f32], _| {
+                // The editor takes the lock only once the stream is gone, so this one never
+                // waits. ponytail: grows the buffer on the input's thread; a ring and a writer
+                // thread if a long take ever drops audio.
+                if let Ok(mut samples) = filling.try_lock() {
+                    samples.extend_from_slice(data);
+                }
+            },
+            |e| eprintln!("input stream error: {e}"),
+            None,
+        )?;
+        stream.play()?;
+        self.input = Some(Recording {
+            _stream: stream,
+            samples,
+            channels,
+            rate,
+        });
+        Ok(())
+    }
+
     pub fn stop(&mut self) {
+        if let Some(recording) = self.input.take() {
+            let rate = recording.rate;
+            let channels = recording.channels as usize;
+            drop(recording._stream);
+            let samples =
+                std::mem::take(&mut *recording.samples.lock().unwrap_or_else(|e| e.into_inner()));
+            if !samples.is_empty() {
+                self.recorded = Some((rocktamed::take::stereo(&samples, channels), rate));
+            }
+        }
         // A device keeps sounding what the player no longer plays.
         #[cfg(feature = "midi-output")]
         if self.stream.is_some() {
@@ -484,11 +547,24 @@ impl Transport {
             None,
         )?;
 
+        // A take records only a song played from its start, so it and the render share time
+        // zero; started just before the output, so the two begin together.
+        if song && block.is_none() && from == 0 && self.take_armed {
+            self.record()?;
+        }
         stream.play()?;
         self.stream = Some(stream);
         self.song = song;
         Ok(())
     }
+}
+
+/// A take being recorded.
+struct Recording {
+    _stream: cpal::Stream,
+    samples: Arc<std::sync::Mutex<Vec<f32>>>,
+    channels: u16,
+    rate: u32,
 }
 
 /// Everything the MIDI instruments play through, for one buffer: the SoundFonts and the plugin,

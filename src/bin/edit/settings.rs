@@ -29,6 +29,8 @@ pub struct Settings {
     pub recent_fonts: Vec<String>,
     /// The output level in dB, when it has been moved from the editor's default.
     pub output: Option<i8>,
+    /// The input takes are recorded from, by cpal device id; none is the system's default input.
+    pub take_input: Option<String>,
 }
 
 impl Settings {
@@ -48,6 +50,7 @@ impl Settings {
                 Some(("recent-sf2", path)) if settings.recent_fonts.len() < RECENT => {
                     settings.recent_fonts.push(path.to_string())
                 }
+                Some(("take-input", id)) => settings.take_input = Some(id.to_string()),
                 Some(("output", db)) => {
                     settings.output = db.parse::<i8>().ok().map(|db| db.clamp(-24, 24))
                 }
@@ -79,6 +82,9 @@ impl Settings {
         }
         if let Some(db) = self.output {
             out += &format!("output {db}\n");
+        }
+        if let Some(id) = &self.take_input {
+            out += &format!("take-input {id}\n");
         }
         out
     }
@@ -145,6 +151,7 @@ mod tests {
         settings.audio_output_name = Some("MacBook Pro Speakers".into());
         settings.font_opened("/fonts/Activate.sf2");
         settings.output = Some(-3);
+        settings.take_input = Some("coreaudio:AppleUSBAudioEngine:Felucca:1".into());
         assert_eq!(Settings::parse(&settings.format()), settings);
     }
 
