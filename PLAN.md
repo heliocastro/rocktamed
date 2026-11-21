@@ -402,6 +402,24 @@ result is handed over for testing before step 2 starts.
    thread per port and never touches CoreMIDI or ALSA. Checked end to end on macOS through a
    virtual port: the bytes arrive as sent. Not done: MIDI dumps (system exclusive) are not sent;
    messages are not timestamped, so they lead the audio by the output latency.
+3b. **FM-1 SLOOP instrument (asked for 2026-11-21, before step 4).** The M-VAVE FM-1 running
+   [SLOOP](https://github.com/isod89/sloop-fm1) (GPL-3.0) is a four-track groovebox whose editor
+   protocol is SysEx over its USB-MIDI port, self-describing (`INFO`, `DESC`, `DUMP`, pushes). The
+   instrument copies SLOOP's web editor's **Sound**, **Tracks** and **LIVE** pages (chosen by the
+   user; the sequencer, FM6 and drum-synth editors are later), plays the song's notes on the SLOOP
+   track's MIDI channel, and records an audio input — the FM-1's own USB audio, or any — as a take
+   in time with the song, mixed into the render. In steps:
+   - **protocol — done:** `rocktamed::sloop`, standard library only: frames, 14-bit values,
+     requests, and the replies and pushes read. Checked against an FM-1 running SLOOP 2.8.5
+     (protocol 12; 12 engines, 71 track parameters, 50 globals): the tests parse replies captured
+     from it. Taken from SLOOP's `web/EDITOR_PROTOCOL.md` (published documentation) where the
+     capture does not cover it; the LIVE state's layout is the capture's, one byte shorter than
+     the document says.
+   - **link and Sound page:** one request at a time on a thread of its own, `WATCH` and `PING`,
+     parameters described by the device and grouped as its pages.
+   - **Tracks and LIVE pages.**
+   - **audio take:** record an input while the song plays, saved beside the song, mixed into
+     `rocktamed-render`.
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per
    MIDI channel" left over from Phase 6 step 4), the patch picker, and its window. Saving a
    plugin's state with the song comes here. Until then the one loaded plugin plays every slot set
