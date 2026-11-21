@@ -489,7 +489,7 @@ picture and compared against the one kept in `tests/snapshots/`; one that no lon
 the test and leaves a `.diff.png` and a `.new.png` beside it (ignored by git). `UPDATE_SNAPSHOTS=1`
 in front of the command writes the new picture where the old one no longer matches — after
 looking at it. It is a feature rather than a dev-dependency, so a plain `cargo test` builds none of
-it. So far: the SoundFont instrument's panel, every box switched on, playing the library's tiny
+it; [Dependencies](dependencies.md) has why it is here and how it is kept out of the way. So far: the SoundFont instrument's panel, every box switched on, playing the library's tiny
 test font (`sf2::tiny_font`), since `assets/` is not in the repository. Narrowing its boxes by
 forty points fails it on 48 655 pixels.
 
