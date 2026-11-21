@@ -35,6 +35,10 @@ pub enum Dest {
     /// A MIDI instrument played by a device on a MIDI output port, by the port's name, with the
     /// bank selected before each program change when there is one: MED sends none.
     Device { port: String, bank: Option<u8> },
+    /// A MIDI instrument played by one of the four tracks of an FM-1 running SLOOP, on the port
+    /// by its name: track 0..2 a synth part, 3 the drums. Its channel is the one SLOOP gives
+    /// that track; its sound is the device's, edited from the instrument window.
+    Sloop { port: String, track: u8 },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -160,6 +164,18 @@ impl Sidecar {
                     };
                     out.dests.insert(slot, Dest::Device { port, bank });
                 }
+                Some("sloop") => {
+                    let (Some(slot), Some(Ok(track))) =
+                        (slot(words.next()), words.next().map(str::parse::<u8>))
+                    else {
+                        continue;
+                    };
+                    let port = words.collect::<Vec<_>>().join(" ");
+                    if port.is_empty() || track > 3 {
+                        continue;
+                    }
+                    out.dests.insert(slot, Dest::Sloop { port, track });
+                }
                 Some("vst3") => {
                     if let Some(slot) = slot(words.next()) {
                         out.dests.insert(slot, Dest::Vst3);
@@ -190,6 +206,9 @@ impl Sidecar {
                     program,
                 } => out += &format!("sf2 {:02X} {bank} {program} {path}\n", slot + 1),
                 Dest::Vst3 => out += &format!("vst3 {:02X}\n", slot + 1),
+                Dest::Sloop { port, track } => {
+                    out += &format!("sloop {:02X} {track} {port}\n", slot + 1)
+                }
                 Dest::Device { port, bank } => {
                     let bank = bank.map_or("-".to_string(), |b| b.to_string());
                     out += &format!("midi {:02X} {bank} {port}\n", slot + 1)
@@ -256,6 +275,13 @@ mod tests {
         );
         sidecar.dests.insert(62, Dest::Vst3);
         sidecar.dests.insert(
+            9,
+            Dest::Sloop {
+                port: "Melodee FM-1".into(),
+                track: 2,
+            },
+        );
+        sidecar.dests.insert(
             6,
             Dest::Device {
                 port: "IAC Driver Bus 1".into(),
@@ -286,7 +312,7 @@ mod tests {
         let text = sidecar.format();
         assert_eq!(
             text,
-            "sf2 05 8 12 /fonts/Grand Piano.sf2\nmidi 07 - IAC Driver Bus 1\nmidi 08 3 Synth\nvst3 3F\ntone 05 -6 4320 2 1 4 2 1 30 60 0 0 0 20 40 0\ncolor 3 2\n",
+            "sf2 05 8 12 /fonts/Grand Piano.sf2\nmidi 07 - IAC Driver Bus 1\nmidi 08 3 Synth\nsloop 0A 2 Melodee FM-1\nvst3 3F\ntone 05 -6 4320 2 1 4 2 1 30 60 0 0 0 20 40 0\ncolor 3 2\n",
             "slots as the tracker shows them"
         );
         assert_eq!(Sidecar::parse(&text), sidecar);
