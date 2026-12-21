@@ -478,7 +478,7 @@ justify here. `rocktamed-play` still plays on the default.
 already was: the slot's sample before and after, beside the module's parts. Two slots never share
 a plugin instance: each gets its own, which costs memory and never steals a voice.
 
-## MIDI 2.0 — investigated, not started (2026-12-21)
+## MIDI 2.0 — step 1 of 3 done (2026-12-21)
 
 Asked for: MIDI 2.0 as the standard for every MIDI operation. What stands in the way, and what it
 would buy, from the dependencies in `Cargo.lock` and one search:
@@ -510,6 +510,20 @@ If taken up, in this order, each on its own: a UMP type and the MIDI 1.0 ↔ 2.0
 the corpus round trip; MIDI 2.0 input through CoreMIDI for velocity and per-note pitch bend; CLAP's
 MIDI 2.0 events. Devices, VST3, SoundFonts and the Standard MIDI File stay MIDI 1.0 until
 something on the other end speaks 2.0.
+
+**Step 1, the UMP type and the translation — done (2026-12-21).** `rocktamed::ump`, standard
+library only: MIDI 1.0 messages to MIDI 2.0 Protocol packets on a group and back — channel voice
+messages as type 4, system messages as type 1, a dump as type 3 packets of six bytes. Value
+scaling is M2-115-U v1.0.2's min-center-max (§3.3.1, §3.4.1), read from the document and checked
+against its tables 6 and 7; every 7-, 14- and 16-bit value comes back from 16 and 32 bits. The
+packet layout is M2-104-UM's from memory, **not read**, and the two note rules (a velocity-zero
+note-on becomes a note-off at `0x8000`; a note-on never comes back at 0) are from Microsoft's
+Windows MIDI Services notes, which cite it. Stateless: bank select and RPN/NRPN stay
+controllers. `cargo run --release --example ump_roundtrip -- <folder>` turns each module's slots
+into MIDI instruments and sends 30 s of its stream there and back: over the 41 modules of `mods/`
+that parse, 29,521 messages — note-ons, controllers, program changes, channel pressure, pitch
+bends — came back as sent, except 11,048 velocity-zero note-ons, back as the note-offs they mean.
+Not yet run over `tracks/`, which is not on this machine. Nothing uses it yet: step 2 will.
 
 ## Documentation
 

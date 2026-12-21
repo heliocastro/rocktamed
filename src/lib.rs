@@ -19,6 +19,7 @@ pub mod sf2;
 pub mod sloop;
 pub mod take;
 pub mod tone;
+pub mod ump;
 #[cfg(feature = "vst3")]
 pub mod vst3;
 pub mod wav;
