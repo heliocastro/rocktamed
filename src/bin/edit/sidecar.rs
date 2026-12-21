@@ -13,7 +13,7 @@
 //! ```text
 //! sf2 05 0 12 /Users/me/fonts/Piano.sf2
 //! tone 05 -6 4400 2 1 4 2 1 30 60 0 0 0 20 40 0
-//! vst3 06
+//! vst3 06 /Library/Audio/Plug-Ins/VST3/Synth.vst3
 //! midi 07 - IAC Driver Bus 1
 //! color 3 2
 //! ```
@@ -30,8 +30,10 @@ pub enum Dest {
     /// A SoundFont instrument: the slot plays this font's patch at `bank` and `program`. It is
     /// not a MIDI instrument, has no channel, and in the module is an empty slot.
     Font { path: String, bank: u8, program: u8 },
-    /// A MIDI instrument played by the VST3 plugin loaded in the editor.
-    Vst3,
+    /// A MIDI instrument played by an instance of the VST3 plugin at `path`, its own: two slots
+    /// never share one. Empty for a sidecar from before slots had a plugin each, written as a
+    /// bare `vst3 <slot>`; such a slot plays the plugin the editor last picked.
+    Vst3 { path: String },
     /// A MIDI instrument played by a device on a MIDI output port, by the port's name, with the
     /// bank selected before each program change when there is one: MED sends none.
     Device { port: String, bank: Option<u8> },
@@ -181,7 +183,8 @@ impl Sidecar {
                 }
                 Some("vst3") => {
                     if let Some(slot) = slot(words.next()) {
-                        out.dests.insert(slot, Dest::Vst3);
+                        let path = words.collect::<Vec<_>>().join(" ");
+                        out.dests.insert(slot, Dest::Vst3 { path });
                     }
                 }
                 Some("take") => {
@@ -213,7 +216,10 @@ impl Sidecar {
                     bank,
                     program,
                 } => out += &format!("sf2 {:02X} {bank} {program} {path}\n", slot + 1),
-                Dest::Vst3 => out += &format!("vst3 {:02X}\n", slot + 1),
+                Dest::Vst3 { path } if path.is_empty() => {
+                    out += &format!("vst3 {:02X}\n", slot + 1)
+                }
+                Dest::Vst3 { path } => out += &format!("vst3 {:02X} {path}\n", slot + 1),
                 Dest::Sloop { port, track } => {
                     out += &format!("sloop {:02X} {track} {port}\n", slot + 1)
                 }
@@ -284,7 +290,18 @@ mod tests {
                 program: 12,
             },
         );
-        sidecar.dests.insert(62, Dest::Vst3);
+        sidecar.dests.insert(
+            62,
+            Dest::Vst3 {
+                path: "/Plug-Ins/Mini V3.vst3".into(),
+            },
+        );
+        sidecar.dests.insert(
+            61,
+            Dest::Vst3 {
+                path: String::new(),
+            },
+        );
         sidecar.dests.insert(
             9,
             Dest::Sloop {
@@ -324,7 +341,7 @@ mod tests {
         let text = sidecar.format();
         assert_eq!(
             text,
-            "sf2 05 8 12 /fonts/Grand Piano.sf2\nmidi 07 - IAC Driver Bus 1\nmidi 08 3 Synth\nsloop 0A 2 Melodee FM-1\nvst3 3F\ntone 05 -6 4320 2 1 4 2 1 30 60 0 0 0 20 40 0\ncolor 3 2\ntake 12\n",
+            "sf2 05 8 12 /fonts/Grand Piano.sf2\nmidi 07 - IAC Driver Bus 1\nmidi 08 3 Synth\nsloop 0A 2 Melodee FM-1\nvst3 3E\nvst3 3F /Plug-Ins/Mini V3.vst3\ntone 05 -6 4320 2 1 4 2 1 30 60 0 0 0 20 40 0\ncolor 3 2\ntake 12\n",
             "slots as the tracker shows them"
         );
         assert_eq!(Sidecar::parse(&text), sidecar);

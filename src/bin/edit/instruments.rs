@@ -722,7 +722,7 @@ impl Editor {
                     let what = match sample {
                         _ if settings.is_midi() => {
                             let via = match self.dests.get(&i) {
-                                Some(Dest::Vst3) => "vst",
+                                Some(Dest::Vst3 { .. }) => "vst",
                                 Some(Dest::Device { .. }) => "dev",
                                 Some(Dest::Sloop { .. }) => "fm1",
                                 _ => "midi",
@@ -1100,7 +1100,7 @@ impl Editor {
         }
 
         let kind = match self.dests.get(&slot) {
-            Some(Dest::Vst3) => Kind::Vst3,
+            Some(Dest::Vst3 { .. }) => Kind::Vst3,
             Some(Dest::Device { .. }) => Kind::Device,
             Some(Dest::Sloop { .. }) => Kind::Sloop,
             _ => Kind::Nothing,
@@ -1128,7 +1128,13 @@ impl Editor {
         if picked != kind {
             match picked {
                 Kind::Nothing => self.set_dest(slot, None),
-                Kind::Vst3 => self.set_dest(slot, Some(Dest::Vst3)),
+                // The plugin picked last, until another is picked for this slot.
+                Kind::Vst3 => self.set_dest(
+                    slot,
+                    Some(Dest::Vst3 {
+                        path: self.settings.vst3.clone().unwrap_or_default(),
+                    }),
+                ),
                 Kind::Device => self.set_dest(
                     slot,
                     Some(Dest::Device {
@@ -1181,10 +1187,9 @@ impl Editor {
                     ));
                 }
             }
-            Some(Dest::Vst3) => {
+            Some(Dest::Vst3 { .. }) => {
                 #[cfg(feature = "vst3")]
-                self.plugin_panel(ui);
-                ui.label("One plugin plays every VST3 slot, until each gets its own.");
+                self.plugin_panel(ui, slot);
                 self.preset_number(ui, slot);
             }
             _ => {

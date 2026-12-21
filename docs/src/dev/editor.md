@@ -259,7 +259,7 @@ slot uses. What is on the other end of the channel is picked in the instrument w
 *plays through*:
 
 - **nothing** — the notes go nowhere, as from an Amiga with nothing on its serial port.
-- **VST3** — the loaded plugin (below). One plugin plays every VST3 slot for now.
+- **VST3** — a plugin of the slot's own (below): two slots never share an instance.
 - **MIDI device** — a device on a MIDI output port: a synth on a cable, a hardware module, or
   another program listening on a virtual port (macOS's IAC bus, say). Built with `midi-output`,
   which `midi-input` brings with it: the same crate, and a build that took a keyboard but could
@@ -385,7 +385,7 @@ slot plays through, and the track colours are saved beside the song, in
 ```text
 sf2 05 0 12 /Users/me/fonts/Piano.sf2
 tone 05 -6 4400 2 1 4 2 1 30 60 0 0 0 20 40 0
-vst3 06
+vst3 06 /Library/Audio/Plug-Ins/VST3/Mini V3.vst3
 midi 07 3 IAC Driver Bus 1
 sloop 08 1 Melodee FM-1
 take 25
@@ -395,6 +395,7 @@ color 3 2
 It is written with the module and read when the song opens; a song with nothing to keep there has
 no such file, and an old one is removed. A font's path is kept absolute, so the song finds it from
 anywhere on the same machine. The first form of `sf2` lines, with no program, is no longer read.
+A bare `vst3 06`, from before each slot had a plugin of its own, plays the plugin picked last.
 
 Offline, the renderer still plays a song's MIDI instruments through one font, by channel:
 
@@ -417,26 +418,28 @@ loaded it just by being loaded and unloaded. Arturia's Wurli V2 leaves a run-loo
 that fires once it is gone, and it crashed the editor twice before the scan moved out. The
 editor keeps whatever the helper listed before any crash. The list is kept in `vst3-cache`
 beside the settings file and read back at start, so a scan runs once. *rescan* makes it again
-after new plugins are installed. The list then picks one, which loads
+after new plugins are installed. The list then picks the slot's plugin, which loads
 at the output device's rate, on the main thread, as VST3 requires of everything but processing.
 It was loaded on a thread of its own at first, and Arturia's ARP 2600 V3 then flooded the main
 run loop with timers and callbacks until the editor never drew another frame: JUCE plugins take
 whichever thread initialises them for their message thread. Loading blocks the window for a
-second or so, after a frame that says so. Once it has loaded, it plays every MIDI instrument
-set to *VST3* in the song, and the keyboard's notes on them. *editor* opens the plugin's own
-window, which is where a plugin like Arturia's chooses its sound. The plugin is remembered in the
-settings file and loaded again at start.
+second or so, after a frame that says so. Each VST3 slot gets an instance of its own, the same
+plugin in two slots included, loaded one after the other when a song opens; it plays the slot's
+MIDI channel, and the keyboard's notes on the slot. Two slots on one channel each hear both, as
+any two instruments on one channel do. *editor* opens the slot's plugin's own window, which is
+where a plugin like Arturia's chooses its sound; one window is open at a time. The slot's plugin is
+kept in the sidecar; the one picked last, in the settings file, is what a slot newly set to *VST3*
+starts with.
 
-The plugin is kept loaded across play and stop, and silenced (all notes off, all sound off, every
+A plugin is kept loaded across play and stop, and silenced (all notes off, all sound off, every
 channel) each time a stream starts on it. It runs in the audio callback, behind a lock its window
 also takes. The callback only ever tries that lock. A buffer the window holds it for goes out
 without the plugin, and its messages wait for the next buffer, so a note-off is late at worst,
 never missing. Timing comes from the player's own frame count, so a skipped buffer does not put
 the plugin out of time.
 
-Not yet: a plugin per MIDI channel (one plays them all), saving the sound chosen in the plugin's
-window with the song, and running plugins in a separate process so one that crashes cannot take
-the editor down. The same playback works offline:
+Not yet: a patch picker, saving the sound chosen in the plugin's window with the song, and
+running plugins in a separate process so one that crashes cannot take the editor down. The same playback works offline:
 
 ```
 cargo run --release --features vst3 --bin rocktamed-render -- song.med out.wav 60 --vst3 "/Library/Audio/Plug-Ins/VST3/Mini V3.vst3"
@@ -538,7 +541,7 @@ machine's own setting, read again each time playback starts, so changing it in t
 settings takes effect on the next play. Below it are every output device there is: on macOS the
 CoreAudio devices Audio MIDI Setup lists, aggregate and multi-output devices and virtual ones like
 BlackHole included, and on Linux ALSA's. The inputs are listed under them, greyed: nothing records
-yet. Picking a device reopens a running stream on it, and reloads a VST3 plugin at its rate.
+yet. Picking a device reopens a running stream on it, and reloads the VST3 plugins at its rate.
 
 **level**, beside it, is how loud the editor plays, in dB, +6 by default and remembered once
 moved. The mixer plays at the original's level, and that is quiet next to music on a Mac: over 76
