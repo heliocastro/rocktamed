@@ -208,6 +208,48 @@ pub fn preset_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// System exclusive messages — a song's MIDI dumps — waiting for the plugin, kept in storage
+/// made once so that queueing one allocates nothing on the audio thread.
+struct Dumps {
+    /// Frame, then where its bytes start and how many there are in `bytes`.
+    at: Vec<(u64, usize, usize)>,
+    bytes: Vec<u8>,
+}
+
+/// Dumps kept between the player's pass and the plugin's, and their bytes in all: more in one
+/// piece are dropped rather than allocated for on the audio thread.
+const DUMPS: usize = 64;
+const DUMP_BYTES: usize = 64 * 1024;
+
+impl Dumps {
+    fn new() -> Self {
+        Dumps {
+            at: Vec::with_capacity(DUMPS),
+            bytes: Vec::with_capacity(DUMP_BYTES),
+        }
+    }
+
+    /// Queue `message` whole, `F0` to `F7`: Osirus took a Virus parameter change so and ignored
+    /// it without them. False when it does not fit.
+    fn push(&mut self, frame: u64, message: &[u8]) -> bool {
+        if self.at.len() == DUMPS || self.bytes.len() + message.len() > DUMP_BYTES {
+            return false;
+        }
+        self.at.push((frame, self.bytes.len(), message.len()));
+        self.bytes.extend_from_slice(message);
+        true
+    }
+
+    /// Hand every waiting dump to `send`, in order, and empty the queue.
+    fn drain(&mut self, mut send: impl FnMut(u64, &[u8])) {
+        for &(frame, start, len) in &self.at {
+            send(frame, &self.bytes[start..start + len]);
+        }
+        self.at.clear();
+        self.bytes.clear();
+    }
+}
+
 /// Every note off and every sound off, on all sixteen channels, at `frame`, in place of what was
 /// waiting: `events` keeps its capacity, so this allocates nothing on the audio thread.
 fn silence(events: &mut Vec<(u64, [u8; 3], u8)>, frame: u64) {
@@ -224,6 +266,7 @@ pub struct Synth {
     stop: Arc<AtomicBool>,
     buffers: AudioBuffers,
     events: Vec<(u64, [u8; 3], u8)>,
+    dumps: Dumps,
     /// Frames played since [`Synth::reset`]: where the next piece starts in the player's count.
     frame: u64,
     /// The MIDI channels this plugin plays, one bit each.
@@ -241,6 +284,7 @@ impl Synth {
             stop: Arc::new(AtomicBool::new(false)),
             buffers: AudioBuffers::new(0, 2, SCRATCH, rate as f64),
             events: Vec::with_capacity(EVENTS),
+            dumps: Dumps::new(),
             frame: 0,
             channels: 0xFFFF,
         })
@@ -255,6 +299,7 @@ impl Synth {
     /// all sixteen channels, sent with the next piece.
     pub fn reset(&mut self) {
         self.frame = 0;
+        self.dumps.drain(|_, _| {});
         silence(&mut self.events, 0);
     }
 
@@ -287,6 +332,14 @@ impl Voice for Synth {
             let Ok(mut plugin) = self.plugin.try_lock() else {
                 continue;
             };
+            // Dumps before the notes of the same piece: a dump sets a sound up for what follows.
+            self.dumps.drain(|frame, bytes| {
+                let offset = frame.saturating_sub(start).min(frames as u64 - 1);
+                // ponytail: vst3-host takes a dump as an owned Vec, so each one allocates here,
+                // on the audio thread. Dumps are rare; a pool of buffers handed back by the
+                // plugin would need vst3-host to give them back.
+                let _ = plugin.send_sysex_at(bytes.to_vec(), offset as i32);
+            });
             for (frame, bytes, len) in self.events.drain(..) {
                 if let Some(event) = MidiEvent::from_midi_bytes(&bytes[..len as usize]) {
                     // A message held over from a piece the UI had the plugin for goes in at the
@@ -320,6 +373,11 @@ impl Voice for Synth {
 
 impl MidiSink for Synth {
     fn event(&mut self, frame: u64, message: &[u8]) {
+        // A MIDI dump goes to the plugin whole, whichever channels it plays, as down a cable.
+        if message.first() == Some(&0xF0) {
+            self.dumps.push(frame, message);
+            return;
+        }
         if self.events.len() < EVENTS && crate::midi::on(self.channels, message) {
             let mut bytes = [0u8; 3];
             let len = message.len().min(3);
@@ -332,6 +390,37 @@ impl MidiSink for Synth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dumps_wait_whole_and_in_order_until_drained() {
+        let mut dumps = Dumps::new();
+        assert!(dumps.push(3, &[0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7]));
+        assert!(dumps.push(9, &[0xF0, 0x41, 0xF7]));
+        let mut sent = Vec::new();
+        dumps.drain(|frame, bytes| sent.push((frame, bytes.to_vec())));
+        assert_eq!(
+            sent,
+            [
+                (3, vec![0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7]),
+                (9, vec![0xF0, 0x41, 0xF7]),
+            ]
+        );
+        let mut again = 0;
+        dumps.drain(|_, _| again += 1);
+        assert_eq!(again, 0, "drained");
+    }
+
+    #[test]
+    fn dumps_that_do_not_fit_are_dropped_without_growing() {
+        let mut dumps = Dumps::new();
+        assert!(!dumps.push(0, &vec![0xF0; DUMP_BYTES + 1]), "too long");
+        for frame in 0..DUMPS as u64 {
+            assert!(dumps.push(frame, &[0xF0, 0xF7]));
+        }
+        assert!(!dumps.push(0, &[0xF0, 0xF7]), "too many");
+        assert_eq!(dumps.at.capacity(), DUMPS);
+        assert_eq!(dumps.bytes.capacity(), DUMP_BYTES);
+    }
 
     #[test]
     fn silencing_replaces_what_waits_with_every_note_and_sound_off() {
