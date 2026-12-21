@@ -15,7 +15,8 @@
 //! the plugin, and its messages wait for the next one rather than being lost, so a note-off is
 //! late at worst, never missing.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use vst3_host::audio::AudioBuffers;
@@ -89,8 +90,138 @@ pub fn instruments() -> Vec<PluginInfo> {
     found
 }
 
+/// A sound a plugin can be set to: one of the programs it lists itself (VST3's `IUnitInfo`), or a
+/// `.vstpreset` file installed for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Patch {
+    Program { unit: i32, index: i32, name: String },
+    File { path: PathBuf, name: String },
+}
+
+impl Patch {
+    pub fn name(&self) -> &str {
+        match self {
+            Patch::Program { name, .. } | Patch::File { name, .. } => name,
+        }
+    }
+}
+
+/// Every patch of `plugin`: its own programs first, in its order, then its preset files, by
+/// name. Named after their unit when more than one unit has programs. On the main thread.
+pub fn patches(plugin: &Plugin) -> Vec<Patch> {
+    let units: Vec<_> = plugin
+        .get_units()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|u| !u.programs.is_empty())
+        .collect();
+    let mut out = Vec::new();
+    for unit in &units {
+        for (index, program) in unit.programs.iter().enumerate() {
+            let name = if units.len() > 1 {
+                format!("{} / {program}", unit.name)
+            } else {
+                program.clone()
+            };
+            out.push(Patch::Program {
+                unit: unit.id,
+                index: index as i32,
+                name,
+            });
+        }
+    }
+    let info = plugin.info();
+    for dir in preset_dirs(&info.vendor, &info.name) {
+        for path in preset_files(&dir) {
+            let name = path
+                .strip_prefix(&dir)
+                .unwrap_or(&path)
+                .with_extension("")
+                .to_string_lossy()
+                .into_owned();
+            out.push(Patch::File { path, name });
+        }
+    }
+    out
+}
+
+/// Set `plugin` to `patch`. On the main thread.
+pub fn select(plugin: &mut Plugin, patch: &Patch) -> Result<(), String> {
+    match patch {
+        Patch::Program { unit, index, .. } => plugin.select_program(*unit, *index),
+        Patch::File { path, .. } => plugin.load_vstpreset(path),
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Where a plugin's `.vstpreset` files are installed, user's first, per Steinberg's published
+/// VST3 documentation ("Preset Locations"), not checked against every host: a folder per
+/// vendor, then per plugin. On macOS the user's folder was seen holding Steinberg's plugins so.
+pub fn preset_dirs(vendor: &str, name: &str) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut roots = Vec::new();
+    if cfg!(target_os = "macos") {
+        roots.extend(home.map(|h| h.join("Library/Audio/Presets")));
+        roots.push(PathBuf::from("/Library/Audio/Presets"));
+    } else if cfg!(windows) {
+        roots.extend(
+            std::env::var_os("USERPROFILE")
+                .map(|h| PathBuf::from(h).join("Documents/VST3 Presets")),
+        );
+        roots
+            .extend(std::env::var_os("PROGRAMDATA").map(|d| PathBuf::from(d).join("VST3 Presets")));
+    } else {
+        roots.extend(home.map(|h| h.join(".vst3/presets")));
+        roots.push(PathBuf::from("/usr/share/vst3/presets"));
+        roots.push(PathBuf::from("/usr/local/share/vst3/presets"));
+    }
+    roots
+        .into_iter()
+        .map(|root| root.join(vendor).join(name))
+        .collect()
+}
+
+/// The `.vstpreset` files under `dir`, sorted, a few folders deep at most: presets are filed by
+/// category, and a deeper tree is not a preset folder.
+pub fn preset_files(dir: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < 4 {
+                    walk(&path, depth + 1, out);
+                }
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("vstpreset"))
+            {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, 0, &mut out);
+    out.sort();
+    out
+}
+
+/// Every note off and every sound off, on all sixteen channels, at `frame`, in place of what was
+/// waiting: `events` keeps its capacity, so this allocates nothing on the audio thread.
+fn silence(events: &mut Vec<(u64, [u8; 3], u8)>, frame: u64) {
+    events.clear();
+    for channel in 0..16u8 {
+        events.push((frame, [0xB0 | channel, 123, 0], 3));
+        events.push((frame, [0xB0 | channel, 120, 0], 3));
+    }
+}
+
 pub struct Synth {
     plugin: Arc<Mutex<Plugin>>,
+    /// Set by the UI to silence the plugin at its next piece; see [`Synth::stopper`].
+    stop: Arc<AtomicBool>,
     buffers: AudioBuffers,
     events: Vec<(u64, [u8; 3], u8)>,
     /// Frames played since [`Synth::reset`]: where the next piece starts in the player's count.
@@ -107,6 +238,7 @@ impl Synth {
         plugin.start_processing().map_err(|e| e.to_string())?;
         Ok(Synth {
             plugin: Arc::new(Mutex::new(plugin)),
+            stop: Arc::new(AtomicBool::new(false)),
             buffers: AudioBuffers::new(0, 2, SCRATCH, rate as f64),
             events: Vec::with_capacity(EVENTS),
             frame: 0,
@@ -122,12 +254,14 @@ impl Synth {
     /// Silence the plugin before a new player starts on it: every note off, every sound off, on
     /// all sixteen channels, sent with the next piece.
     pub fn reset(&mut self) {
-        self.events.clear();
         self.frame = 0;
-        for channel in 0..16u8 {
-            self.events.push((0, [0xB0 | channel, 123, 0], 3));
-            self.events.push((0, [0xB0 | channel, 120, 0], 3));
-        }
+        silence(&mut self.events, 0);
+    }
+
+    /// A switch the UI sets to silence the plugin while it plays, without taking the lock the
+    /// audio thread renders under: the next piece starts with every note and sound off.
+    pub fn stopper(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
     }
 
     /// The plugin, for its editor window.
@@ -143,6 +277,9 @@ impl Synth {
 
 impl Voice for Synth {
     fn play(&mut self, piece: &mut [f32]) {
+        if self.stop.swap(false, Ordering::Relaxed) {
+            silence(&mut self.events, self.frame);
+        }
         for piece in piece.chunks_mut(SCRATCH * 2) {
             let start = self.frame;
             let frames = piece.len() / 2;
@@ -195,6 +332,55 @@ impl MidiSink for Synth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silencing_replaces_what_waits_with_every_note_and_sound_off() {
+        let mut events = Vec::with_capacity(EVENTS);
+        events.push((5, [0x90, 60, 100], 3));
+        silence(&mut events, 7);
+        assert_eq!(events.len(), 32, "two messages on each of sixteen channels");
+        assert!(
+            events.iter().all(|(frame, ..)| *frame == 7),
+            "at the frame given"
+        );
+        assert_eq!(events[0].1, [0xB0, 123, 0], "all notes off");
+        assert_eq!(events[31].1, [0xBF, 120, 0], "all sound off, channel 16");
+    }
+
+    #[test]
+    fn preset_files_are_found_by_category_and_sorted() {
+        let dir = std::env::temp_dir().join(format!("rocktamed-presets-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Bass/Deep")).unwrap();
+        for file in [
+            "Pad.vstpreset",
+            "Bass/Sub.VSTPRESET",
+            "Bass/Deep/Low.vstpreset",
+            "notes.txt",
+        ] {
+            std::fs::write(dir.join(file), b"").unwrap();
+        }
+        let found = preset_files(&dir);
+        std::fs::remove_dir_all(&dir).ok();
+        let found: Vec<_> = found
+            .iter()
+            .map(|p| p.strip_prefix(&dir).unwrap())
+            .collect();
+        assert_eq!(
+            found,
+            [
+                Path::new("Bass/Deep/Low.vstpreset"),
+                Path::new("Bass/Sub.VSTPRESET"),
+                Path::new("Pad.vstpreset"),
+            ]
+        );
+    }
+
+    #[test]
+    fn preset_folders_are_by_vendor_then_plugin() {
+        let dirs = preset_dirs("Arturia", "Mini V3");
+        assert!(!dirs.is_empty());
+        assert!(dirs.iter().all(|d| d.ends_with("Arturia/Mini V3")));
+    }
 
     #[test]
     fn a_scan_line_survives_the_round_trip() {

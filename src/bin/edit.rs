@@ -120,6 +120,12 @@ struct Loaded {
     /// The plugin itself, for its window, kept apart from the synth so the UI never takes the
     /// lock the audio thread renders under.
     handle: std::sync::Arc<std::sync::Mutex<rocktamed::vst3::Plugin>>,
+    /// Silences the plugin at its next buffer: see `rocktamed::vst3::Synth::stopper`.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Its programs and preset files, read when it loads and again on *reread*.
+    patches: Vec<rocktamed::vst3::Patch>,
+    /// The patch picked here last, into `patches`; the plugin's own window may have moved on.
+    patch: Option<usize>,
 }
 
 /// A loaded SoundFont, with its presets listed once rather than every frame.
@@ -1104,12 +1110,21 @@ impl Editor {
                         .file_stem()
                         .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
                     self.status = format!("{name} plays instrument {:02X}", slot + 1);
+                    let handle = synth.plugin();
+                    // No stream has the plugin yet, so the lock is free.
+                    let patches = handle
+                        .lock()
+                        .map(|p| rocktamed::vst3::patches(&p))
+                        .unwrap_or_default();
                     let loaded = Loaded {
-                        handle: synth.plugin(),
+                        stop: synth.stopper(),
+                        handle,
                         synth: std::sync::Arc::new(std::sync::Mutex::new(synth)),
                         path,
                         name,
                         rate,
+                        patches,
+                        patch: None,
                     };
                     self.plugins.loaded.insert(slot, loaded);
                     self.idle();
@@ -1194,29 +1209,159 @@ impl Editor {
             {
                 ui.spinner();
             }
-            let handle = self
-                .plugins
-                .loaded
-                .get(&slot)
-                .map(|l| std::sync::Arc::clone(&l.handle));
-            if let Some(plugin) = handle {
+        });
+        if self.plugins.loaded.contains_key(&slot) {
+            self.plugin_controls(ui, slot);
+        }
+    }
+
+    /// A loaded slot's plugin: its window, a stop for its sound, and its patches to browse.
+    #[cfg(feature = "vst3")]
+    fn plugin_controls(&mut self, ui: &mut egui::Ui, slot: usize) {
+        let Some(loaded) = self.plugins.loaded.get(&slot) else {
+            return;
+        };
+        let handle = std::sync::Arc::clone(&loaded.handle);
+        let stop = std::sync::Arc::clone(&loaded.stop);
+        let open = self
+            .plugins
+            .window
+            .as_ref()
+            .is_some_and(|(s, _)| *s == slot);
+        ui.horizontal(|ui| {
+            if open {
                 if ui
-                    .button("editor")
-                    .on_hover_text("open the plugin's own window, to choose its sound")
+                    .button("close GUI")
+                    .on_hover_text("close the plugin's own window")
                     .clicked()
                 {
-                    // One plugin window at a time: another slot's closes.
                     if let Some((_, mut window)) = self.plugins.window.take() {
                         window.close();
                     }
-                    let mut window = rocktamed::vst3::PluginWindow::new(plugin);
-                    match window.open() {
-                        Ok(()) => self.plugins.window = Some((slot, window)),
-                        Err(e) => self.status = format!("cannot open the editor: {e}"),
-                    }
+                }
+            } else if ui
+                .button("open GUI")
+                .on_hover_text("open the plugin's own window, to shape its sound")
+                .clicked()
+            {
+                // One plugin window at a time: another slot's closes.
+                if let Some((_, mut window)) = self.plugins.window.take() {
+                    window.close();
+                }
+                let mut window = rocktamed::vst3::PluginWindow::new(handle.clone());
+                match window.open() {
+                    Ok(()) => self.plugins.window = Some((slot, window)),
+                    Err(e) => self.status = format!("cannot open the plugin's window: {e}"),
                 }
             }
+            if ui
+                .button("stop sound")
+                .on_hover_text("every note off and every sound off, on all sixteen channels")
+                .clicked()
+            {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                // With no stream running the plugin is not processing: the switch waits for
+                // the next one, which resets it anyway.
+                self.status = format!("instrument {:02X} silenced", slot + 1);
+            }
         });
+
+        let Some(loaded) = self.plugins.loaded.get(&slot) else {
+            return;
+        };
+        let count = loaded.patches.len();
+        let mut picked = None;
+        let mut reread = false;
+        ui.horizontal(|ui| {
+            ui.label("patch");
+            if count == 0 {
+                ui.label(
+                    egui::RichText::new("it lists no programs and has no preset files").weak(),
+                );
+            } else {
+                let at = loaded.patch;
+                if ui
+                    .add_enabled(at.is_some_and(|i| i > 0), egui::Button::new("◀"))
+                    .on_hover_text("previous patch")
+                    .clicked()
+                {
+                    picked = at.map(|i| i - 1);
+                }
+                let current = at
+                    .and_then(|i| loaded.patches.get(i))
+                    .map_or("—", |p| p.name());
+                egui::ComboBox::from_id_salt(("vst3 patch", slot))
+                    .width(220.0)
+                    .height(400.0)
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for (i, patch) in loaded.patches.iter().enumerate() {
+                            let file = matches!(patch, rocktamed::vst3::Patch::File { .. });
+                            let label = if file {
+                                format!("{} (file)", patch.name())
+                            } else {
+                                patch.name().to_string()
+                            };
+                            if ui.selectable_label(at == Some(i), label).clicked() {
+                                picked = Some(i);
+                            }
+                        }
+                    });
+                if ui
+                    .add_enabled(at.is_none_or(|i| i + 1 < count), egui::Button::new("▶"))
+                    .on_hover_text("next patch")
+                    .clicked()
+                {
+                    picked = Some(at.map_or(0, |i| i + 1));
+                }
+                ui.label(egui::RichText::new(format!("{count}")).weak());
+            }
+            if ui
+                .small_button("reread")
+                .on_hover_text("ask the plugin for its programs and look for preset files again")
+                .clicked()
+            {
+                reread = true;
+            }
+        });
+        if reread {
+            // The audio thread only tries this lock: a buffer meanwhile goes without it.
+            let patches = handle
+                .lock()
+                .map(|p| rocktamed::vst3::patches(&p))
+                .unwrap_or_default();
+            if let Some(loaded) = self.plugins.loaded.get_mut(&slot) {
+                loaded.patch = None;
+                loaded.patches = patches;
+            }
+        }
+        if let Some(index) = picked {
+            self.pick_patch(slot, index);
+        }
+    }
+
+    /// Set a slot's plugin to one of its patches.
+    #[cfg(feature = "vst3")]
+    fn pick_patch(&mut self, slot: usize, index: usize) {
+        let Some(loaded) = self.plugins.loaded.get_mut(&slot) else {
+            return;
+        };
+        let Some(patch) = loaded.patches.get(index).cloned() else {
+            return;
+        };
+        // The audio thread only tries this lock: a buffer meanwhile goes without the plugin.
+        let result = loaded
+            .handle
+            .lock()
+            .map_err(|e| e.to_string())
+            .and_then(|mut plugin| rocktamed::vst3::select(&mut plugin, &patch));
+        match result {
+            Ok(()) => {
+                loaded.patch = Some(index);
+                self.status = format!("instrument {:02X}: {}", slot + 1, patch.name());
+            }
+            Err(e) => self.status = format!("cannot set {}: {e}", patch.name()),
+        }
     }
 
     /// The first slot with neither a sample nor a MIDI channel, 0-based.
