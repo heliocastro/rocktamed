@@ -19,7 +19,7 @@ pub struct Settings {
     /// Most recent first.
     pub recent: Vec<String>,
     pub midi_input: Option<String>,
-    /// The VST3 instrument last loaded, by path.
+    /// The VST3 instrument last picked for a slot, by path: what a slot newly set to VST3 plays.
     pub vst3: Option<String>,
     /// The audio output picked, by cpal device id; none is the system default.
     pub audio_output: Option<String>,
