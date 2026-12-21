@@ -449,6 +449,12 @@ result is handed over for testing before step 2 starts.
      atomic switch the audio thread reads, never its lock. Checked on Osirus and JE8086: both
      load and list their one program, *default*, and no files, so stepping through several
      programs has not been seen on a real plugin. The patch picked is not kept with the song.
+     A MIDI program change does not reach either: VST3 has no program-change event, vst3-host
+     routes one to a `kIsProgramChange` parameter, neither plugin has one, and neither maps
+     controller 130; a note rendered after programs none, 0, 5 and 20 was identical to the bit.
+     Both are hardware emulators that take their hardware's SysEx, which VST3 carries as a data
+     event and vst3-host can send, but `vst3::Synth` passes on three-byte messages only, so the
+     song's MIDI dumps (`10`) never reach a plugin. Open.
    - **state saved with the song** — the plugin's component and controller state beside it.
 
 **Plugin scan comes with it, not before.** Scanning (`--scan-vst3` run out of process, already
@@ -466,6 +472,39 @@ justify here. `rocktamed-play` still plays on the default.
 **Settled in step 1.** Sample edits are in the undo history, one step each, as loading a sample
 already was: the slot's sample before and after, beside the module's parts. Two slots never share
 a plugin instance: each gets its own, which costs memory and never steals a voice.
+
+## MIDI 2.0 — investigated, not started (2026-12-21)
+
+Asked for: MIDI 2.0 as the standard for every MIDI operation. What stands in the way, and what it
+would buy, from the dependencies in `Cargo.lock` and one search:
+
+- **The reference stream stays MIDI 1.0.** `Player_midi` matches the original byte for byte, and
+  MED's data are MIDI 1.0 values (7-bit notes, velocities, controllers). MIDI 2.0 could only be an
+  encoding of that stream. If a Universal MIDI Packet (UMP) form became the one inside, the
+  upscaling from MIDI 1.0 has to undo exactly, or the byte-for-byte check is lost; a round-trip
+  test over the corpus's streams would hold it. The translation rules are in the MIDI
+  Association's UMP specification, not checked here.
+- **What it buys an original song: nothing.** Its values are 7-bit. The gain is at the edges: a
+  MIDI 2.0 keyboard's 16-bit velocity and per-note pitch bend, CLAP plugins, and MIDI 2.0
+  devices. None of the devices here speaks it (the FM-1 is a MIDI 1.0 USB device).
+- **Ports:** `midir` 0.11 is MIDI 1.0 only (`send(&[u8])`, input as `&[u8]`). On macOS the
+  `coremidi` 0.9.2 it brings in already offers `Protocol` and UMP `EventList`. On Linux, ALSA
+  has a UMP sequencer since kernel 6.5 and converts between MIDI 1.0 and 2.0 clients by itself
+  ([kernel docs](https://docs.kernel.org/6.5/sound/designs/midi-2.0.html)), so the MIDI 1.0
+  path keeps working there. The `alsa` crate's UMP support and Windows MIDI Services are not
+  looked at.
+- **Instruments:** VST3 takes no MIDI as such: vst3-host maps MIDI 1.0 bytes to events and
+  parameters, and VST3's own high resolution is note expression. CLAP has a MIDI 2.0 event
+  (`clap_event_midi2`, in `clack-common` 0.2). OxiSynth takes MIDI 1.0 values.
+- **Files:** `rocktamed-render` writes a MIDI 1.0 Standard MIDI File. A MIDI 2.0 clip file format
+  exists; not looked at.
+- **Libraries:** `midi2` and `midi20` are Rust UMP crates (licences not checked). A UMP word is
+  32 to 128 bits with a fixed layout, small enough to write on the standard library.
+
+If taken up, in this order, each on its own: a UMP type and the MIDI 1.0 ↔ 2.0 translation, with
+the corpus round trip; MIDI 2.0 input through CoreMIDI for velocity and per-note pitch bend; CLAP's
+MIDI 2.0 events. Devices, VST3, SoundFonts and the Standard MIDI File stay MIDI 1.0 until
+something on the other end speaks 2.0.
 
 ## Documentation
 

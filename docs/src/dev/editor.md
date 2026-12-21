@@ -447,6 +447,10 @@ Once a slot's plugin has loaded, the panel has:
   laid out so. Picking a program sets the plugin's program-change parameter; picking a file loads
   it as the plugin's state. Osirus and JE8086, the two plugins on the test machine, list a single
   program, *default*, and no files: they keep their presets in their own browser, in their window.
+  Nor does a MIDI program change (an instrument's *preset*) reach them: VST3 has no such event,
+  and vst3-host turns one into the root unit's `kIsProgramChange` parameter, which neither has;
+  their `IMidiMapping` maps no controller 130 either. Rendered after programs none, 0, 5 and 20,
+  a note came out identical to the bit on both (2026-12-21).
 
 A plugin is kept loaded across play and stop, and silenced (all notes off, all sound off, every
 channel) each time a stream starts on it. It runs in the audio callback, behind a lock its window
