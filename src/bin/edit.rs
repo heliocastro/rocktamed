@@ -1996,11 +1996,19 @@ fn read_module(path: &str) -> Result<Module, String> {
         .and_then(|raw| Module::parse(&raw).map_err(|e| e.to_string()))
 }
 
+/// The window title: the loaded file's name, then the song's own name when it has one.
 fn title(module: &Module, path: &str) -> String {
-    match (&module.name, path) {
-        (_, "") => "rocktamed".to_string(),
-        (Some(name), _) => format!("rocktamed — {name}"),
-        (None, path) => format!("rocktamed — {path}"),
+    let file = Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned());
+    match (
+        file,
+        module.name.as_deref().filter(|n| !n.trim().is_empty()),
+    ) {
+        (Some(file), Some(name)) => format!("rocktamed — {file} ({name})"),
+        (Some(file), None) => format!("rocktamed — {file}"),
+        (None, Some(name)) => format!("rocktamed — {name}"),
+        (None, None) => "rocktamed".to_string(),
     }
 }
 
@@ -2820,6 +2828,19 @@ mod tests {
         editor.module.blocks[editor.block]
             .note(line, track)
             .unwrap()
+    }
+
+    #[test]
+    fn title_names_the_loaded_file() {
+        let mut song = module(vec![]);
+        song.name = Some("unnamed".into());
+        assert_eq!(
+            title(&song, "/songs/tune.med"),
+            "rocktamed — tune.med (unnamed)"
+        );
+        song.name = None;
+        assert_eq!(title(&song, "/songs/tune.med"), "rocktamed — tune.med");
+        assert_eq!(title(&song, ""), "rocktamed");
     }
 
     #[test]
