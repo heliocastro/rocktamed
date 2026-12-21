@@ -426,10 +426,27 @@ whichever thread initialises them for their message thread. Loading blocks the w
 second or so, after a frame that says so. Each VST3 slot gets an instance of its own, the same
 plugin in two slots included, loaded one after the other when a song opens; it plays the slot's
 MIDI channel, and the keyboard's notes on the slot. Two slots on one channel each hear both, as
-any two instruments on one channel do. *editor* opens the slot's plugin's own window, which is
-where a plugin like Arturia's chooses its sound; one window is open at a time. The slot's plugin is
-kept in the sidecar; the one picked last, in the settings file, is what a slot newly set to *VST3*
-starts with.
+any two instruments on one channel do. The slot's plugin is kept in the sidecar; the one picked
+last, in the settings file, is what a slot newly set to *VST3* starts with.
+
+Once a slot's plugin has loaded, the panel has:
+
+- **open GUI / close GUI** — the plugin's own window, which is where a plugin like Arturia's
+  shapes its sound. One is open at a time: opening another slot's closes it.
+- **stop sound** — every note off and every sound off, on all sixteen channels, at the plugin's
+  next buffer. It flips a switch the audio thread reads, so it never waits on the lock the plugin
+  renders under.
+- **patch** — the plugin's patches, browsed with ◀ and ▶ or picked from the list. They are read
+  when the plugin loads, and again with *reread*: first the programs the plugin lists itself
+  (VST3's `IUnitInfo`, named after their unit when more than one unit has programs), then the
+  `.vstpreset` files installed for it, marked *(file)*. Those are looked for, a few folders deep,
+  where Steinberg's published VST3 documentation puts them, a folder per vendor then per plugin:
+  `~/Library/Audio/Presets` and `/Library/Audio/Presets` on macOS, `~/.vst3/presets`,
+  `/usr/share/vst3/presets` and `/usr/local/share/vst3/presets` on Linux, `Documents/VST3
+  Presets` and `%PROGRAMDATA%/VST3 Presets` on Windows. Only the macOS user folder has been seen
+  laid out so. Picking a program sets the plugin's program-change parameter; picking a file loads
+  it as the plugin's state. Osirus and JE8086, the two plugins on the test machine, list a single
+  program, *default*, and no files: they keep their presets in their own browser, in their window.
 
 A plugin is kept loaded across play and stop, and silenced (all notes off, all sound off, every
 channel) each time a stream starts on it. It runs in the audio callback, behind a lock its window
@@ -438,7 +455,7 @@ without the plugin, and its messages wait for the next buffer, so a note-off is 
 never missing. Timing comes from the player's own frame count, so a skipped buffer does not put
 the plugin out of time.
 
-Not yet: a patch picker, saving the sound chosen in the plugin's window with the song, and
+Not yet: saving the patch picked, or the sound shaped in the plugin's window, with the song, and
 running plugins in a separate process so one that crashes cannot take the editor down. The same playback works offline:
 
 ```

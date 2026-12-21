@@ -442,7 +442,13 @@ result is handed over for testing before step 2 starts.
      what failed so it is not retried every frame. One plugin window at a time, the slot's. A
      bare `vst3 <slot>` from an older sidecar plays the plugin picked last, which is also what a
      slot newly set to VST3 starts with. Not heard yet with two plugins at once.
-   - **the patch picker** — next: the plugin's own programs, through its unit/program lists.
+   - **the patch picker — done (2026-12-21).** The plugin's own programs (`IUnitInfo`) and the
+     `.vstpreset` files in the standard preset folders (from Steinberg's published documentation;
+     only the macOS user folder seen), browsed with ◀/▶ or a list, read on load and on *reread*;
+     the plugin's window opened and closed from the panel; *stop sound* silences it through an
+     atomic switch the audio thread reads, never its lock. Checked on Osirus and JE8086: both
+     load and list their one program, *default*, and no files, so stepping through several
+     programs has not been seen on a real plugin. The patch picked is not kept with the song.
    - **state saved with the song** — the plugin's component and controller state beside it.
 
 **Plugin scan comes with it, not before.** Scanning (`--scan-vst3` run out of process, already
@@ -516,7 +522,7 @@ can keep them. The player takes a mask of silenced tracks and
 mixes them at zero gain rather than skipping them, so they stay in time.
 
 **Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
-instruments, MIDI device) are in; step 4 has an instance per VST3 slot, and its patch picker is next. The list below is what was open before it.
+instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; saving the plugin's state with the song is next. The list below is what was open before it.
 
 Phase 5 is closed, and with it every phase but the verification Phase 3 still owes. Ranked.
 
