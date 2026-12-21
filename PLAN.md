@@ -453,8 +453,13 @@ result is handed over for testing before step 2 starts.
      routes one to a `kIsProgramChange` parameter, neither plugin has one, and neither maps
      controller 130; a note rendered after programs none, 0, 5 and 20 was identical to the bit.
      Both are hardware emulators that take their hardware's SysEx, which VST3 carries as a data
-     event and vst3-host can send, but `vst3::Synth` passes on three-byte messages only, so the
-     song's MIDI dumps (`10`) never reach a plugin. Open.
+     event. **SysEx to plugins — done (2026-12-21):** a song's MIDI dumps (`10`) reach every
+     VST3 plugin whole, `F0` to `F7`, whatever channels it plays, before the notes of the same
+     buffer. Checked on Osirus: a Virus parameter change (page A, parameter 40, filter cutoff, to
+     0; the layout from the Virus's published SysEx documentation) lowered a note's level from
+     0.00319 to 0.00258 RMS; the same bytes without `F0`/`F7` changed nothing, so the framing
+     stays. Queued in storage made once (64 dumps, 64 KiB a buffer); handing one to vst3-host
+     allocates, marked `ponytail:`. MIDI devices still do not send dumps.
    - **state saved with the song** — the plugin's component and controller state beside it.
 
 **Plugin scan comes with it, not before.** Scanning (`--scan-vst3` run out of process, already

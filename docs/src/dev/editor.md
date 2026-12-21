@@ -452,6 +452,11 @@ Once a slot's plugin has loaded, the panel has:
   their `IMidiMapping` maps no controller 130 either. Rendered after programs none, 0, 5 and 20,
   a note came out identical to the bit on both (2026-12-21).
 
+A song's MIDI dumps (`10`) do reach the plugins, whole, `F0` to `F7`, as VST3 data events: every
+VST3 plugin gets each one, whatever channels it plays, as every device on a cable would. Osirus
+took a Virus parameter change so, and ignored the same bytes without `F0` and `F7`. At most 64
+dumps and 64 KiB wait for one buffer; more are dropped.
+
 A plugin is kept loaded across play and stop, and silenced (all notes off, all sound off, every
 channel) each time a stream starts on it. It runs in the audio callback, behind a lock its window
 also takes. The callback only ever tries that lock. A buffer the window holds it for goes out
