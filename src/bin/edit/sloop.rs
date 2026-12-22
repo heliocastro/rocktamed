@@ -370,6 +370,37 @@ mod tests {
         );
     }
 
+    /// Pushes from the device reach the state with no port and no thread: `LIVE` sets what the
+    /// LIVE page draws, a track parameter is remembered, and TRACK_CHANGED asks for the tracks.
+    #[test]
+    fn live_and_track_pushes_reach_the_state() {
+        let state = Mutex::new(State::default());
+        let mut live = vec![0u8; 32];
+        live[0] = 1; // playing
+        live[2..4].copy_from_slice(&rocktamed::sloop::v14(142));
+        live[31] = 4; // master
+        let mut args = vec![0u8]; // the op byte
+        args.extend_from_slice(&live);
+        take(cmd::LIVE, &args, &state);
+        {
+            let state = state.lock().unwrap();
+            let live = state.live.as_ref().expect("the LIVE push was read");
+            assert!(live.playing);
+            assert_eq!(live.bpm, 142);
+            assert_eq!(live.master, 4);
+        }
+        let mut param = vec![2, 5];
+        param.extend_from_slice(&rocktamed::sloop::v14(256));
+        assert!(take(cmd::TRACK_PARAM, &param, &state).is_empty());
+        assert_eq!(state.lock().unwrap().track_params.get(&(2, 5)), Some(&256));
+        assert_eq!(
+            take(cmd::TRACK_CHANGED, &param, &state),
+            vec![request::tracks()],
+            "a track changed on the device: read them all again"
+        );
+        assert_eq!(state.lock().unwrap().track_params.get(&(2, 5)), Some(&256));
+    }
+
     /// The link's thread against a pretend device: requests go one at a time, a reply lets the
     /// next go, INFO brings every description and the sound, and a value set shows at once.
     #[test]
