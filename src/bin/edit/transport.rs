@@ -20,6 +20,9 @@ use std::sync::atomic::{
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rocktamed::limits::{LIVE, TAKE_SAMPLES as TAKE_MAX};
+#[cfg(any(feature = "sf2", feature = "vst3"))]
+use rocktamed::limits::{PENDING, SLOTS};
 use rocktamed::midi::{MidiSink, Voice};
 use rocktamed::mmd::Module;
 use rocktamed::replay::{Player, Playhead};
@@ -31,14 +34,6 @@ const IDLE: u64 = u64::MAX;
 /// the editor's octave (which a digit typed in the note column changes) moved it out from under
 /// the player.
 pub const C3_KEY: i16 = 48;
-
-/// Live notes the ring holds between two callbacks. A callback is a few milliseconds; nobody
-/// plays 256 notes in that.
-const LIVE: usize = 256;
-
-/// The most samples one take keeps: 128 MiB of `f32`, a little over five minutes of stereo at
-/// 48 kHz. Past it the input is dropped rather than growing the buffer without limit.
-const TAKE_MAX: usize = 32 * 1024 * 1024;
 
 /// Append `data` to `samples` until it holds `cap`, returning whether anything was dropped.
 fn extend_capped(samples: &mut Vec<f32>, data: &[f32], cap: usize) -> bool {
@@ -558,7 +553,7 @@ impl Transport {
                     #[cfg(feature = "vst3")]
                     let mut plugged: [Option<
                         std::sync::MutexGuard<rocktamed::vst3::Synth>,
-                    >; 64] =
+                    >; SLOTS] =
                         std::array::from_fn(|i| plugins.get(i).and_then(|p| p.try_lock().ok()));
                     #[cfg(feature = "vst3")]
                     let mut instances = plugged.each_mut().map(|g| g.as_deref_mut());
@@ -573,7 +568,8 @@ impl Transport {
                     #[cfg(feature = "sf2")]
                     let mut held: [Option<
                         std::sync::MutexGuard<rocktamed::sf2::Synth>,
-                    >; 64] = std::array::from_fn(|i| fonts.get(i).and_then(|f| f.try_lock().ok()));
+                    >; SLOTS] =
+                        std::array::from_fn(|i| fonts.get(i).and_then(|f| f.try_lock().ok()));
                     #[cfg(feature = "sf2")]
                     let mut synths = held.each_mut().map(|g| g.as_deref_mut());
                     #[cfg(feature = "sf2")]
@@ -661,12 +657,9 @@ struct Recording {
 }
 
 /// Messages one slot's voice could not take because the UI held its lock, kept for the next piece
-/// instead of being lost. Fixed capacity, so the audio thread never allocates and a burst past the
-/// cap drops and counts rather than growing. Only channel messages fit; a dump arriving while the
-/// lock is held is dropped.
-#[cfg(any(feature = "sf2", feature = "vst3"))]
-const PENDING: usize = 64;
-
+/// instead of being lost. Fixed capacity ([`PENDING`]), so the audio thread never allocates and a
+/// burst past the cap drops and counts rather than growing. Only channel messages fit; a dump
+/// arriving while the lock is held is dropped.
 #[cfg(any(feature = "sf2", feature = "vst3"))]
 struct Pending {
     queue: [(u64, [u8; 3], u8); PENDING],

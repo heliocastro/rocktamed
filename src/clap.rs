@@ -19,11 +19,7 @@ use clack_host::prelude::*;
 use crate::midi::MidiSink;
 use crate::replay::Player;
 
-/// The most frames the plugin is given at once. A longer buffer goes in several pieces.
-const SCRATCH: usize = 1024;
-/// Messages kept between the player's pass and the plugin's; more in one piece are dropped
-/// rather than allocated for on the audio thread.
-const EVENTS: usize = 1024;
+use crate::limits::{EVENTS, PIECE as SCRATCH};
 
 struct Host;
 

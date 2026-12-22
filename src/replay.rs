@@ -12,6 +12,7 @@
 //! leaves something open, the choice made here is marked `ponytail:` with what it would take to
 //! settle it.
 
+use crate::limits::{FLUSH, OUTBOX};
 use crate::midi::MidiSink;
 use crate::mmd::{Instrument, Module, Note, Sample, SampleData};
 
@@ -535,14 +536,6 @@ enum Advance {
     Loop,
     Stop,
 }
-
-/// Frames rendered between flushes of the MIDI outboxes. At most a couple of ticks, so a flush
-/// holds far fewer messages than [`OUTBOX`].
-const FLUSH: usize = 1024;
-
-/// Messages one outbox holds before a flush. Fixed capacity, so nothing here grows a heap buffer
-/// inside `render`; past the cap a message is dropped and counted in [`Player::midi_dropped`].
-const OUTBOX: usize = 256;
 
 /// A fixed-capacity FIFO of messages, for the audio thread to fill without allocating.
 struct Outbox<T: Copy + Default> {

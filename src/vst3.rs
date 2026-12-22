@@ -26,11 +26,7 @@ pub use vst3_host::{Plugin, PluginInfo, PluginWindow};
 use crate::midi::{MidiSink, Voice};
 use crate::replay::Player;
 
-/// The most frames the plugin is given at once. A longer buffer goes in several pieces.
-const SCRATCH: usize = 1024;
-/// Messages kept between the player's pass and the plugin's; more in one piece are dropped
-/// rather than allocated for on the audio thread.
-const EVENTS: usize = 1024;
+use crate::limits::{DUMPS, DUMP_BYTES, EVENTS, PIECE as SCRATCH};
 
 /// An installed instrument, as a scan reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,10 +212,7 @@ struct Dumps {
     bytes: Vec<u8>,
 }
 
-/// Dumps kept between the player's pass and the plugin's, and their bytes in all: more in one
-/// piece are dropped rather than allocated for on the audio thread.
-const DUMPS: usize = 64;
-const DUMP_BYTES: usize = 64 * 1024;
+// The dump queue's capacity is [`DUMPS`] entries and [`DUMP_BYTES`] bytes, both in `limits`.
 
 impl Dumps {
     fn new() -> Self {
