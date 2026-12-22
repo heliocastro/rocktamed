@@ -7,7 +7,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # The editor
 
 ```
-cargo run --features gui,audio --bin rocktamed-edit -- song.med
+cargo run --features gui,audio --bin rocktamed -- song.med
 ```
 
 The module is optional: without one the editor starts a new song. Names are edited where they are shown: the song's at the top of the left panel, the play
@@ -175,7 +175,7 @@ module in memory, and the module in memory is the thing the editor already owns.
 ## SoundFont instruments
 
 ```
-cargo run --release --features gui,audio,sf2 --bin rocktamed-edit -- song.med
+cargo run --release --features gui,audio,sf2 --bin rocktamed -- song.med
 ```
 
 A SoundFont instrument is a slot of its own kind, beside samples and MIDI: it plays a patch from
@@ -331,7 +331,7 @@ Two tests reach a real device and are skipped unless asked for, both reading onl
 selects the instrument's track):
 
 ```
-SLOOP_PORT="Melodee FM-1" cargo test --features snapshot --bin rocktamed-edit -- --ignored sloop
+SLOOP_PORT="Melodee FM-1" cargo test --features snapshot --bin rocktamed -- --ignored sloop
 ```
 
 `the_sloop_panel_on_a_real_device` draws the panel into `target/sloop_panel_<page>.png`, the page
@@ -406,7 +406,7 @@ cargo run --release --features sf2 --bin rocktamed-render -- song.med out.wav 60
 ## VST3 instruments
 
 ```
-cargo run --release --features gui,audio,sf2,midi-input,vst3 --bin rocktamed-edit -- song.med
+cargo run --release --features gui,audio,sf2,midi-input,vst3 --bin rocktamed -- song.med
 ```
 
 Built with `vst3`, the instrument panel has *scan VST3*. It finds the installed VST3
@@ -474,7 +474,7 @@ cargo run --release --features vst3 --bin rocktamed-render -- song.med out.wav 6
 ## Playing from a MIDI keyboard
 
 ```
-cargo run --release --features gui,audio,sf2,midi-input --bin rocktamed-edit -- song.med
+cargo run --release --features gui,audio,sf2,midi-input --bin rocktamed -- song.med
 ```
 
 The toolbar's *MIDI in* picker lists the MIDI inputs, and reads the list again each time it
@@ -619,7 +619,7 @@ their own beside the MIDI keyboard's, because each ring takes one writer.
 ## Snapshot tests
 
 ```
-cargo test --features snapshot --bin rocktamed-edit snapshot
+cargo test --features snapshot --bin rocktamed snapshot
 ```
 
 A panel is rendered with wgpu by [egui_kittest](https://crates.io/crates/egui_kittest) into a

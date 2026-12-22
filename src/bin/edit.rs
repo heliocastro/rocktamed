@@ -4,9 +4,9 @@
 
 //! The editor: a module viewer that can be typed into.
 //!
-//!     cargo run --features gui --bin rocktamed-edit -- song.med
-//!     cargo run --features gui,audio,sf2 --bin rocktamed-edit -- song.med
-//!     cargo run --features gui,audio,sf2,midi-input --bin rocktamed-edit -- song.med
+//!     cargo run --features gui --bin rocktamed -- song.med
+//!     cargo run --features gui,audio,sf2 --bin rocktamed -- song.med
+//!     cargo run --features gui,audio,sf2,midi-input --bin rocktamed -- song.med
 //!
 //! A tracker screen is a large grid of monospace cells redrawn every frame, which is what
 //! immediate mode is for. The grid, the block list and the instrument list between them exercise
@@ -3884,7 +3884,7 @@ mod tests {
 /// of layout shows up as a failing test with a `.diff.png` beside the picture, rather than on
 /// someone's screen. Rendered with wgpu by egui_kittest, behind the `snapshot` feature:
 ///
-///     cargo test --features snapshot --bin rocktamed-edit snapshot
+///     cargo test --features snapshot --bin rocktamed snapshot
 ///
 /// `UPDATE_SNAPSHOTS=1` in front writes new pictures where the old ones no longer match.
 #[cfg(all(test, feature = "snapshot"))]

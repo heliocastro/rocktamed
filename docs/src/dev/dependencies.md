@@ -34,7 +34,7 @@ that the SoundFont panel copies.
 ## egui_kittest, for snapshot tests
 
 ```
-cargo test --features snapshot --bin rocktamed-edit snapshot
+cargo test --features snapshot --bin rocktamed snapshot
 ```
 
 [egui_kittest](https://crates.io/crates/egui_kittest) is egui's own testing library. It runs a

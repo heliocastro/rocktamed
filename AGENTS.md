@@ -44,6 +44,7 @@ Rules any agent (or human) working in this repository must follow.
 | VST3 hosting (optional) | `vst3-host` | MIT |
 | Documentation | `mdbook` | MPL-2.0 |
 | VCS | `git` | GPL-2.0 |
+| Release publishing | `gh` (GitHub CLI) | MIT |
 
 No proprietary tool enters the pipeline. If a step needs a tool not listed here, add it to this
 table in the same commit that introduces it.
