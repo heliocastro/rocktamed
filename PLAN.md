@@ -625,7 +625,7 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
 
 ## Test material
 
-Modules live in `tracks/`, which is **excluded locally** through `.git/info/exclude` and must never
+Modules live in `tracks/`, which is **ignored by git** in `.gitignore` and must never
 be committed — they are copyrighted music, kept only to test against. 679 of them: `MMD3` ×674,
 `MMD1` ×4, `MMD2` ×1, with 10441 8-bit, 1628 16-bit, 94 synthetic or hybrid and 3 multi-octave
 instruments between them.
@@ -634,7 +634,7 @@ instruments between them.
 cargo run --release -q --example survey -- tracks
 ```
 
-SoundFonts to test against live in `assets/`, as `*.sf2`, **excluded locally** the same way and
+SoundFonts to test against live in `assets/`, as `*.sf2`, **ignored by git** the same way and
 for the same reason: test and checks only, never committed. Three so far, surveyed with
 `cargo run --release --features sf2 --example fonts`. `Activate.sf2` has five
 presets in bank 0 and loads as it is. `Trance.sf2` has eight, and one sample, `*Crash5`, that

@@ -15,3 +15,12 @@ emu/dh0/OctaMEDPlayer
 tests/snapshots/*.new.png
 tests/snapshots/*.diff.png
 tests/snapshots/*.old.png
+
+# Test material that is copyrighted or machine-local, never committed: modules, SoundFonts and
+# the agent skill bundles installed for the editor session.
+/tracks/
+/assets/
+/mods/
+/.agents/
+/.claude/
+/skills-lock.json
