@@ -13,8 +13,10 @@
 /// Where MIDI messages go.
 ///
 /// Called from inside [`crate::replay::Player::render`], so on the audio thread when the player
-/// is live: an implementation must not allocate, lock or do I/O in `event`.
-pub trait MidiSink: Send {
+/// is live: an implementation must not allocate, lock or do I/O in `event`, and a sink used there
+/// must itself be `Send`. The trait does not require it, because a CLAP plugin's instance is bound
+/// to the thread that made it and cannot honestly implement `Send`.
+pub trait MidiSink {
     /// One complete message — status byte and all, never running status — at `frame`, counted in
     /// output frames from the start of playback.
     fn event(&mut self, frame: u64, message: &[u8]);
