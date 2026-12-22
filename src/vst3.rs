@@ -328,24 +328,27 @@ impl Voice for Synth {
         for piece in piece.chunks_mut(SCRATCH * 2) {
             let start = self.frame;
             let frames = piece.len() / 2;
+            if frames == 0 {
+                continue;
+            }
             self.frame += frames as u64;
             let Ok(mut plugin) = self.plugin.try_lock() else {
                 continue;
             };
             // Dumps before the notes of the same piece: a dump sets a sound up for what follows.
             self.dumps.drain(|frame, bytes| {
-                let offset = frame.saturating_sub(start).min(frames as u64 - 1);
+                let offset = crate::midi::offset(frame, start, frames) as i32;
                 // ponytail: vst3-host takes a dump as an owned Vec, so each one allocates here,
                 // on the audio thread. Dumps are rare; a pool of buffers handed back by the
                 // plugin would need vst3-host to give them back.
-                let _ = plugin.send_sysex_at(bytes.to_vec(), offset as i32);
+                let _ = plugin.send_sysex_at(bytes.to_vec(), offset);
             });
             for (frame, bytes, len) in self.events.drain(..) {
                 if let Some(event) = MidiEvent::from_midi_bytes(&bytes[..len as usize]) {
                     // A message held over from a piece the UI had the plugin for goes in at the
                     // start of this one.
-                    let offset = frame.saturating_sub(start).min(frames as u64 - 1);
-                    let _ = plugin.send_midi_event_at(event, offset as i32);
+                    let offset = crate::midi::offset(frame, start, frames) as i32;
+                    let _ = plugin.send_midi_event_at(event, offset);
                 }
             }
             // The plugin takes its frame count from the buffers' length; within the capacity
