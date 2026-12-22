@@ -249,17 +249,27 @@ belongs to:
 
 ```rust
 pub trait MidiSink {
-    /// `frame` is the offset into the block being rendered. Called from the audio thread:
-    /// no allocation, no locking, no I/O.
-    fn event(&mut self, frame: u32, bytes: &[u8]);
-    /// Mix whatever the sink synthesises for this block into `out`.
-    fn render(&mut self, out: &mut [f32]);
+    /// `frame` is the output frame the message belongs to. Called from the audio thread:
+    /// no allocation, no locking, no I/O, and a sink used there must be `Send` (the trait does
+    /// not require it: a CLAP instance cannot honestly be `Send`).
+    fn event(&mut self, frame: u64, message: &[u8]);
+    /// A note for a SoundFont slot of its own, tagged with the slot and never part of the MIDI
+    /// stream; a sink that is a cable ignores it. The default is that no-op.
+    fn slot_event(&mut self, _frame: u64, _slot: u8, _message: &[u8]) {}
+}
+
+/// A sink that sounds: given a piece's messages, it adds what they play to that piece.
+pub trait Voice: MidiSink {
+    /// Mix whatever the sink synthesises into `piece`, interleaved stereo, at most `PIECE` frames.
+    fn play(&mut self, piece: &mut [f32]);
 }
 ```
 
-One trait, because there is one kind of thing on the other end of a MIDI cable. It keeps every
-backend below out of the replay core, and it keeps the core faithful: what it produces is what
-`Player_midi` produced, not a reinterpretation of it.
+`MidiSink` is the cable and `Voice` the thing that sounds, because there is one kind of thing on
+the other end of a MIDI cable; `midi::render` runs the player in pieces of `PIECE` frames and fans
+each message out to every `Voice`. That keeps every backend below out of the replay core, and it
+keeps the core faithful: what it produces is what `Player_midi` produced, not a reinterpretation
+of it.
 
 **Steps, each one shippable and checked on its own:**
 
