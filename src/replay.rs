@@ -2330,6 +2330,57 @@ impl Player {
 }
 
 #[cfg(test)]
+mod alloc_probe {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static WATCHING: Cell<bool> = const { Cell::new(false) };
+        static ALLOCS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts allocations on the thread whose closure is being watched; every other thread and
+    /// every other moment passes straight through to the system allocator.
+    pub struct Probe;
+
+    unsafe impl GlobalAlloc for Probe {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            WATCHING.with(|watching| {
+                if watching.get() {
+                    ALLOCS.with(|count| count.set(count.get() + 1));
+                }
+            });
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            WATCHING.with(|watching| {
+                if watching.get() {
+                    ALLOCS.with(|count| count.set(count.get() + 1));
+                }
+            });
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Probe = Probe;
+
+    /// Run `f` and return its result with how many allocations it made on this thread.
+    pub fn count<R>(f: impl FnOnce() -> R) -> (R, usize) {
+        ALLOCS.with(|count| count.set(0));
+        WATCHING.with(|watching| watching.set(true));
+        let result = f();
+        WATCHING.with(|watching| watching.set(false));
+        (result, ALLOCS.with(|count| count.get()))
+    }
+}
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::mmd::tests::synthetic_mmd0;
@@ -2461,6 +2512,19 @@ pub(crate) mod tests {
 
     /// The buffer size belongs to the audio callback, not to us: a tick that straddles a buffer
     /// boundary must be carried, so the same audio comes out whatever the chunking.
+    /// The core's render path allocates nothing: the audio callback's promise, checked rather than
+    /// only stated. A counting allocator watches this thread only.
+    #[test]
+    fn a_render_allocates_nothing() {
+        let mut player = audible(44_100);
+        player.set_looping(true);
+        let mut out = vec![0.0f32; 2 * 4096];
+        // Warm up once so any lazily built state (echo buffers, tables) is made outside the count.
+        player.render(&mut out);
+        let (_, allocations) = alloc_probe::count(|| player.render(&mut out));
+        assert_eq!(allocations, 0, "render allocated {allocations} times");
+    }
+
     #[test]
     fn buffer_size_does_not_change_the_output() {
         let frames = 8192;

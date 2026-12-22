@@ -102,7 +102,9 @@ and the synthetic instrument's waveform-as-envelope commands, which no module to
 ([10](docs/src/re/10-synth.md)).
 
 The core applies a fixed quarter-scale mix headroom — Paula sums four channels, so four channels
-cannot clip — and does not otherwise manage loudness. That belongs to whatever drives it.
+cannot clip — and does not otherwise manage loudness. That belongs to whatever drives it. A test
+with a thread-local counting allocator asserts that a render allocates nothing, so the callback's
+promise is checked rather than only stated.
 
 - [x] sequencing, the per-line and per-tick command set, 8-bit sample playback
 - [x] offline rendering to WAV, with no audio dependency
