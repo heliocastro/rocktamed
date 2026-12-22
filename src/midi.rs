@@ -38,6 +38,15 @@ pub trait Voice: MidiSink {
 /// Frames per piece in [`render`]: the most a plugin is handed at once.
 pub const PIECE: usize = 1024;
 
+/// A message's sample offset within a piece: `frame` counted from `start`, over `frames` frames,
+/// clamped to the piece. An empty piece has no frame to land on and gets zero.
+#[cfg_attr(not(any(feature = "clap", feature = "vst3")), allow(dead_code))]
+pub(crate) fn offset(frame: u64, start: u64, frames: usize) -> u32 {
+    frame
+        .saturating_sub(start)
+        .min(frames.saturating_sub(1) as u64) as u32
+}
+
 /// Whether a message is for one of `channels`, one bit per MIDI channel (bit 0 is channel 1).
 /// Messages that are for no channel in particular — system messages, dumps — are for all.
 pub fn on(channels: u16, message: &[u8]) -> bool {
@@ -236,6 +245,14 @@ mod tests {
             wire(messages),
             vec![0x90, 0x20, 0x7F, 0x90, 0x20, 0x00, 0x20, 0x7F]
         );
+    }
+
+    #[test]
+    fn a_message_offset_clamps_to_its_piece_and_never_underflows() {
+        assert_eq!(offset(0, 100, 10), 0, "before the piece starts");
+        assert_eq!(offset(105, 100, 10), 5, "inside it");
+        assert_eq!(offset(500, 100, 10), 9, "past its end: the last frame");
+        assert_eq!(offset(7, 0, 0), 0, "an empty piece has no frame");
     }
 
     #[test]

@@ -113,10 +113,13 @@ impl Synth {
             let start = player.frames_rendered();
             player.render_midi(piece, self);
             let frames = piece.len() / 2;
+            if frames == 0 {
+                continue;
+            }
             self.input.clear();
             for (frame, bytes) in self.events.drain(..) {
-                let at = frame.saturating_sub(start).min(frames as u64 - 1);
-                self.input.push(&MidiEvent::new(at as u32, 0, bytes));
+                let at = crate::midi::offset(frame, start, frames);
+                self.input.push(&MidiEvent::new(at, 0, bytes));
             }
             let [l, r] = &mut self.audio;
             let (l, r) = (&mut l[..frames], &mut r[..frames]);
