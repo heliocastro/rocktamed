@@ -155,12 +155,6 @@ impl Synth {
     }
 }
 
-// SAFETY: the instance is never touched after `load`, only held and dropped with the synth; the
-// audio processor, the one part used on another thread, is `Send`. CLAP wants the drop on the
-// main thread, and the callers drop on whichever thread owns the synth last.
-// ponytail: upgrade by deactivating on the main thread through a handle if a plugin objects.
-unsafe impl Send for Synth {}
-
 impl MidiSink for Synth {
     fn event(&mut self, frame: u64, message: &[u8]) {
         if self.events.len() < EVENTS {
