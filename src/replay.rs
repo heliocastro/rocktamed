@@ -427,10 +427,19 @@ const MIX_MIN_PERIOD: u16 = 55;
 /// note 0, `0x7C7DC / 65536` Hz more or less per finetune step, times `0x10F39 / 65536` for every
 /// semitone up. A note 0 there is two octaves below the period tables' and nothing wraps, so the
 /// same note number is one or two octaves lower in mixing mode for the lower three octaves.
+///
+/// The multiplication is done in halves, and the product of the low one can overflow its longword
+/// (`0x41FE`). Each time it does, one hertz is lost, which leaves everything above the first octave
+/// 0.16% flat, as the recordings are. A machine whose `AttnFlags` report an FPU goes by another
+/// routine (`0x421A`), which has not been measured.
 fn mix_pitch(index: usize, finetune: i8) -> (u16, f64) {
-    let base = (0x0416_8094 + finetune.clamp(-8, 7) as i32 * 0x0007_C7DC) as f64 / 65536.0;
-    let semitone = 0x0001_0F39 as f64 / 65536.0;
-    let frequency = (base * semitone.powi(index.min(MIX_NOTES - 1) as i32)).floor();
+    const SEMITONE: u32 = 0x0001_0F39;
+    let mut fixed = 0x0416_8094u32.wrapping_add_signed(finetune.clamp(-8, 7) as i32 * 0x0007_C7DC);
+    for _ in 0..index.min(MIX_NOTES - 1) {
+        let low = (fixed & 0xFFFF).wrapping_mul(SEMITONE) >> 16;
+        fixed = (fixed >> 16).wrapping_mul(SEMITONE).wrapping_add(low);
+    }
+    let frequency = (fixed >> 16) as f64;
     let period = (NTSC_CLOCK / frequency).floor();
     (period as u16, frequency * period / NTSC_CLOCK)
 }
@@ -704,7 +713,7 @@ pub struct Player {
     echo_shift: Option<u8>,
     /// The mixer's echo, when the song asks for one: see [`Echo`].
     echo: Option<Echo>,
-    /// Stereo separation, −4…+4, set by command `0x2F` with a `0xDx` argument. Not applied.
+    /// Stereo separation, −4…+4, from the song and command `0x2F`.
     /// The original stores it in the song header's `mix_stereosep`, and the echo depth beside it
     /// in `mix_echodepth`, so a module can arrive with both already set.
     separation: i8,
@@ -775,8 +784,11 @@ impl MixPan {
         })
     }
 
-    /// The volume of each side for a voice at `volume` (1–64) and `pan`, as the volume each
-    /// side's table stands for; zero is a side the voice does not play on.
+    /// The volume of a voice at `volume` (1–64) and `pan` in each word of the mixer's output pair,
+    /// as the volume that word's table stands for; zero is a word the voice does not write.
+    ///
+    /// The first word is the right-hand one. A pan of −16 writes it (`0x21AA`), and the output
+    /// interrupt plays it on Paula channels 1 and 2 (`0x3C2E`, `0x3C32`), as the recordings hear.
     fn sides(self, volume: u8, pan: i8) -> (u8, u8) {
         let index = volume.clamp(1, 64) as i32 - 1;
         // `0x36A4`: table ((16 ∓ pan) * index) / 32, rounded down.
@@ -833,6 +845,20 @@ impl Echo {
             delayed.copy_from_slice(pair);
             self.at = (self.at + 1) % (self.buffer.len() / 2);
         }
+    }
+}
+
+/// Stereo separation, after the echo and outside its feedback (`Player_mix` `0x4084`): each side
+/// has the other taken away, which widens the image, or for a negative setting added, which
+/// narrows it — shifted right by five less the size of the setting.
+fn separate(out: &mut [f32], separation: i8) {
+    if separation == 0 {
+        return;
+    }
+    let amount = -(separation.signum() as f32) * 0.5f32.powi(5 - separation.abs() as i32);
+    for pair in out.as_chunks_mut::<2>().0 {
+        let [left, right] = *pair;
+        *pair = [left + right * amount, right + left * amount];
     }
 }
 
@@ -1012,6 +1038,7 @@ impl Player {
         player.mix_volume = MixVolume::of(&player.module.song);
         player.mix_pan = MixPan::of(&player.module.song);
         player.echo = Echo::of(&player.module.song, player.sample_rate);
+        player.separation = player.module.song.mix_stereo_sep.clamp(-4, 4);
         // The preset table as `0x1CB6` fills it: the header byte, sign-extended by `ext.w`, and
         // replaced outright by the extension entry's long preset wherever the entry is long
         // enough to have one — zero included. Ignoring that sent a program change the original
@@ -2588,6 +2615,9 @@ impl Player {
                 let shift = self.echo_shift.unwrap_or(self.module.song.mix_echo_depth);
                 echo.apply(&mut out[frame * 2..(frame + run) * 2], shift);
             }
+            if self.mix_pan == Some(MixPan::Panned) {
+                separate(&mut out[frame * 2..(frame + run) * 2], self.separation);
+            }
             self.frames_left -= run as f64;
             frame += run;
         }
@@ -2614,8 +2644,9 @@ impl Player {
                 .and_then(|s| s.right.as_ref())
                 .map(Wave::of)
                 .filter(|right| right.len() >= data.len());
+            // In the mixer the first half goes with the first word, which is the right-hand side.
             let (left_wave, right_wave) = match (&right, self.mix_pan) {
-                (Some(right), Some(MixPan::Panned)) => (&data, right),
+                (Some(right), Some(MixPan::Panned)) => (right, &data),
                 (Some(right), None) if matches!(track % 4, 1 | 2) => (right, right),
                 _ => (&data, &data),
             };
@@ -2625,7 +2656,7 @@ impl Player {
             let (gain_left, gain_right) = match (self.mix_volume, self.mix_pan) {
                 _ if self.is_silenced(track) || level == 0 => (0.0, 0.0),
                 (Some(tables), Some(mode)) => {
-                    let (left, right_volume) = mode.sides(level, channel.pan);
+                    let (right_volume, left) = mode.sides(level, channel.pan);
                     // A 16-bit sample is not scaled through the tables: each side is a shift.
                     if matches!(data, Wave::Sixteen(_)) {
                         // The centre routine shifts by one more rather than halving the volume.
@@ -3610,7 +3641,7 @@ pub(crate) mod tests {
             p.channels[0].step * 48_000.0
         };
         let slow = PAL_CLOCK / NTSC_CLOCK;
-        for (note, expected) in [(1, 1046.0), (13, 2093.0), (25, 4186.0), (61, 33488.0)] {
+        for (note, expected) in [(1, 1046.0), (13, 2090.0), (25, 4179.0), (61, 33432.0)] {
             let got = hertz(0x80, note);
             assert!((got - expected * slow).abs() < 0.01, "note {note}: {got}");
         }
@@ -4198,6 +4229,19 @@ pub(crate) mod tests {
         assert_eq!(tables.shift16(31, 0), 0.25);
         assert_eq!(tables.shift16(64, 1), 0.5, "the centre routine adds one");
         assert_eq!(SHIFT_BY_VOLUME[0], 6);
+    }
+
+    #[test]
+    fn separation_widens_or_narrows() {
+        let apply = |separation| {
+            let mut out = [1.0, 0.0];
+            separate(&mut out, separation);
+            out
+        };
+        assert_eq!(apply(0), [1.0, 0.0]);
+        assert_eq!(apply(4), [1.0, -0.5], "0x4092: five less four");
+        assert_eq!(apply(-4), [1.0, 0.5]);
+        assert_eq!(apply(-1), [1.0, 0.0625]);
     }
 
     #[test]
