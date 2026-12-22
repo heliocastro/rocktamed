@@ -24,9 +24,7 @@ use oxisynth::{MidiEvent, SoundFontId, SynthDescriptor, Tuning};
 use crate::midi::{MidiSink, Voice};
 use crate::replay::Player;
 
-/// Messages kept between the player's pass and the synthesizer's. A tick sends a few per track at
-/// most; messages past this in one pass are dropped rather than allocated for on the audio thread.
-const EVENTS: usize = 1024;
+use crate::limits::EVENTS;
 
 /// OxiSynth's gain at 0 dB. Its own default is 0.2; 0.25 makes a font as loud as it was through
 /// RustySynth, which this replaced: the geometric mean over the twelve sounding presets of the

@@ -36,7 +36,7 @@ pub trait Voice: MidiSink {
 }
 
 /// Frames per piece in [`render`]: the most a plugin is handed at once.
-pub const PIECE: usize = 1024;
+pub const PIECE: usize = crate::limits::PIECE;
 
 /// A message's sample offset within a piece: `frame` counted from `start`, over `frames` frames,
 /// clamped to the piece. An empty piece has no frame to land on and gets zero.

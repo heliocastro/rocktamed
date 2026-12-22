@@ -149,7 +149,9 @@ The adapter's own callback allocates nothing, blocks on nothing and does no I/O,
 asserts that a core render allocates nothing. The editor's playback, which mixes SoundFonts and
 plugins into the same callback, adds non-blocking `try_lock`s on their voices: a slot whose lock
 the UI holds plays without it for that piece and keeps its messages for the next (Phase 7), and
-whether OxiSynth itself allocates inside its render is still unchecked.
+whether OxiSynth itself allocates inside its render is still unchecked. The fixed sizes those
+queues and buffers depend on — slots, piece frames, outbox and event capacities, dumps, the take
+cap — live in `rocktamed::limits`, so what happens past a limit is audited in one place.
 
 - [x] the adapter, across sample formats and channel counts
 - [x] played on a real device — a 4-channel interface at 192 kHz, no stream errors, and audible
