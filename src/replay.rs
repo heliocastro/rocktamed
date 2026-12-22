@@ -60,7 +60,6 @@ const BPM_TEMPO_DIVISOR: f64 = 1_773_447.0;
 
 /// The BPM path's rate comes out a factor of four below `CIA_HZ / BPM_TEMPO_DIVISOR`, which is
 /// what makes the familiar `tempo * linesPerBeat / 10` come out right.
-// ponytail: the factor of four is measured against real modules, not derived -- see re/19.
 const BPM_CLOCK_DIVIDER: f64 = 4.0;
 
 /// How much slower and lower than nominal a mixing-mode song plays on a PAL machine: the mixer
@@ -1443,8 +1442,7 @@ impl Player {
         let ticks_per_second = if flags2 & 0x20 != 0 {
             // BPM mode: latch = constant / (tempo * ((flags2 & 0x1F) + 1)), and the low bits are
             // lines per beat, not ticks per line -- the players never touch the ticks-per-line
-            // byte here. A divisor of ten makes the rate come out at the beats-per-minute the
-            // tempo claims; the constant itself lives outside these overlays and is unreadable.
+            // byte here. The mixer counts rate * 10 / (tempo * lines per beat) samples (`0x3A86`).
             let lines_per_beat = ((flags2 & 0x1F) + 1) as f64;
             CIA_HZ / BPM_CLOCK_DIVIDER * tempo as f64 * lines_per_beat / BPM_TEMPO_DIVISOR
         } else if tempo == 0 {
@@ -4151,6 +4149,177 @@ pub(crate) mod tests {
             flags3,
             ..Default::default()
         }
+    }
+
+    /// A mixing-mode song whose first line plays a ten-frame sample, holding 1 to 10, on track 0.
+    fn mixing_player(ext: InstrumentExt, change: impl FnOnce(&mut Module)) -> Player {
+        let mut module = Module::new_song().expect("the new-song template parses");
+        module.song.flags2 = 0x80;
+        module.song.mix_channels = 1;
+        module.song.mix_volume = 100;
+        module.song.instruments[0].volume = 40;
+        module.samples[0] = Some(crate::mmd::Sample {
+            raw_type: 0,
+            stereo: false,
+            right: None,
+            data: SampleData::Pcm8((1..=10).collect()),
+        });
+        module.instrument_ext = vec![ext];
+        module.blocks[0].notes[0] = Note {
+            note: 49,
+            instrument: 1,
+            ..Note::default()
+        };
+        change(&mut module);
+        let mut player = Player::new(module, 48_000);
+        player.start_line();
+        player
+    }
+
+    /// The sample values a voice passes over, a frame at a time.
+    fn walk(player: &mut Player, frames: usize) -> Vec<i32> {
+        player.channels[0].step = 1.0;
+        let mut out = vec![0.0f32; frames * 2];
+        player.mix(&mut out);
+        let one = out
+            .iter()
+            .fold(f32::MAX, |m, v| if *v > 0.0 { m.min(*v) } else { m });
+        out.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| (pair[0] / one).round() as i32)
+            .collect()
+    }
+
+    /// `0x0696`: an instrument number loads the channel, with a note or without; a note that has
+    /// none leaves the volume where it was.
+    #[test]
+    fn an_instrument_number_loads_the_channel() {
+        let ext = InstrumentExt {
+            hold: 3,
+            decay: 2,
+            finetune: -4,
+            ..Default::default()
+        };
+        let mut p = mixing_player(ext, |_| {});
+        let c = &p.channels[0];
+        assert_eq!((c.volume, c.hold, c.decay, c.finetune), (40, 3, 2, -4));
+
+        let tracks = p.module.blocks[0].tracks as usize;
+        p.channels[0].volume = 7;
+        p.module.blocks[0].notes[tracks].note = 50;
+        p.line = 1;
+        p.start_line();
+        assert_eq!(p.channels[0].volume, 7, "no number, no volume");
+        p.module.blocks[0].notes[2 * tracks].instrument = 1;
+        p.line = 2;
+        p.start_line();
+        assert_eq!(p.channels[0].volume, 40, "a number alone is enough");
+    }
+
+    /// `0x0BF4`: a held note fades once its ticks are up, or ends if it has no decay.
+    #[test]
+    fn a_held_note_fades_or_ends() {
+        let held = |decay| {
+            let ext = InstrumentExt {
+                hold: 2,
+                decay,
+                ..Default::default()
+            };
+            let mut p = mixing_player(ext, |_| {});
+            let after: Vec<(u8, bool)> = (0..5)
+                .map(|_| {
+                    p.run_hold(0);
+                    (p.channels[0].volume, p.channels[0].playing)
+                })
+                .collect();
+            after
+        };
+        assert_eq!(
+            held(15),
+            [(40, true), (40, true), (25, true), (10, true), (0, true)]
+        );
+        assert_eq!(held(0)[1..3], [(40, true), (40, false)]);
+    }
+
+    /// `0x07EC`: the hold runs on through a line that names an instrument without a note.
+    #[test]
+    fn a_hold_runs_on_through_an_instrument_number() {
+        let ext = InstrumentExt {
+            hold: 2,
+            ..Default::default()
+        };
+        let p = mixing_player(ext, |m| {
+            let tracks = m.blocks[0].tracks as usize;
+            m.blocks[0].notes[tracks].instrument = 1;
+        });
+        assert_eq!(p.channels[0].hold_left, Some(2 + p.ticks_per_line as u16));
+    }
+
+    /// `0x1ACE`: a ping-pong loop turns round at each end; a plain one starts again.
+    #[test]
+    fn loops_repeat_or_turn_round() {
+        let looped = |flags| InstrumentExt {
+            flags: Some(flags),
+            long_loop: Some((4, 4)),
+            ..Default::default()
+        };
+        let set = |m: &mut Module| {
+            m.song.instruments[0].loop_start = 2;
+            m.song.instruments[0].loop_len = 2;
+        };
+        let mut p = mixing_player(looped(InstrumentExt::LOOP), set);
+        assert_eq!(walk(&mut p, 12), [1, 2, 3, 4, 5, 6, 7, 8, 5, 6, 7, 8]);
+        let both = InstrumentExt::LOOP | InstrumentExt::PING_PONG;
+        let mut p = mixing_player(looped(both), set);
+        assert_eq!(p.loop_of(0, &p.module.song.instruments[0]), (4, 4, true));
+        let heard = walk(&mut p, 14);
+        assert_eq!(heard[..8], [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(heard[8..].iter().all(|v| (5..=9).contains(v)), "{heard:?}");
+        assert!(heard[9] > heard[10], "it comes back down: {heard:?}");
+    }
+
+    /// `0x0AD0`: `2000` plays the sample from its end.
+    #[test]
+    fn command_2000_plays_backwards() {
+        let mut p = mixing_player(InstrumentExt::default(), |m| {
+            m.blocks[0].notes[0].command = 0x20;
+        });
+        assert_eq!(walk(&mut p, 12), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0]);
+    }
+
+    /// `0x0BD4`: a block's further command pages run after its own commands.
+    #[test]
+    fn command_pages_run_after_the_first() {
+        let p = mixing_player(InstrumentExt::default(), |m| {
+            m.blocks[0].notes[0].command = 0x0C;
+            m.blocks[0].notes[0].data = 0x10;
+            let cells = m.blocks[0].notes.len();
+            let mut page = vec![(0, 0); cells];
+            page[0] = (0x0C, 0x20);
+            m.blocks[0].pages = vec![page];
+        });
+        assert_eq!(p.channels[0].volume, 20, "0C20 is decimal, and comes last");
+    }
+
+    /// A stereo sample's first half plays with the mixer's first word, which is on the right.
+    #[test]
+    fn a_stereo_sample_plays_a_half_on_each_side() {
+        let mut p = mixing_player(InstrumentExt::default(), |m| {
+            m.song.flags3 = 1;
+            m.song.mix_channels = 2;
+            let sample = m.samples[0].as_mut().unwrap();
+            sample.stereo = true;
+            sample.right = Some(SampleData::Pcm8(vec![0; 10]));
+        });
+        p.channels[0].step = 1.0;
+        let mut out = vec![0.0f32; 8];
+        p.mix(&mut out);
+        assert!(out
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|s| s[0] == 0.0 && s[1] > 0.0));
     }
 
     /// At full volume and `voladj` 100 a voice is one channel's share of full scale, and a stereo
