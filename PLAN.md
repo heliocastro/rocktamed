@@ -90,6 +90,10 @@ is that **the audio callback owns the buffer size**: a tick that straddles a buf
 carried, and a test renders the same module in 1-, 7-, 64- and 333-frame chunks and asserts the
 output is identical to one large call.
 
+The player's per-flush queues are fixed-capacity and count what they drop, so a render never grows
+a heap buffer on the audio thread; a flush happens every 1024 frames so a long call delivers all
+of its messages.
+
 Where the specification leaves something open the choice is marked `ponytail:` in the source rather
 than hidden. Open at present: the factor of four in the BPM tempo path
 ([19](docs/src/re/19-tempo-constants.md)), the mixer's gain law and echo, which are editor-supplied

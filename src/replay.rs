@@ -536,6 +536,61 @@ enum Advance {
     Stop,
 }
 
+/// Frames rendered between flushes of the MIDI outboxes. At most a couple of ticks, so a flush
+/// holds far fewer messages than [`OUTBOX`].
+const FLUSH: usize = 1024;
+
+/// Messages one outbox holds before a flush. Fixed capacity, so nothing here grows a heap buffer
+/// inside `render`; past the cap a message is dropped and counted in [`Player::midi_dropped`].
+const OUTBOX: usize = 256;
+
+/// A fixed-capacity FIFO of messages, for the audio thread to fill without allocating.
+struct Outbox<T: Copy + Default> {
+    items: [T; OUTBOX],
+    len: usize,
+    dropped: u64,
+}
+
+impl<T: Copy + Default> Outbox<T> {
+    fn new() -> Self {
+        Outbox {
+            items: [T::default(); OUTBOX],
+            len: 0,
+            dropped: 0,
+        }
+    }
+
+    fn push(&mut self, item: T) {
+        if self.len < OUTBOX {
+            self.items[self.len] = item;
+            self.len += 1;
+        } else {
+            self.dropped += 1;
+        }
+    }
+
+    /// Move everything `other` holds to the back of this one, leaving `other` empty.
+    fn append(&mut self, other: &mut Self) {
+        for &item in other.items.iter().take(other.len) {
+            self.push(item);
+        }
+        other.len = 0;
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
+impl<T: Copy + Default> std::ops::Index<usize> for Outbox<T> {
+    type Output = T;
+
+    fn index(&self, i: usize) -> &T {
+        &self.items[i]
+    }
+}
+
 pub struct Player {
     /// Song tracks that play nothing, one bit per track: the editor's mute and solo. The tracks
     /// still run, so a track let back in picks up mid-note, in time.
@@ -594,16 +649,16 @@ pub struct Player {
     /// for the controller: the original's first `00` went out as `B0 00`.
     bends: [u16; 16],
     controllers: [u8; 16],
-    /// MIDI messages made during the current `render` call, flushed to the sink at its end.
-    midi_out: Vec<(u64, [u8; 3], u8)>,
+    /// MIDI messages made during the current flush, handed to the sink at its end.
+    midi_out: Outbox<(u64, [u8; 3], u8)>,
     /// Slots played by a SoundFont of their own, one bit each (slot 0 is bit 0), and the notes
-    /// made for them during the current `render` call: frame, slot, message.
+    /// made for them during the current flush: frame, slot, message.
     font_slots: u64,
-    font_out: Vec<(u64, u8, [u8; 3])>,
+    font_out: Outbox<(u64, u8, [u8; 3])>,
     /// Note-ons made during the current tick. `Player_midi` queues them at `0x158(a6)` and sends
     /// them only after every track has been triggered (`0x1440`), so a tick's releases and program
     /// changes all reach the wire before any of its notes.
-    midi_queue: Vec<(u64, [u8; 3], u8)>,
+    midi_queue: Outbox<(u64, [u8; 3], u8)>,
     /// Output frames rendered so far, and the frame the tick being run belongs to.
     frames_done: u64,
     now: u64,
@@ -862,18 +917,15 @@ impl Player {
             programs: [0; 16],
             bends: [0; 16],
             controllers: [0; 16],
-            // Reserved up front so the audio thread does not allocate for any realistic line.
-            // ponytail: grows past 256 messages in one render call; a fixed ring if that ever
-            // shows up in a profile.
-            midi_out: Vec::with_capacity(256),
-            midi_queue: Vec::with_capacity(64),
+            midi_out: Outbox::new(),
+            midi_queue: Outbox::new(),
             frames_done: 0,
             now: 0,
             mix_volume: None,
             mix_pan: None,
             silenced: 0,
             font_slots: 0,
-            font_out: Vec::with_capacity(64),
+            font_out: Outbox::new(),
         };
         player.mix_volume = MixVolume::of(&player.module.song);
         player.mix_pan = MixPan::of(&player.module.song);
@@ -2123,11 +2175,23 @@ impl Player {
 
     /// As [`Player::render`], and hand the MIDI messages made along the way to `sink`, each
     /// stamped with the output frame it belongs to (see [`crate::midi`]).
+    ///
+    /// Rendered in pieces of [`FLUSH`] frames so the fixed outboxes are emptied regularly: a long
+    /// call delivers everything instead of overflowing one box, and the audio is identical to a
+    /// single call because the tick remainder is carried across pieces (see the module's tests).
     pub fn render_midi(&mut self, out: &mut [f32], sink: &mut dyn MidiSink) {
-        self.render_frames(out);
-        for (frame, bytes, len) in self.midi_out.drain(..) {
+        for piece in out.chunks_mut(FLUSH * 2) {
+            self.render_frames(piece);
+            self.frames_done += (piece.len() / 2) as u64;
+            self.flush(sink);
+        }
+    }
+
+    /// Hand everything the outboxes hold to `sink` and empty them. A dump's bytes stay in the
+    /// module and only its frame and number travel through the box.
+    fn flush(&mut self, sink: &mut dyn MidiSink) {
+        for &(frame, bytes, len) in &self.midi_out.items[..self.midi_out.len] {
             if len == DUMP {
-                // A dump, by number: its bytes live in the module, not in the queue.
                 let index = u16::from_be_bytes([bytes[0], bytes[1]]) as usize;
                 if let Some(dump) = self.module.midi_dumps.get(index) {
                     sink.event(frame, &dump.data);
@@ -2136,10 +2200,17 @@ impl Player {
                 sink.event(frame, &bytes[..len as usize]);
             }
         }
-        for (frame, slot, bytes) in self.font_out.drain(..) {
+        self.midi_out.len = 0;
+        for &(frame, slot, bytes) in &self.font_out.items[..self.font_out.len] {
             sink.slot_event(frame, slot, &bytes);
         }
-        self.frames_done += (out.len() / 2) as u64;
+        self.font_out.len = 0;
+    }
+
+    /// MIDI messages the fixed outboxes dropped before they could be handed to a sink: zero unless
+    /// one flush produced more than [`OUTBOX`] of them, which a piece of [`FLUSH`] frames cannot.
+    pub fn midi_dropped(&self) -> u64 {
+        self.midi_out.dropped + self.midi_queue.dropped + self.font_out.dropped
     }
 
     fn render_frames(&mut self, out: &mut [f32]) {
@@ -3332,6 +3403,48 @@ pub(crate) mod tests {
         let mut buffer = vec![0.0f32; (2.0 * 44_100.0 * seconds) as usize];
         player.render_midi(&mut buffer, &mut recorder);
         recorder.events.into_iter().map(|(_, m)| m).collect()
+    }
+
+    /// A long render flushes in pieces so its messages fit the fixed outboxes, and drops none.
+    #[test]
+    fn a_long_midi_render_flushes_in_pieces_and_drops_nothing() {
+        let mut module = midi_module();
+        let tracks = module.blocks[0].tracks as usize;
+        const LINES: usize = 128;
+        module.blocks[0].lines = LINES as u16;
+        module.blocks[0].notes = vec![Note::default(); tracks * LINES];
+        for line in 0..LINES {
+            for track in 0..tracks {
+                module.blocks[0].notes[line * tracks + track] = Note {
+                    note: 25 + ((line + track) % 12) as u8,
+                    instrument: 1,
+                    ..Note::default()
+                };
+            }
+        }
+        let mut player = Player::new(module, 44_100);
+        let mut out = vec![0.0f32; 2 * 44_100 * 12];
+        let mut recorder = crate::midi::Recorder::default();
+        player.render_midi(&mut out, &mut recorder);
+        assert!(
+            recorder.events.len() > OUTBOX,
+            "more than one flush's worth: {}",
+            recorder.events.len()
+        );
+        assert_eq!(player.midi_dropped(), 0);
+    }
+
+    /// Past the fixed capacity an outbox drops and counts rather than growing a heap buffer.
+    #[test]
+    fn an_outbox_past_its_capacity_counts_what_it_drops() {
+        let mut outbox = Outbox::<(u64, [u8; 3], u8)>::new();
+        for i in 0..OUTBOX {
+            outbox.push((i as u64, [0x90, 60, 1], 3));
+        }
+        outbox.push((1, [0x90, 60, 0], 3));
+        assert_eq!(outbox.len, OUTBOX);
+        assert_eq!(outbox.dropped, 1);
+        assert_eq!(outbox[OUTBOX - 1].0, (OUTBOX - 1) as u64);
     }
 
     /// The sequence `Player_midi` sends for two notes on one track (docs/src/re/18-midi-pass.md,
