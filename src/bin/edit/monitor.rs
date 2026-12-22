@@ -34,9 +34,12 @@ impl Ring {
         self.samples.len() / 2
     }
 
-    /// Frames waiting to be read.
+    /// Frames waiting to be read. The counters are monotonic and wrap only on a `usize` overflow
+    /// far beyond one machine's uptime; `wrapping_sub` keeps a wrap from reading as a huge count.
     pub fn frames(&self) -> usize {
-        self.written.load(Ordering::Acquire) - self.read.load(Ordering::Acquire)
+        self.written
+            .load(Ordering::Acquire)
+            .wrapping_sub(self.read.load(Ordering::Acquire))
     }
 
     /// The input's side: push interleaved samples with `channels` channels as stereo frames,
@@ -48,7 +51,7 @@ impl Ring {
         let mut at = self.written.load(Ordering::Relaxed);
         let read = self.read.load(Ordering::Acquire);
         for frame in samples.chunks_exact(channels) {
-            if at - read >= self.capacity() {
+            if at.wrapping_sub(read) >= self.capacity() {
                 break;
             }
             let (l, r) = (frame[0], frame[if channels > 1 { 1 } else { 0 }]);
@@ -140,6 +143,19 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ring_counters_survive_a_wrap() {
+        let ring = Ring::new(4);
+        // `written` three past `read`, across the top of the counter.
+        ring.read.store(usize::MAX - 1, Ordering::Relaxed);
+        ring.written.store(1, Ordering::Relaxed);
+        assert_eq!(ring.frames(), 3);
+        ring.push(&[0.25; 4], 2);
+        assert_eq!(ring.frames(), 4, "one frame of room: only one fits");
+        ring.push(&[0.75; 4], 2);
+        assert_eq!(ring.frames(), 4, "a full ring drops rather than overwrites");
+    }
 
     #[test]
     fn the_ring_takes_mono_or_stereo_and_drops_what_does_not_fit() {
