@@ -32,8 +32,22 @@ const DUMP: u8 = 0xFF;
 /// against two SoundFonts.
 pub const JAM_MIDI_LIFT: i16 = 12;
 
-/// Tick rate used for tempos 1-10.
+/// The NTSC Paula clock, which the mixing player divides by to get its mixing rate whatever
+/// machine it is on (`Player_mix` `0x17B4`–`0x1808`). See [`mixing_clock_ratio`].
+const NTSC_CLOCK: f64 = 3_579_545.0;
+
+/// Tick rate for a tempo of zero, which the original never programs a timer with.
 const VBLANK_HZ: f64 = 50.0;
+
+/// CIA latches for tempos 1-10, `Player_std` `0x13B6`. The entry sets the length of a tick only:
+/// the ticks a line lasts stay the song's own. docs/src/re/29-original-verification.md.
+const SPEED_LATCHES: [u16; 10] = [
+    2417, 4833, 7250, 9666, 12083, 14500, 16916, 19332, 21436, 24163,
+];
+
+/// The latch `Player_mix` ends up with for tempos 1-7: it has no table, and `divu.w` leaves its
+/// operand alone when `470000 / tempo` does not fit a word, so the low word of 470000 is used.
+const MIX_OVERFLOW_LATCH: u16 = 0x2BF0;
 
 /// PAL CIA timer clock. The players program a CIA timer latch and it counts at this rate.
 const CIA_HZ: f64 = 709_379.0;
@@ -48,6 +62,18 @@ const BPM_TEMPO_DIVISOR: f64 = 1_773_447.0;
 /// what makes the familiar `tempo * linesPerBeat / 10` come out right.
 // ponytail: the factor of four is measured against real modules, not derived -- see re/19.
 const BPM_CLOCK_DIVIDER: f64 = 4.0;
+
+/// How much slower and lower than nominal a mixing-mode song plays on a PAL machine: the mixer
+/// works out its rate from the NTSC clock and Paula plays the result back at the PAL one. Samples
+/// per tick, pitch and echo length are all counted in mixed samples, so all three stretch alike.
+/// Applied by mixing at a rate this much above the output's.
+fn mixing_clock_ratio(song: &crate::mmd::Song) -> f64 {
+    if song.flags2 & 0x80 != 0 {
+        NTSC_CLOCK / PAL_CLOCK
+    } else {
+        1.0
+    }
+}
 
 /// Paula sums four channels; a module with more tracks would clip without headroom.
 const MIX_HEADROOM: f32 = 0.25;
@@ -381,6 +407,29 @@ fn period_for(index: u8, finetune: i8) -> u16 {
     period_at(PERIOD_ORIGIN + index as usize, finetune)
 }
 
+/// Notes in the mixing player's frequency table, `Player_mix` `0x41E6`: six octaves, against the
+/// five of a period table of which only the lowest three are distinct.
+const MIX_NOTES: usize = 72;
+
+/// Shortest period a mixing-mode slide can reach: frequencies are held in a word.
+const MIX_MIN_PERIOD: u16 = 55;
+
+/// The mixing player's pitch for a zero-based note: a period in [`NTSC_CLOCK`] units, which is
+/// what its slides count in (`0x0CDC`), and the factor that brings it back to the table's exact
+/// frequency, which is what plays until something slides.
+///
+/// It does not use the period tables. It builds one of its own (`0x147A`, `0x41D8`): 1046.5 Hz for
+/// note 0, `0x7C7DC / 65536` Hz more or less per finetune step, times `0x10F39 / 65536` for every
+/// semitone up. A note 0 there is two octaves below the period tables' and nothing wraps, so the
+/// same note number is one or two octaves lower in mixing mode for the lower three octaves.
+fn mix_pitch(index: usize, finetune: i8) -> (u16, f64) {
+    let base = (0x0416_8094 + finetune.clamp(-8, 7) as i32 * 0x0007_C7DC) as f64 / 65536.0;
+    let semitone = 0x0001_0F39 as f64 / 65536.0;
+    let frequency = (base * semitone.powi(index.min(MIX_NOTES - 1) as i32)).floor();
+    let period = (NTSC_CLOCK / frequency).floor();
+    (period as u16, frequency * period / NTSC_CLOCK)
+}
+
 /// The period two octaves lower, as a synthetic instrument sees it: the original backs its table
 /// pointer up by `0x30` before indexing, which is what the two octaves below the origin are for.
 fn period_for_synth(index: u8, finetune: i8) -> u16 {
@@ -464,6 +513,7 @@ struct Channel {
     // Per-line state that outlives the line.
     finetune: i8,
     porta_target: u16,
+    porta_tune: f64,
     porta_speed: u8,
     sample_offset: usize,
 
@@ -475,6 +525,10 @@ struct Channel {
     trem_pos: u8,
     trem_speed: u8,
     trem_depth: u8,
+
+    /// Mixing mode only: what `period` is off the note's exact frequency by, until a slide. See
+    /// [`mix_pitch`]. Zero stands for one, so a default channel needs no special case.
+    tune: f64,
 
     // One-tick offsets, cleared after every commit. Spec §5.11.
     pitch_offset: i16,
@@ -512,10 +566,19 @@ struct Channel {
 }
 
 impl Channel {
-    fn slide_period(&mut self, delta: i16, clamp: bool) {
-        let p = self.period as i32 + delta as i32;
-        let p = if clamp { p.max(MIN_PERIOD as i32) } else { p };
+    /// Slide by `delta`, stopping at `floor`.
+    fn slide_period(&mut self, delta: i16, floor: u16) {
+        let p = (self.period as i32 + delta as i32).max(floor as i32);
+        self.tune = 0.0;
         self.period = p.clamp(0, u16::MAX as i32) as u16;
+    }
+
+    fn tuning(&self) -> f64 {
+        if self.tune == 0.0 {
+            1.0
+        } else {
+            self.tune
+        }
     }
 
     fn slide_volume(&mut self, delta: i16) {
@@ -667,13 +730,11 @@ pub struct Player {
 enum MixPan {
     /// `flags3` bit 0 clear: every voice at full level on both sides.
     Mono,
-    /// Bit 0 without bit 1: each voice on one side only, alternating as Paula's did — which is
-    /// why the volume tables divide by half the channel count in this mode.
-    Stereo,
-    /// Bits 0 and 1: each track's own pan, linearly from half level on both sides at centre to
+    /// Bit 0 set: each track's own pan, linearly from half level on both sides at centre to
     /// full level on one side at either end. `0x36A4` picks the tables as `(16 ∓ pan) * vol / 32`
-    /// and the centre routine `0x36FC` as `vol / 2`.
-    Free,
+    /// and the centre routine `0x36FC` as `vol / 2`. The voice selector at `0x35F8` tests nothing
+    /// but this bit: bit 1, free panning, only changes what the volume tables divide by.
+    Panned,
 }
 
 impl MixPan {
@@ -681,23 +742,19 @@ impl MixPan {
         if song.flags2 & 0x80 == 0 || song.mix_channels == 0 {
             return None;
         }
-        Some(match (song.flags3 & 0x01 != 0, song.flags3 & 0x02 != 0) {
-            (false, _) => MixPan::Mono,
-            (true, false) => MixPan::Stereo,
-            (true, true) => MixPan::Free,
+        Some(if song.flags3 & 0x01 != 0 {
+            MixPan::Panned
+        } else {
+            MixPan::Mono
         })
     }
 
-    fn gains(self, track: usize, pan: i8) -> (f32, f32) {
+    fn gains(self, pan: i8) -> (f32, f32) {
         match self {
             MixPan::Mono => (1.0, 1.0),
-            MixPan::Stereo => match track % 4 {
-                0 | 3 => (1.0, 0.0),
-                _ => (0.0, 1.0),
-            },
             // The table choice rounds to a multiple of 32 before dividing (`andi.w #$ffe0`),
             // which this does not reproduce; it moves a voice by at most one volume step.
-            MixPan::Free => {
+            MixPan::Panned => {
                 let p = pan.clamp(-16, 16) as f32;
                 ((16.0 - p) / 32.0, (16.0 + p) / 32.0)
             }
@@ -869,10 +926,11 @@ impl Player {
         let pans = module.song.track_pans.clone();
         let tempo = module.song.default_tempo;
         let ticks = module.song.tempo2.max(1);
+        let sample_rate = sample_rate as f64 * mixing_clock_ratio(&module.song);
 
         let mut player = Player {
             module,
-            sample_rate: sample_rate as f64,
+            sample_rate,
             channels: (0..tracks + JAM_VOICES)
                 .map(|t| Channel {
                     pan: if t < tracks {
@@ -1128,11 +1186,11 @@ impl Player {
                 ..Note::default()
             },
         );
-        let rate = self.sample_rate;
+        let (rate, clock) = (self.sample_rate, self.clock());
         let channel = &mut self.channels[voice];
         channel.volume = volume;
         // The step now, not at the next tick's commit: a live note should not wait a tick.
-        channel.step = PAL_CLOCK / channel.period.max(1) as f64 / rate;
+        channel.step = clock / channel.period.max(1) as f64 / rate * channel.tuning();
     }
 
     /// Send a message from outside the song — a controller, pitch bend, a program change or
@@ -1291,6 +1349,28 @@ impl Player {
         self.separation
     }
 
+    fn is_mixing(&self) -> bool {
+        self.module.song.flags2 & 0x80 != 0
+    }
+
+    /// The clock a channel's period divides.
+    fn clock(&self) -> f64 {
+        if self.is_mixing() {
+            NTSC_CLOCK
+        } else {
+            PAL_CLOCK
+        }
+    }
+
+    /// The period and tuning of a one-based note number for a sample.
+    fn pitch(&self, note: i16, finetune: i8) -> (u16, f64) {
+        if self.is_mixing() {
+            mix_pitch(note.max(1) as usize - 1, finetune)
+        } else {
+            (period_for(note.clamp(1, 63) as u8 - 1, finetune), 0.0)
+        }
+    }
+
     /// Spec §6: the mapping from tempo to real time is implementation-defined, and must be
     /// monotonic.
     fn set_tempo(&mut self, tempo: u16) {
@@ -1305,10 +1385,10 @@ impl Player {
             CIA_HZ / BPM_CLOCK_DIVIDER * tempo as f64 * lines_per_beat / BPM_TEMPO_DIVISOR
         } else if tempo == 0 {
             VBLANK_HZ
-        } else if tempo <= 10 {
-            // A ProTracker speed: the tempo is the ticks a line lasts, at the vblank rate.
-            self.ticks_per_line = tempo as u8;
-            VBLANK_HZ
+        } else if flags2 & 0x80 != 0 && tempo <= 7 {
+            CIA_HZ / MIX_OVERFLOW_LATCH as f64
+        } else if flags2 & 0x80 == 0 && tempo <= 10 {
+            CIA_HZ / SPEED_LATCHES[tempo as usize - 1] as f64
         } else {
             // latch = divisor / tempo, and the CIA counts the latch down at CIA_HZ.
             CIA_HZ * tempo as f64 / CIA_TEMPO_DIVISOR
@@ -1639,6 +1719,12 @@ impl Player {
         // §5.1: bit 5 of the song flags suppresses sliding on tick 0.
         let sliding = self.tick != 0 || self.module.song.flags & 0x20 == 0;
         let tick0 = self.tick == 0;
+        // Neither player limits a fine slide; the mixing player limits none, bar its word.
+        let (floor, fine_floor) = if self.is_mixing() {
+            (MIX_MIN_PERIOD, MIX_MIN_PERIOD)
+        } else {
+            (MIN_PERIOD, 0)
+        };
 
         match note.command {
             0x00 if arg != 0 => {
@@ -1648,12 +1734,12 @@ impl Player {
                     _ => 0,
                 };
                 let (note, finetune) = (self.channels[track].note, self.channels[track].finetune);
-                let base = period_for(note.saturating_sub(1), finetune);
-                let up = period_for(note.saturating_sub(1) + semitones, finetune);
+                let (base, _) = self.pitch(note as i16, finetune);
+                let (up, _) = self.pitch(note as i16 + semitones as i16, finetune);
                 self.channels[track].pitch_offset = base as i16 - up as i16;
             }
-            0x01 if sliding => self.channels[track].slide_period(-(arg as i16), true),
-            0x02 if sliding => self.channels[track].slide_period(arg as i16, false),
+            0x01 if sliding => self.channels[track].slide_period(-(arg as i16), floor),
+            0x02 if sliding => self.channels[track].slide_period(arg as i16, 0),
             0x03 if sliding => self.portamento(track),
             0x05 if sliding => {
                 self.volume_slide(track, arg);
@@ -1679,8 +1765,8 @@ impl Player {
                 }
             }
             // §5.2: the fine slides have no limit, deliberately.
-            0x11 if tick0 => self.channels[track].slide_period(-(arg as i16), false),
-            0x12 if tick0 => self.channels[track].slide_period(arg as i16, false),
+            0x11 if tick0 => self.channels[track].slide_period(-(arg as i16), fine_floor),
+            0x12 if tick0 => self.channels[track].slide_period(arg as i16, 0),
             0x13 if self.tick < 3 => self.channels[track].pitch_offset = -(arg as i16),
             0x14 => self.vibrato(track, arg, 6, tick0),
             0x18 if self.tick == arg => self.channels[track].volume = 0,
@@ -1690,7 +1776,7 @@ impl Player {
             0x21 | 0x22 => {
                 let step = ((self.channels[track].period as u32 * arg as u32 * 32) >> 16) as i16;
                 let step = if note.command == 0x21 { -step } else { step };
-                self.channels[track].slide_period(step, true);
+                self.channels[track].slide_period(step, floor);
             }
             // Player_mix only: nudge the play position by whole samples, refusing to leave the
             // sample. The unit is settled by the mixer's inner loop -- see re/14.
@@ -1726,14 +1812,15 @@ impl Player {
             return;
         }
         let reached = if channel.period > target {
-            channel.slide_period(-speed, false);
+            channel.slide_period(-speed, 0);
             channel.period <= target
         } else {
-            channel.slide_period(speed, false);
+            channel.slide_period(speed, 0);
             channel.period >= target
         };
         if reached {
             channel.period = target;
+            channel.tune = channel.porta_tune;
             channel.porta_target = 0;
         }
     }
@@ -1828,13 +1915,14 @@ impl Player {
             }
         }
         let finetune = self.channels[track].finetune;
-        let period = period_for(transposed.clamp(1, 63) as u8 - 1, finetune);
+        let (period, tune) = self.pitch(transposed, finetune);
 
         // The per-line 0x03 sets a portamento target instead of retriggering. Its handler is not
         // portable (spec §7.1) and its rate is unspecified (§8.2).
         // ponytail: target from the note, rate from the argument; revisit once §8.2 is settled.
         if note.command == 0x03 {
             self.channels[track].porta_target = period;
+            self.channels[track].porta_tune = tune;
             if note.data != 0 {
                 self.channels[track].porta_speed = note.data;
             }
@@ -1846,16 +1934,20 @@ impl Player {
         let hybrid = matches!(self.sample(slot).map(|s| s.raw_type), Some(-2));
         // A multi-octave instrument is one buffer sliced by powers of two, and the octave also
         // picks a different entry in the period table.
-        let note = transposed.clamp(1, 63) as u8;
+        let mixing = self.is_mixing();
+        let top = if mixing { MIX_NOTES as i16 } else { 63 };
+        let note = transposed.clamp(1, top) as u8;
         let wave = self.wave(slot);
         let total = wave.as_ref().map(Wave::len).unwrap_or(0);
         let frames_per_word = wave.as_ref().map(Wave::frames_per_word).unwrap_or(2);
         let (start, len, period) = match self.sample(slot).map(|s| (&s.data, s.raw_type)) {
-            Some((SampleData::MultiOctave { .. }, kind)) => {
+            // The mixer's note-on (`0x3904`) knows neither: every sample is one octave to it, and a
+            // synthetic instrument reads the same table a sampled one does (`0x02DC`).
+            Some((SampleData::MultiOctave { .. }, kind)) if !mixing => {
                 let (start, len, index) = octave_slice(note, (kind & 0x0F) as u8, total);
                 (start, len, period_for(index, finetune))
             }
-            Some((SampleData::Synth(_), _)) => {
+            Some((SampleData::Synth(_), _)) if !mixing => {
                 (0, total, period_for_synth(note.saturating_sub(1), finetune))
             }
             Some((SampleData::Hybrid(d), _)) => {
@@ -1883,6 +1975,7 @@ impl Player {
         let channel = &mut self.channels[track];
         channel.note = note;
         channel.period = period;
+        channel.tune = tune;
         channel.volume = instrument.volume.min(MAX_VOLUME);
         channel.start = start;
         channel.end = (start + len).min(total);
@@ -2153,9 +2246,10 @@ impl Player {
     /// Apply the one-tick offsets and recompute each channel's step. Spec §5.11.
     fn commit(&mut self) {
         let rate = self.sample_rate;
+        let clock = self.clock();
         for channel in &mut self.channels {
             let period = (channel.period as i32 + channel.pitch_offset as i32).max(1);
-            channel.step = PAL_CLOCK / period as f64 / rate;
+            channel.step = clock / period as f64 / rate * channel.tuning();
             channel.pitch_offset = 0;
             channel.trem_volume = None;
         }
@@ -2261,11 +2355,7 @@ impl Player {
                     let level = level.min(64) as usize;
                     Some(match mode {
                         MixPan::Mono => (side(level, 0), side(level, 0)),
-                        MixPan::Stereo => match track % 4 {
-                            0 | 3 => (side(level, 0), 0.0),
-                            _ => (0.0, side(level, 0)),
-                        },
-                        MixPan::Free => match channel.pan.clamp(-16, 16) {
+                        MixPan::Panned => match channel.pan.clamp(-16, 16) {
                             -16 => (side(level, 0), 0.0),
                             16 => (0.0, side(level, 0)),
                             // The centre routine adds one to the shift: half, as for 8-bit.
@@ -2281,7 +2371,7 @@ impl Player {
                 _ => None,
             };
             let (left, right) = match self.mix_pan {
-                Some(mode) => mode.gains(track, channel.pan),
+                Some(mode) => mode.gains(channel.pan),
                 // Amiga panning: channels 0 and 3 left, 1 and 2 right, with a little crossfeed.
                 None => match track % 4 {
                     0 | 3 => (0.75, 0.25),
@@ -3184,10 +3274,66 @@ pub(crate) mod tests {
         p.set_tempo(66);
         assert!((p.sample_rate / p.frames_per_tick - 99.6).abs() < 0.2);
 
-        // A ProTracker speed instead sets the ticks a line lasts, at the vblank rate.
-        p.set_tempo(6);
-        assert_eq!(p.ticks_per_line, 6);
-        assert!((p.sample_rate / p.frames_per_tick - 50.0).abs() < 0.001);
+        // A ProTracker speed takes its latch from the table and leaves the ticks per line alone.
+        let ticks = p.ticks_per_line;
+        p.set_tempo(3);
+        assert_eq!(p.ticks_per_line, ticks);
+        assert!((p.sample_rate / p.frames_per_tick - 709_379.0 / 7250.0).abs() < 0.001);
+    }
+
+    /// Block periods recorded from the original under emulation (docs/src/re/29), as real time
+    /// on a PAL machine: name, flags2, tempo, ticks per block, milliseconds. The recordings are
+    /// good to about 0.2%; the mixer also rounds a tick down to whole samples, up to 0.4%.
+    #[test]
+    fn block_periods_match_the_recorded_original() {
+        for (name, flags2, tempo, ticks, recorded) in [
+            ("tempo 3, 4 ticks a line", 0x00, 3, 32.0, 327.2),
+            ("tempo 9, 2 ticks a line", 0x00, 9, 8.0, 241.9),
+            ("tempo 6", 0x00, 6, 48.0, 981.5),
+            ("tempo 33", 0x00, 33, 48.0, 964.2),
+            ("BPM 146", 0x23, 146, 48.0, 822.2),
+            ("mixing, tempo 1", 0x80, 1, 48.0, 766.3),
+            ("mixing, tempo 6", 0x80, 6, 48.0, 766.2),
+            ("mixing, tempo 9", 0x80, 9, 12.0, 891.5),
+            ("mixing, tempo 33", 0x80, 33, 48.0, 969.1),
+            ("mixing, BPM 146", 0xA3, 146, 48.0, 829.3),
+        ] {
+            let mut module = Module::new_song().expect("the new-song template parses");
+            module.song.flags2 = flags2;
+            module.song.default_tempo = tempo;
+            let p = Player::new(module, 48_000);
+            let ms = p.frames_per_tick * ticks / 48.0;
+            assert!(
+                (ms / recorded - 1.0).abs() < 0.006,
+                "{name}: {ms:.1} ms, the original takes {recorded}"
+            );
+        }
+    }
+
+    /// The mixing player has a frequency table of its own: 1046.5 Hz for note 1, doubling every
+    /// octave with no wrap, played back slower by the ratio of the two Paula clocks. Recorded from
+    /// the original in docs/src/re/29.
+    #[test]
+    fn mixing_mode_has_its_own_pitch_table() {
+        let hertz = |flags2: u8, note: i16| {
+            let mut module = Module::new_song().expect("the new-song template parses");
+            module.song.flags2 = flags2;
+            let mut p = Player::new(module, 48_000);
+            let (period, tune) = p.pitch(note, 0);
+            p.channels[0].period = period;
+            p.channels[0].tune = tune;
+            p.commit();
+            p.channels[0].step * 48_000.0
+        };
+        let slow = PAL_CLOCK / NTSC_CLOCK;
+        for (note, expected) in [(1, 1046.0), (13, 2093.0), (25, 4186.0), (61, 33488.0)] {
+            let got = hertz(0x80, note);
+            assert!((got - expected * slow).abs() < 0.01, "note {note}: {got}");
+        }
+        // The period tables start two octaves up and repeat their third octave.
+        assert!((hertz(0, 1) / hertz(0x80, 1) - 4.0).abs() < 0.03);
+        assert!((hertz(0, 40) / hertz(0x80, 40) - 2.0).abs() < 0.03);
+        assert!((hertz(0, 56) / hertz(0x80, 56) - 1.0).abs() < 0.03);
     }
 
     /// `0F00` moves to the next entry of the play sequence. It is not `0FFE`, which stops the
@@ -3773,18 +3919,18 @@ pub(crate) mod tests {
     #[test]
     fn mix_modes_place_voices() {
         assert_eq!(MixPan::of(&mix_song(8, 100, 0)), Some(MixPan::Mono));
-        assert_eq!(MixPan::of(&mix_song(8, 100, 1)), Some(MixPan::Stereo));
-        assert_eq!(MixPan::of(&mix_song(8, 100, 3)), Some(MixPan::Free));
-        assert_eq!(MixPan::Mono.gains(5, -16), (1.0, 1.0), "mono ignores pan");
-        assert_eq!(MixPan::Stereo.gains(0, 0), (1.0, 0.0));
-        assert_eq!(MixPan::Stereo.gains(1, 0), (0.0, 1.0));
+        assert_eq!(MixPan::of(&mix_song(8, 100, 2)), Some(MixPan::Mono));
+        // With or without free panning, a stereo mix follows the track's pan (0x35F8).
+        assert_eq!(MixPan::of(&mix_song(8, 100, 1)), Some(MixPan::Panned));
+        assert_eq!(MixPan::of(&mix_song(8, 100, 3)), Some(MixPan::Panned));
+        assert_eq!(MixPan::Mono.gains(-16), (1.0, 1.0), "mono ignores pan");
         assert_eq!(
-            MixPan::Free.gains(0, 0),
+            MixPan::Panned.gains(0),
             (0.5, 0.5),
             "centre is half on both sides, 0x36FC"
         );
-        assert_eq!(MixPan::Free.gains(0, -16), (1.0, 0.0));
-        assert_eq!(MixPan::Free.gains(0, 8), (0.25, 0.75));
+        assert_eq!(MixPan::Panned.gains(-16), (1.0, 0.0));
+        assert_eq!(MixPan::Panned.gains(8), (0.25, 0.75));
     }
 
     /// The program is sent when it changes, not with every note.

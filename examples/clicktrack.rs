@@ -4,6 +4,11 @@
 //!
 //! Played on the Amiga this makes the line rate unambiguous — the recording repeats exactly once
 //! per block, so line duration is the repeat period divided by the block's length.
+//!
+//!     cargo run --example clicktrack -- in.med out.med [lines] [instrument] [tempo] [flags2] [ticks]
+//!
+//! `tempo`, `flags2` and `ticks` (per line) replace the song's own: `33 0 6` is the calibration,
+//! and `flags2` 128 on a mixing-mode song measures the mixing player's tempo.
 use rocktamed::mmd::{Module, Note};
 
 fn main() {
@@ -38,5 +43,18 @@ fn main() {
         "block 0 is {} lines, one note on line 0, order [0]",
         module.blocks[0].lines
     );
-    std::fs::write(&output, module.save().unwrap()).unwrap();
+    let mut bytes = module.save().unwrap();
+    // The song header's tempo fields are not modelled by the writer, so they are set by hand.
+    let song = u32::from_be_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    if let Some(tempo) = a.next() {
+        let tempo: u16 = tempo.parse().unwrap();
+        bytes[song + 764..song + 766].copy_from_slice(&tempo.to_be_bytes());
+    }
+    if let Some(flags2) = a.next() {
+        bytes[song + 768] = flags2.parse().unwrap();
+    }
+    if let Some(ticks) = a.next() {
+        bytes[song + 769] = ticks.parse().unwrap();
+    }
+    std::fs::write(&output, bytes).unwrap();
 }
