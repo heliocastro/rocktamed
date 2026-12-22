@@ -12,7 +12,7 @@ description = "Reimplementation of OctaMED SoundStudio"
 [dependencies]
 clack-host = { version = "0.2", optional = true }
 cpal = { version = "0.18.2", optional = true }
-eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "wgpu"], optional = true }
+eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"], optional = true }
 egui_kittest = { version = "0.36.2", features = ["snapshot", "wgpu"], optional = true }
 flacenc = { version = "0.5.1", optional = true }
 midir = { version = "0.11.0", optional = true }
@@ -27,6 +27,7 @@ audio = ["dep:cpal"]
 # FLAC output is optional for the same reason: WAV needs nothing but the standard library.
 flac = ["dep:flacenc"]
 # The editor. See PLAN.md, Phase 5, for why egui and not a retained-mode toolkit.
+# eframe's wayland and x11 features are what Linux opens a window with; elsewhere they do nothing.
 gui = ["dep:eframe", "dep:rfd"]
 # SoundFont playback, with OxiSynth (LGPL-2.1, a pure-Rust port of FluidSynth), sf3 included
 # through its Ogg Vorbis decoder. See PLAN.md, Phase 7.
