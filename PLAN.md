@@ -571,6 +571,12 @@ feature on macOS, GNU/Linux and Windows on every push and pull request, with the
 held (`--locked`). A tag matching `v<major>.<minor>.*` additionally publishes the three platform
 builds as a GitHub release, created and uploaded with `gh`; other tags and branches only build.
 
+The Linux build was checked in an Ubuntu 24.04 container with the packages the workflow installs.
+`eframe` is taken without its default features, so its `wayland` and `x11` have to be asked for;
+without them `winit` does not compile there. x86_64 and arm64 both build. On arm64 the editor opens a
+module under Xvfb and the tests pass, but for two that open a MIDI port and need ALSA's sequencer
+(`/dev/snd/seq`). Sound, MIDI and a Wayland session are not checked: the container has none.
+
 ## Status
 
 - [x] Phase 0 — recon

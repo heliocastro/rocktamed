@@ -16,7 +16,7 @@ tools of the build itself, and the licence of each, are in the table of the
 |---|---|---|---|
 | `cpal` | `audio` | Apache-2.0 | Audio output: the editor's playback and `rocktamed-play`. |
 | `flacenc` | `flac` | Apache-2.0 | FLAC output from `rocktamed-render`; WAV needs no crate. |
-| `eframe` / `egui` on `wgpu` | `gui` | MIT/Apache-2.0 | The editor's window and widgets. |
+| `eframe` / `egui` on `wgpu` | `gui` | MIT/Apache-2.0 | The editor's window and widgets, on Wayland and X11 under Linux. |
 | `rfd` | `gui` | MIT | The native file dialogs: open, save, load a sample or a font. |
 | `midir` | `midi-input` (which brings `midi-output`), `midi-output` | MIT | A MIDI keyboard playing the editor's current instrument; MIDI instruments played by a device on an output port. |
 | `oxisynth` | `sf2` | LGPL-2.1 | SoundFont instruments, `.sf2` and `.sf3`; a pure-Rust port of FluidSynth. |
