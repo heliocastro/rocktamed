@@ -230,7 +230,7 @@ The viewer comes first deliberately: it puts every part of the parser in front o
 which is the one kind of check 679 automated renders cannot give. Nothing in it edits anything, so
 a bug in it cannot damage a module.
 
-### Phase 6 — external instruments: SoundFont and plugins (planned)
+### Phase 6 — external instruments: SoundFont and plugins (in progress)
 
 OctaMED already has the idea this needs. An instrument slot with a MIDI channel set is a voice the
 module does not carry: `Player_midi` turns its notes into MIDI bytes and pushes them out of Paula's
@@ -319,7 +319,7 @@ what OctaMED would have played.
 — whose sound these songs may originally have been written against. A SoundFont of one is the
 user's to choose.
 
-### Phase 7 — the instrument window (planned)
+### Phase 7 — the instrument window (in progress)
 
 Today instruments are managed from a list on the left of the tracker and a panel that grows a
 control per feature. It does not scale to four kinds of instrument. The tracker gets a second
@@ -573,8 +573,8 @@ It is split three ways, and the split is load-bearing:
 - [ ] Phase 3 — replay core (playing; unverified against the original)
 - [x] Phase 4 — audio output
 - [x] Phase 5 — editor UI
-- [ ] Phase 6 — external instruments (steps 1–5 in; CLAP unheard)
-- [ ] Phase 7 — instrument window (planned)
+- [ ] Phase 6 — external instruments (in progress: steps 1–5 in; CLAP unheard)
+- [ ] Phase 7 — instrument window (in progress: steps 1–3 in, step 4 partly in)
 
 ## Where to pick up
 
