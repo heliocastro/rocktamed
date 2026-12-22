@@ -51,6 +51,7 @@ pub struct Synth {
     silence: [Vec<f32>; 2],
     audio: [Vec<f32>; 2],
     input: EventBuffer,
+    sent: EventBuffer,
     events: Vec<(u64, [u8; 3])>,
     steady: u64,
 }
@@ -90,6 +91,7 @@ impl Synth {
             silence: [vec![0.0; SCRATCH], vec![0.0; SCRATCH]],
             audio: [vec![0.0; SCRATCH], vec![0.0; SCRATCH]],
             input: EventBuffer::with_capacity(EVENTS),
+            sent: EventBuffer::with_capacity(EVENTS),
             events: Vec::with_capacity(EVENTS),
             steady: 0,
         })
@@ -131,15 +133,15 @@ impl Synth {
                 latency: 0,
                 channels: AudioPortBufferType::f32_output_only([&mut *l, &mut *r].into_iter()),
             }]);
-            let mut sent = EventBuffer::new();
             let Ok(started) = self.processor.as_started_mut() else {
                 continue;
             };
+            self.sent.clear();
             let processed = started.process(
                 &input_audio,
                 &mut output_audio,
                 &InputEvents::from_buffer(&self.input),
-                &mut OutputEvents::from_buffer(&mut sent),
+                &mut OutputEvents::from_buffer(&mut self.sent),
                 Some(self.steady),
                 None,
             );
