@@ -143,7 +143,11 @@ only the three things the **device** chooses and the core does not:
   core carries its tick remainder across calls, which is what
   `buffer_size_does_not_change_the_output` exists to protect.
 
-Nothing in the callback allocates, locks or does I/O.
+The adapter's own callback allocates nothing, blocks on nothing and does no I/O, and a test
+asserts that a core render allocates nothing. The editor's playback, which mixes SoundFonts and
+plugins into the same callback, adds non-blocking `try_lock`s on their voices: a slot whose lock
+the UI holds plays without it for that piece and keeps its messages for the next (Phase 7), and
+whether OxiSynth itself allocates inside its render is still unchecked.
 
 - [x] the adapter, across sample formats and channel counts
 - [x] played on a real device — a 4-channel interface at 192 kHz, no stream errors, and audible
