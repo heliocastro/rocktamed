@@ -242,11 +242,14 @@ and a writer MUST refuse to save such a module as `MMD0`.
 | 0 | `ptr` | `hlmask` → line highlight bitmap |
 | 4 | `ptr` | `blockname` |
 | 8 | `u32` | `blocknamelen` |
-| 12 | `ptr` | `pagetable` |
+| 12 | `ptr` | `pagetable` → command pages |
 | 16 | `ptr` | `cmdexttable` — per-line command extension bytes |
 | 20 | `u32[4]` | Reserved |
 
-> Only `blockname` and `blocknamelen` are read by the reference implementation. `cmdexttable`
+The page table is a `u16` count, a `u16` reserved, and that many `ptr`. Each page holds two bytes, a
+command and its argument, for every cell of the block, in the order of the block's own cells.
+
+> `blockname`, `blocknamelen` and `pagetable` are read by the reference implementation. `cmdexttable`
 > carries the high bits of extended effect data and is *behavioural*: it cannot be specified until
 > the replay's command dispatch is known.
 
@@ -272,7 +275,7 @@ instrument whose settings live in the song header only.
 | `0` | Signed 8-bit PCM |
 | `1`–`6` | Multi-octave: that many octaves of 8-bit PCM, concatenated |
 | `& 0x10` | Signed 16-bit PCM |
-| `& 0x20` | Stereo: left channel then right |
+| `& 0x20` | Stereo: two halves of `length` bytes **each**, one after the other. `length` counts one half |
 | `-1` | Synthetic instrument — waveform and volume tables, no PCM |
 | `-2` | Hybrid — a sampled attack followed by a synthetic body |
 
@@ -288,6 +291,20 @@ reader SHOULD retain it verbatim rather than discard it.
 ## 7. Extension block
 
 At `header.expdata`. Everything in it is optional.
+
+An `exp_smp` record. A field is present only if the stored entry size reaches past it.
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0 | `u8` | Hold, in ticks; 0 holds for ever |
+| 1 | `u8` | Decay, in volume steps per tick |
+| 2 | `u8` | MIDI: suppress note-off |
+| 3 | `i8` | Finetune, −8…+7 |
+| 5 | `u8` | Flags: bit 0 loops, bit 3 loops back and forth |
+| 10 | `u32` | Loop start, in frames |
+| 14 | `u32` | Loop length, in frames |
+
+The loop of the instrument header counts in words of two frames, for 16-bit samples too.
 
 | Offset | Type | Name | Meaning |
 |---|---|---|---|

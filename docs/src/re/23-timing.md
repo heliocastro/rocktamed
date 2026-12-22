@@ -41,6 +41,10 @@ The check that caught it: set the module to tempo 6 with BPM mode off, which is 
 — six ticks per line at the PAL vertical blank, 50 Hz exactly, no formula involved. Eight lines
 must take `8 * 6 / 50` = **960 ms**. The recording said 767.8 ms.
 
+**The expectation was wrong as well.** Tempo 6 is a CIA latch of 14500, and eight lines take
+981.1 ms ([29](29-original-verification.md)). The 977 ms below was nearer the truth than the 960
+it was judged by.
+
 That is not the emulator. A ten-second sine played straight into BlackHole from the host and
 recorded back came out **7.96 seconds long with its pitch unchanged** — 439.45 Hz where 440 went
 in. Unchanged pitch with a shorter duration means samples were dropped, not time stretched:
@@ -112,6 +116,9 @@ Two other things fell out of the same click tracks, both confirming what the par
   75.8, 75.8 and 74.1 in the uncalibrated units of the time — flat, as it should be.
 
 ## What does not agree yet
+
+**Since settled**, by comparing waveforms rather than envelopes: 0.96 for this module
+([29](29-original-verification.md)).
 
 Timing is not the whole of playback, and `octamed_test.med` does not come out the same. The
 comparison says:
