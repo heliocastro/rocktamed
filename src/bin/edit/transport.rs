@@ -14,7 +14,9 @@
 //! side waits. While a keyboard is connected the stream stays open with the song stopped
 //! ([`Transport::listen`]), because a live note needs something to play it.
 
-use std::sync::atomic::{AtomicI8, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+};
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -33,6 +35,17 @@ pub const C3_KEY: i16 = 48;
 /// Live notes the ring holds between two callbacks. A callback is a few milliseconds; nobody
 /// plays 256 notes in that.
 const LIVE: usize = 256;
+
+/// The most samples one take keeps: 128 MiB of `f32`, a little over five minutes of stereo at
+/// 48 kHz. Past it the input is dropped rather than growing the buffer without limit.
+const TAKE_MAX: usize = 32 * 1024 * 1024;
+
+/// Append `data` to `samples` until it holds `cap`, returning whether anything was dropped.
+fn extend_capped(samples: &mut Vec<f32>, data: &[f32], cap: usize) -> bool {
+    let take = cap.saturating_sub(samples.len()).min(data.len());
+    samples.extend_from_slice(&data[..take]);
+    take < data.len()
+}
 
 /// Notes on their way from the MIDI thread to the audio thread, and what the UI says they play.
 pub struct Live {
@@ -372,15 +385,18 @@ impl Transport {
         let config = device.default_input_config()?;
         let (channels, rate) = (config.channels(), config.sample_rate());
         let samples = Arc::new(std::sync::Mutex::new(Vec::<f32>::new()));
+        let capped = Arc::new(AtomicBool::new(false));
         let filling = Arc::clone(&samples);
+        let full = Arc::clone(&capped);
         let stream = device.build_input_stream(
             config.into(),
             move |data: &[f32], _| {
                 // The editor takes the lock only once the stream is gone, so this one never
-                // waits. ponytail: grows the buffer on the input's thread; a ring and a writer
-                // thread if a long take ever drops audio.
+                // waits. The buffer stops at TAKE_MAX: a take that long is already too long.
                 if let Ok(mut samples) = filling.try_lock() {
-                    samples.extend_from_slice(data);
+                    if extend_capped(&mut samples, data, TAKE_MAX) {
+                        full.store(true, Ordering::Relaxed);
+                    }
                 }
             },
             |e| eprintln!("input stream error: {e}"),
@@ -390,6 +406,7 @@ impl Transport {
         self.input = Some(Recording {
             _stream: stream,
             samples,
+            capped,
             channels,
             rate,
         });
@@ -402,6 +419,9 @@ impl Transport {
             let rate = recording.rate;
             let channels = recording.channels as usize;
             drop(recording._stream);
+            if recording.capped.load(Ordering::Relaxed) {
+                eprintln!("take reached its 128 MiB cap; the rest of the recording was dropped");
+            }
             let samples =
                 std::mem::take(&mut *recording.samples.lock().unwrap_or_else(|e| e.into_inner()));
             if !samples.is_empty() {
@@ -635,6 +655,7 @@ impl Transport {
 struct Recording {
     _stream: cpal::Stream,
     samples: Arc<std::sync::Mutex<Vec<f32>>>,
+    capped: Arc<AtomicBool>,
     channels: u16,
     rate: u32,
 }
@@ -810,6 +831,23 @@ mod tests {
         assert_eq!(pending.dropped, 4);
         pending.push(40, &[0xF0, 0x7E, 0x7F, 0x09, 0xF7]);
         assert_eq!(pending.dropped, 5, "a dump does not fit a pending slot");
+    }
+
+    #[test]
+    fn a_take_stops_at_its_cap_and_says_so() {
+        let mut samples = vec![0.5f32; 8];
+        assert!(
+            !extend_capped(&mut samples, &[1.0; 2], 10),
+            "fills it exactly"
+        );
+        assert_eq!(samples.len(), 10);
+        assert_eq!(samples[8..], [1.0, 1.0]);
+        assert!(
+            extend_capped(&mut samples, &[2.0; 4], 10),
+            "anything past the cap is dropped"
+        );
+        assert_eq!(samples.len(), 10);
+        assert!(samples.iter().all(|s| *s != 2.0));
     }
 
     #[test]

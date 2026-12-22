@@ -434,7 +434,7 @@ result is handed over for testing before step 2 starts.
      buffer by buffer at 48 → 44.1 kHz). The FM-1's audio input ("Felucca", 2 ch at 48 kHz) opens
      and streams; not yet heard by ear.
      Not done: the offset is set by hand, not measured; the editor does not play the take back;
-     the input's thread grows its buffer as it goes (marked `ponytail:`).
+     the input's thread stops at 128 MiB of samples — a little over five minutes of stereo at 48 kHz — drops the rest and says so when the take ends.
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per
    MIDI channel" left over from Phase 6 step 4), the patch picker, and its window. Saving a
    plugin's state with the song comes here. In installments:
