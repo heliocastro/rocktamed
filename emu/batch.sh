@@ -3,11 +3,11 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Record the original playing a spread of modules and compare each against our looped render.
-# Unattended; about a minute per module. See docs/src/re/24-batch.md for what it can and cannot
-# tell you.
+# Record the original playing a spread of modules and compare each waveform with ours.
+# Unattended; about ten seconds per module. See docs/src/re/29-original-verification.md for what
+# it can and cannot tell you.
 #
-#   emu/batch.sh --dist /path/to/Soundstudio [--count 25] [--out DIR]
+#   emu/batch.sh --dist /path/to/Soundstudio [--count 25] [--jobs N] [--out DIR]
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -15,7 +15,8 @@ root="$here/.."
 dist=""
 count=25
 out="${TMPDIR:-/tmp}/rocktamed-batch"
-seconds=40
+seconds=22
+jobs=4
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -23,6 +24,7 @@ while [ $# -gt 0 ]; do
         --count) count="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
         --seconds) seconds="$2"; shift 2 ;;
+        --jobs) jobs="$2"; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -37,31 +39,34 @@ while IFS= read -r name; do all+=("$name"); done < <(cd "$root/tracks" && ls -1 
 step=$(( ${#all[@]} / count ))
 [ "$step" -ge 1 ] || step=1
 
+(cd "$root" && cargo build --release -q --example compare)
+
+picked=()
+for (( i = 0; i < ${#all[@]} && i / step < count; i += step )); do picked+=("${all[$i]}"); done
+
+# Unpacking the player is the first run's job, and must not be everyone's at once.
+"$here/run.sh" --dist "$dist" --dry-run > /dev/null
+
+one() {
+    safe=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')
+    rm -f "$out/$safe.wav"
+    "$here/run.sh" --dist "$dist" --module "$1" --fast --seconds "$seconds" \
+        --record "$out/$safe.wav" > "$out/$safe.log" 2>&1 || true
+    result=$("$root/target/release/examples/compare" --wave "$out/$safe.wav" \
+        "$root/tracks/$1" 2>&1 || true)
+    # A stereo recording is 200 kB a second, and nothing reads it again.
+    [ -n "${KEEP:-}" ] || rm -f "$out/$safe.wav"
+    median=$(sed -nE 's/.*median ([0-9.]+).*/\1/p' <<< "$result")
+    lowest=$(sed -nE 's/.*lowest tenth ([-0-9.]+).*/\1/p' <<< "$result")
+    printf '%s\t%s\t%s\n' "$1" "${median:--}" "${lowest:--}" | tee "$out/$safe.tsv"
+}
+export -f one
+export here root dist out seconds
+printf '%s\0' "${picked[@]}" | xargs -0 -P "$jobs" -I '{}' bash -c 'one "$1"' _ '{}'
+
 report="$out/report.tsv"
-printf 'module\tcorrelation\tlevel_ratio\tnotes\n' > "$report"
-
-(cd "$root" && cargo build --release -q --bin rocktamed-render --example compare)
-
-for (( i = 0; i < ${#all[@]} && i / step < count; i += step )); do
-    module="${all[$i]}"
-    safe=$(printf '%s' "$module" | tr -c 'A-Za-z0-9._-' '_')
-    amiga="$out/$safe.amiga.wav"
-    ours="$out/$safe.ours.wav"
-    echo "== $module"
-
-    "$root/target/release/rocktamed-render" "$root/tracks/$module" "$ours" "$((seconds + 5))" --loop > /dev/null
-    "$here/run.sh" --dist "$dist" --module "$module" --seconds "$seconds" --record "$amiga" > /dev/null 2>&1 || true
-
-    if [ ! -s "$amiga" ]; then
-        printf '%s\t-\t-\tno recording\n' "$module" >> "$report"
-        continue
-    fi
-    result=$("$root/target/release/examples/compare" "$amiga" "$ours" 2>&1 || true)
-    corr=$(sed -nE 's/.*best correlation ([-0-9.]+).*/\1/p' <<< "$result" | head -1)
-    ratio=$(sed -nE 's/.*median level ratio ([0-9.]+)x.*/\1/p' <<< "$result" | head -1)
-    notes=$(grep -oE '(amiga|ours)\.wav falls silent at [0-9]+s' <<< "$result" | sed 's/.*\///' | paste -sd ';' - || true)
-    printf '%s\t%s\t%s\t%s\n' "$module" "${corr:--}" "${ratio:--}" "${notes:-}" >> "$report"
-    tail -1 "$report"
+printf 'module\tmedian\tlowest_tenth\n' > "$report"
+for module in "${picked[@]}"; do
+    cat "$out/$(printf '%s' "$module" | tr -c 'A-Za-z0-9._-' '_').tsv" >> "$report"
 done
-
 echo "report: $report"

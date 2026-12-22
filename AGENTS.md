@@ -42,6 +42,8 @@ Rules any agent (or human) working in this repository must follow.
 | CLAP hosting (optional) | `clack-host` | MIT/Apache-2.0 |
 | MIDI input and output (optional) | `midir` | MIT |
 | VST3 hosting (optional) | `vst3-host` | MIT |
+| Running the original (optional) | `fs-uae` (cask `fs-uae-emulator`) | GPL-2.0-or-later |
+| Unpacking the original's player (optional) | `lhasa` | ISC |
 | Documentation | `mdbook` | MPL-2.0 |
 | VCS | `git` | GPL-2.0 |
 | Release publishing | `gh` (GitHub CLI) | MIT |
