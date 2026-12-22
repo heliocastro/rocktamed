@@ -37,7 +37,7 @@ fn main() {
             vec![(1, 7), (1, 8), (1, 9), (1, 10), (1, 11), (1, 12)],
         ),
     ] {
-        let mut module = Module::new_song();
+        let mut module = Module::new_song().expect("the new-song template parses");
         module.song.instruments[0].midi_channel = 1;
         module.song.instruments[0].volume = 64;
         module.midi_cmd3x = settings;

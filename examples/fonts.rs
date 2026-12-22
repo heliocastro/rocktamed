@@ -89,7 +89,7 @@ fn sweep(font: &sf2::SoundFont, bank: u8, program: u8) -> (Vec<u8>, f32, bool) {
     let rate = 44_100;
     let mut synth = sf2::Synth::for_slot(font, rate, 0).expect("a font that read makes a synth");
     synth.set_patch(bank, program);
-    let mut module = rocktamed::mmd::Module::new_song();
+    let mut module = rocktamed::mmd::Module::new_song().expect("the new-song template parses");
     module.song.instruments[0].volume = 64;
     let mut player = Player::new(module, rate);
     player.set_font_slots(1);

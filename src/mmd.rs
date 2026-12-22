@@ -501,7 +501,7 @@ impl Module {
     /// does to it afterwards is the patching [`Module::save`] already does to a module read from
     /// disk. `MMD2` rather than `MMD0` because it holds full-range commands and numbered play
     /// sequences; OctaMED SoundStudio reads it.
-    pub fn new_song() -> Self {
+    pub fn new_song() -> Result<Self> {
         const TRACKS: usize = 4;
         const LINES: usize = 64;
         let song = 52;
@@ -558,7 +558,7 @@ impl Module {
         put32(&mut f, pseqtab, playseq as u32);
         f[trackvols..trackvols + TRACKS].fill(64);
 
-        Module::parse(&f).expect("the new-song template parses")
+        Module::parse(&f)
     }
 
     /// Parse a whole module image.
@@ -2034,7 +2034,7 @@ mod new_song_tests {
 
     #[test]
     fn a_new_song_is_an_empty_mmd2_that_plays() {
-        let song = Module::new_song();
+        let song = Module::new_song().expect("the new-song template parses");
         assert_eq!(song.format, Format::Mmd2);
         assert_eq!(song.blocks.len(), 1);
         assert_eq!((song.blocks[0].tracks, song.blocks[0].lines), (4, 64));
@@ -2057,7 +2057,7 @@ mod new_song_tests {
 
     #[test]
     fn a_song_name_is_saved_even_with_no_extension_block() {
-        let mut song = Module::new_song();
+        let mut song = Module::new_song().expect("the new-song template parses");
         song.name = Some("Première".into());
         let out = reparse(&song);
         assert_eq!(out.name.as_deref(), Some("Première"), "Latin-1 survives");
@@ -2070,7 +2070,7 @@ mod new_song_tests {
 
     #[test]
     fn a_new_sample_is_saved_into_the_sample_table() {
-        let mut song = Module::new_song();
+        let mut song = Module::new_song().expect("the new-song template parses");
         song.samples[2] = Some(Sample::pcm16(vec![0, 1000, -1000, i16::MAX]));
         let out = reparse(&song);
         assert_eq!(out.samples.len(), NUM_INSTRUMENTS);
@@ -2103,7 +2103,7 @@ mod new_song_tests {
 
     #[test]
     fn instrument_names_are_saved_and_read_back() {
-        let mut song = Module::new_song();
+        let mut song = Module::new_song().expect("the new-song template parses");
         song.instrument_names = vec!["kick".into(), String::new(), "Große Trommel".into()];
         let out = reparse(&song);
         assert_eq!(&out.instrument_names[..3], &song.instrument_names[..]);
@@ -2123,14 +2123,14 @@ mod new_song_tests {
 
     #[test]
     fn a_long_name_is_cut_to_what_the_field_holds() {
-        let mut song = Module::new_song();
+        let mut song = Module::new_song().expect("the new-song template parses");
         song.instrument_names = vec!["x".repeat(60)];
         assert_eq!(reparse(&song).instrument_names[0], "x".repeat(39));
     }
 
     #[test]
     fn block_and_sequence_names_and_the_annotation_are_saved() {
-        let mut song = Module::new_song();
+        let mut song = Module::new_song().expect("the new-song template parses");
         song.blocks[0].name = "intro".into();
         song.song.sequences[0].name = "main".into();
         song.annotation = Some("line one\nline two".into());
@@ -2162,7 +2162,7 @@ mod new_song_tests {
 
     #[test]
     fn midi_command_3x_settings_are_saved_and_read_back() {
-        let mut song = Module::new_song();
+        let mut song = Module::new_song().expect("the new-song template parses");
         song.midi_cmd3x = vec![(0, 7), (1, 7), (2, 0x0102), (5, 0x3FFF)];
         let out = reparse(&song);
         assert_eq!(out.midi_cmd3x, song.midi_cmd3x);
