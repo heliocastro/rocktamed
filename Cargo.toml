@@ -28,7 +28,6 @@ audio = ["dep:cpal"]
 flac = ["dep:flacenc"]
 # The editor. See PLAN.md, Phase 5, for why egui and not a retained-mode toolkit.
 gui = ["dep:eframe", "dep:rfd"]
-eframe = ["dep:eframe"]
 # SoundFont playback, with OxiSynth (LGPL-2.1, a pure-Rust port of FluidSynth), sf3 included
 # through its Ogg Vorbis decoder. See PLAN.md, Phase 7.
 # The editor loads one through a native file dialog, which is why gui brings rfd.
