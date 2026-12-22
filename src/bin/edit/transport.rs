@@ -507,6 +507,10 @@ impl Transport {
         player.set_font_slots(self.font_slots);
         #[cfg(feature = "midi-output")]
         let mut devices = self.devices.clone();
+        #[cfg(feature = "vst3")]
+        let mut plugin_pending: Vec<Pending> = (0..plugins.len()).map(|_| Pending::new()).collect();
+        #[cfg(feature = "sf2")]
+        let mut font_pending: Vec<Pending> = (0..fonts.len()).map(|_| Pending::new()).collect();
         let head = Arc::clone(&self.head);
         let mut scratch = vec![0.0f32; 8192 * 2];
 
@@ -529,7 +533,8 @@ impl Transport {
                     let run = (frames - done).min(scratch.len() / 2);
                     let stereo = &mut scratch[..run * 2];
                     // A plugin's lock is the UI's only while it opens a stream or the plugin's
-                    // window; a buffer in that moment plays without it. On the stack, one per slot.
+                    // window; a buffer in that moment plays without it, and its messages wait in
+                    // the slot's pending queue for the next piece. On the stack, one per slot.
                     #[cfg(feature = "vst3")]
                     let mut plugged: [Option<
                         std::sync::MutexGuard<rocktamed::vst3::Synth>,
@@ -537,6 +542,12 @@ impl Transport {
                         std::array::from_fn(|i| plugins.get(i).and_then(|p| p.try_lock().ok()));
                     #[cfg(feature = "vst3")]
                     let mut instances = plugged.each_mut().map(|g| g.as_deref_mut());
+                    #[cfg(feature = "vst3")]
+                    for (i, pending) in plugin_pending.iter_mut().enumerate() {
+                        if let Some(Some(synth)) = instances.get_mut(i) {
+                            pending.flush(|frame, bytes| synth.event(frame, bytes));
+                        }
+                    }
                     // Each font's lock is the UI's only while it changes the font's settings;
                     // on the stack, at most one per slot, so nothing is allocated here.
                     #[cfg(feature = "sf2")]
@@ -545,13 +556,23 @@ impl Transport {
                     >; 64] = std::array::from_fn(|i| fonts.get(i).and_then(|f| f.try_lock().ok()));
                     #[cfg(feature = "sf2")]
                     let mut synths = held.each_mut().map(|g| g.as_deref_mut());
+                    #[cfg(feature = "sf2")]
+                    for (i, pending) in font_pending.iter_mut().enumerate() {
+                        if let Some(Some(synth)) = synths.get_mut(i) {
+                            pending.flush(|frame, bytes| synth.slot_event(frame, i as u8, bytes));
+                        }
+                    }
                     let mut rig = Rig {
                         #[cfg(feature = "midi-output")]
                         devices: &mut devices,
                         #[cfg(feature = "sf2")]
                         fonts: &mut synths,
+                        #[cfg(feature = "sf2")]
+                        font_pending: &mut font_pending,
                         #[cfg(feature = "vst3")]
                         plugins: &mut instances,
+                        #[cfg(feature = "vst3")]
+                        plugin_pending: &mut plugin_pending,
                         _rig: std::marker::PhantomData,
                     };
                     rocktamed::midi::render(&mut player, stereo, &mut [&mut rig]);
@@ -618,6 +639,50 @@ struct Recording {
     rate: u32,
 }
 
+/// Messages one slot's voice could not take because the UI held its lock, kept for the next piece
+/// instead of being lost. Fixed capacity, so the audio thread never allocates and a burst past the
+/// cap drops and counts rather than growing. Only channel messages fit; a dump arriving while the
+/// lock is held is dropped.
+#[cfg(any(feature = "sf2", feature = "vst3"))]
+const PENDING: usize = 64;
+
+#[cfg(any(feature = "sf2", feature = "vst3"))]
+struct Pending {
+    queue: [(u64, [u8; 3], u8); PENDING],
+    len: usize,
+    dropped: u64,
+}
+
+#[cfg(any(feature = "sf2", feature = "vst3"))]
+impl Pending {
+    fn new() -> Self {
+        Pending {
+            queue: [(0, [0; 3], 0); PENDING],
+            len: 0,
+            dropped: 0,
+        }
+    }
+
+    fn push(&mut self, frame: u64, message: &[u8]) {
+        if message.len() > 3 || self.len == PENDING {
+            self.dropped += 1;
+            return;
+        }
+        let mut bytes = [0u8; 3];
+        bytes[..message.len()].copy_from_slice(message);
+        self.queue[self.len] = (frame, bytes, message.len() as u8);
+        self.len += 1;
+    }
+
+    /// Hand what was kept to the voice, in order, and empty the queue.
+    fn flush(&mut self, mut send: impl FnMut(u64, &[u8])) {
+        for (frame, bytes, len) in self.queue.iter().take(self.len) {
+            send(*frame, &bytes[..*len as usize]);
+        }
+        self.len = 0;
+    }
+}
+
 /// Everything the MIDI instruments play through, for one buffer: the SoundFonts and the plugins,
 /// borrowed so the audio thread allocates nothing to put them together.
 struct Rig<'a, 'b> {
@@ -625,8 +690,12 @@ struct Rig<'a, 'b> {
     devices: &'a mut [crate::midiout::Device],
     #[cfg(feature = "sf2")]
     fonts: &'a mut [Option<&'b mut rocktamed::sf2::Synth>],
+    #[cfg(feature = "sf2")]
+    font_pending: &'a mut [Pending],
     #[cfg(feature = "vst3")]
     plugins: &'a mut [Option<&'b mut rocktamed::vst3::Synth>],
+    #[cfg(feature = "vst3")]
+    plugin_pending: &'a mut [Pending],
     _rig: std::marker::PhantomData<(&'a mut (), &'b ())>,
 }
 
@@ -637,15 +706,29 @@ impl MidiSink for Rig<'_, '_> {
             device.event(_frame, _message);
         }
         #[cfg(feature = "vst3")]
-        for plugin in self.plugins.iter_mut().flatten() {
-            plugin.event(_frame, _message);
+        for (i, plugin) in self.plugins.iter_mut().enumerate() {
+            match plugin {
+                Some(plugin) => plugin.event(_frame, _message),
+                None => {
+                    if let Some(pending) = self.plugin_pending.get_mut(i) {
+                        pending.push(_frame, _message);
+                    }
+                }
+            }
         }
     }
 
     fn slot_event(&mut self, _frame: u64, _slot: u8, _message: &[u8]) {
         #[cfg(feature = "sf2")]
-        for font in self.fonts.iter_mut().flatten() {
-            font.slot_event(_frame, _slot, _message);
+        for (i, font) in self.fonts.iter_mut().enumerate() {
+            match font {
+                Some(font) => font.slot_event(_frame, _slot, _message),
+                None => {
+                    if let Some(pending) = self.font_pending.get_mut(i) {
+                        pending.push(_frame, _message);
+                    }
+                }
+            }
         }
     }
 }
@@ -704,6 +787,30 @@ fn unpack(packed: u64) -> Option<Playhead> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A locked slot keeps its messages in order and hands them over when the lock is free again;
+    /// past the fixed cap they are counted, not stored.
+    #[cfg(any(feature = "sf2", feature = "vst3"))]
+    #[test]
+    fn a_locked_slot_keeps_its_messages_for_the_next_piece() {
+        let mut pending = Pending::new();
+        pending.push(10, &[0x90, 60, 100]);
+        pending.push(20, &[0x80, 60, 0]);
+        let mut heard = Vec::new();
+        pending.flush(|frame, bytes| heard.push((frame, bytes.to_vec())));
+        assert_eq!(
+            heard,
+            vec![(10, vec![0x90, 60, 100]), (20, vec![0x80, 60, 0])]
+        );
+        assert_eq!(pending.len, 0, "flushing empties the queue");
+        for _ in 0..PENDING + 4 {
+            pending.push(30, &[0x90, 61, 1]);
+        }
+        assert_eq!(pending.len, PENDING);
+        assert_eq!(pending.dropped, 4);
+        pending.push(40, &[0xF0, 0x7E, 0x7F, 0x09, 0xF7]);
+        assert_eq!(pending.dropped, 5, "a dump does not fit a pending slot");
+    }
 
     #[test]
     fn a_live_note_survives_the_ring() {
