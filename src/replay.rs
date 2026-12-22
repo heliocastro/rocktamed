@@ -14,7 +14,7 @@
 
 use crate::limits::{FLUSH, OUTBOX};
 use crate::midi::MidiSink;
-use crate::mmd::{Instrument, Module, Note, Sample, SampleData};
+use crate::mmd::{Instrument, InstrumentExt, Module, Note, Sample, SampleData};
 
 /// Paula's PAL clock. Periods are divided into it to get a sampling rate.
 pub const PAL_CLOCK: f64 = 3_546_895.0;
@@ -117,7 +117,16 @@ enum Wave<'a> {
     Raw(&'a [u8]),
 }
 
-impl Wave<'_> {
+impl<'a> Wave<'a> {
+    fn of(data: &'a SampleData) -> Self {
+        match data {
+            SampleData::Pcm8(d) => Wave::Eight(d),
+            SampleData::MultiOctave { data, .. } => Wave::Eight(data),
+            SampleData::Pcm16(d) => Wave::Sixteen(d),
+            SampleData::Synth(d) | SampleData::Hybrid(d) => Wave::Raw(d),
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Wave::Eight(d) => d.len(),
@@ -133,15 +142,11 @@ impl Wave<'_> {
             Wave::Raw(d) => d[index] as i8 as f32 / 128.0,
         }
     }
-
-    /// Frames per on-disk loop word. Loop points are counted in two-byte words either way.
-    fn frames_per_word(&self) -> usize {
-        match self {
-            Wave::Eight(_) | Wave::Raw(_) => 2,
-            Wave::Sixteen(_) => 1,
-        }
-    }
 }
+
+/// Frames per loop word in an instrument's settings, whatever the sample's width: `Player_mix`
+/// doubles the word (`0x11DC`) and compares it with a frame index.
+const FRAMES_PER_WORD: usize = 2;
 
 /// A synthetic instrument, addressed by offsets from the instrument structure rather than from
 /// this slice, which starts six bytes into it. See `docs/src/re/10-synth.md`.
@@ -517,6 +522,22 @@ struct Channel {
     porta_speed: u8,
     sample_offset: usize,
 
+    /// Ticks notes are held for, and how fast they fade after, from the instrument or command
+    /// `0x08`: `0x06(a5)` and `0x07(a5)`.
+    hold: u8,
+    decay: u8,
+    /// Ticks left before this note is let go, `0x05(a5)`, or `None` when nothing is counting.
+    hold_left: Option<u16>,
+    /// The fade in progress, `0x5D(a5)`, and the one waiting for the hold to end, `0x5C(a5)`.
+    fade: u8,
+    fade_next: u8,
+
+    /// Command `0x20` with no argument, mixing mode only: play the sample from its end.
+    reversed: bool,
+    /// Which way the voice is moving now, and whether its loop turns round at each end.
+    backwards: bool,
+    ping_pong: bool,
+
     // Oscillators.
     vib_pos: u8,
     vib_speed: u8,
@@ -566,6 +587,11 @@ struct Channel {
 }
 
 impl Channel {
+    /// Start counting the instrument's hold, or nothing if it has none.
+    fn start_hold(&mut self) {
+        self.hold_left = (self.hold != 0).then_some(self.hold as u16);
+    }
+
     /// Slide by `delta`, stopping at `floor`.
     fn slide_period(&mut self, delta: i16, floor: u16) {
         let p = (self.period as i32 + delta as i32).max(floor as i32);
@@ -749,15 +775,17 @@ impl MixPan {
         })
     }
 
-    fn gains(self, pan: i8) -> (f32, f32) {
-        match self {
-            MixPan::Mono => (1.0, 1.0),
-            // The table choice rounds to a multiple of 32 before dividing (`andi.w #$ffe0`),
-            // which this does not reproduce; it moves a voice by at most one volume step.
-            MixPan::Panned => {
-                let p = pan.clamp(-16, 16) as f32;
-                ((16.0 - p) / 32.0, (16.0 + p) / 32.0)
-            }
+    /// The volume of each side for a voice at `volume` (1–64) and `pan`, as the volume each
+    /// side's table stands for; zero is a side the voice does not play on.
+    fn sides(self, volume: u8, pan: i8) -> (u8, u8) {
+        let index = volume.clamp(1, 64) as i32 - 1;
+        // `0x36A4`: table ((16 ∓ pan) * index) / 32, rounded down.
+        let side = |weight: i32| ((weight * index) >> 5) as u8 + 1;
+        match (self, pan.clamp(-16, 16) as i32) {
+            (MixPan::Mono, _) => (volume, volume),
+            (MixPan::Panned, -16) => (volume, 0),
+            (MixPan::Panned, 16) => (0, volume),
+            (MixPan::Panned, pan) => (side(16 - pan), side(16 + pan)),
         }
     }
 }
@@ -867,8 +895,8 @@ fn base_shift(song: &crate::mmd::Song) -> u8 {
     shift
 }
 
-/// `Player_mix`'s volume-to-shift table at `0x377E`, indexed by volume 0–65: `6 - floor(log2(v +
-/// 1))`, so a 16-bit sample's volume moves in 6 dB steps rather than linearly.
+/// `Player_mix`'s volume-to-shift table at `0x377E`, indexed by a volume less one (`0x35EE`): `6 -
+/// floor(log2(volume))`, so a 16-bit sample's volume moves in 6 dB steps rather than linearly.
 const SHIFT_BY_VOLUME: [u8; 66] = [
     6, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0,
@@ -891,12 +919,15 @@ impl MixVolume {
         })
     }
 
-    /// The gain for a 16-bit sample on one side, given the table index its routine uses. The
+    /// The gain for a 16-bit sample on one side, given the volume that side plays at. The
     /// mixer shifts the sample right by the host's base shift plus `SHIFT_BY_VOLUME[index]`
     /// (`0x3710`–`0x377C`) — `asr`, so a power of two, into the same buffer the 8-bit tables add
     /// into.
-    fn shift16(self, index: usize, extra: u8) -> f32 {
-        let shift = self.shift + SHIFT_BY_VOLUME[index.min(65)] + extra;
+    fn shift16(self, volume: u8, extra: u8) -> f32 {
+        if volume == 0 {
+            return 0.0;
+        }
+        let shift = self.shift + SHIFT_BY_VOLUME[volume as usize - 1] + extra;
         (0.5f32).powi(shift as i32)
     }
 
@@ -1092,10 +1123,15 @@ impl Player {
     /// `0x70(a5)` = track volume times master volume over 16 (`0x1BD6`), then >> 7, less one,
     /// floored at zero. Full volume everywhere gives 64 * 256 >> 7 = 128, less one: 127.
     fn velocity(&self, track: usize) -> u8 {
+        ((self.channels[track].volume as u32 * self.volume_scale(track)) >> 7).saturating_sub(1)
+            as u8
+    }
+
+    /// `0x70(a5)`: a track's volume times the master's, so that 256 leaves a note as it is.
+    fn volume_scale(&self, track: usize) -> u32 {
         let song = &self.module.song;
         let track_volume = song.track_volumes.get(track).copied().unwrap_or(64) as u32;
-        let scale = (track_volume * song.master_volume as u32) >> 4;
-        ((self.channels[track].volume as u32 * scale) >> 7).saturating_sub(1) as u8
+        (track_volume * song.master_volume as u32) >> 4
     }
 
     /// Play one block over and over instead of the song's order, from its first line.
@@ -1178,6 +1214,7 @@ impl Player {
         }
         // Past either end, the nearest note there is: trigger clamps the transposed note to the
         // period table, and a note of 0 would be no note at all.
+        self.select_instrument(voice, slot);
         self.trigger(
             voice,
             Note {
@@ -1410,12 +1447,7 @@ impl Player {
     }
 
     fn wave(&self, slot: usize) -> Option<Wave<'_>> {
-        match self.sample(slot)?.data {
-            SampleData::Pcm8(ref d) => Some(Wave::Eight(d)),
-            SampleData::MultiOctave { ref data, .. } => Some(Wave::Eight(data)),
-            SampleData::Pcm16(ref d) => Some(Wave::Sixteen(d)),
-            SampleData::Synth(ref d) | SampleData::Hybrid(ref d) => Some(Wave::Raw(d)),
-        }
+        Some(Wave::of(&self.sample(slot)?.data))
     }
 
     // -- sequencing ------------------------------------------------------------------------
@@ -1436,14 +1468,160 @@ impl Player {
             return;
         }
 
-        for track in 0..tracks.min(self.song_tracks) {
-            let Some(note) = self.block().and_then(|b| b.note(self.line, track)) else {
+        // Three passes, as the original makes them (`0x0674`, `0x0820`, `0x06E4`): every track takes
+        // on its instrument, then every page of commands runs, then the notes start.
+        let tracks = tracks.min(self.song_tracks);
+        for track in 0..tracks {
+            self.channels[track].deferred = false;
+            match self.cell(track, 0) {
+                Some(note) if note.instrument != 0 => {
+                    self.select_instrument(track, note.instrument as usize - 1)
+                }
+                _ => {}
+            }
+        }
+        for page in 0..self.pages() {
+            for track in 0..tracks {
+                if let Some(note) = self.cell(track, page) {
+                    self.line_command(track, note);
+                }
+            }
+        }
+        for track in 0..tracks {
+            let Some(note) = self.cell(track, 0) else {
                 continue;
             };
-            self.channels[track].deferred = false;
-            self.line_command(track, note);
-            if !self.channels[track].deferred {
+            if !self.channels[track].deferred && note.note != 0 {
+                self.channels[track].start_hold();
                 self.trigger(track, note);
+            }
+        }
+        self.extend_holds(tracks);
+    }
+
+    /// Pages of commands the current block has: its own, and any extra ones.
+    fn pages(&self) -> usize {
+        1 + self.block().map_or(0, |b| b.pages.len())
+    }
+
+    /// The current line's cell on a track, with the command of one of the block's pages.
+    fn cell(&self, track: usize, page: usize) -> Option<Note> {
+        let block = self.block()?;
+        let note = block.note(self.line, track)?;
+        let Some(extra) = page.checked_sub(1) else {
+            return Some(note);
+        };
+        let (command, data) = block
+            .pages
+            .get(extra)?
+            .get(self.line * block.tracks as usize + track)
+            .copied()?;
+        Some(Note {
+            command: command & 0x3F,
+            data,
+            ..note
+        })
+    }
+
+    /// What naming an instrument does, with a note or without one (`Player_mix` `0x0696`): the
+    /// channel takes on its volume, hold, decay and finetune, and forgets any sample offset or
+    /// reversal. A note that names none keeps all of them as they are.
+    fn select_instrument(&mut self, track: usize, slot: usize) {
+        let volume = self.instrument(slot).unwrap_or_default().volume;
+        let ext = self
+            .module
+            .instrument_ext
+            .get(slot)
+            .copied()
+            .unwrap_or_default();
+        let channel = &mut self.channels[track];
+        channel.instrument = slot;
+        channel.volume = volume.min(MAX_VOLUME);
+        channel.hold = ext.hold;
+        channel.decay = ext.decay;
+        channel.finetune = ext.finetune.clamp(-8, 7);
+        channel.sample_offset = 0;
+        channel.reversed = false;
+    }
+
+    /// Where the song goes after this line, as far as the line's own commands have settled it.
+    fn next_line(&self) -> Option<(usize, usize)> {
+        let wrap = |position: usize| {
+            if position < self.order.len() {
+                position
+            } else {
+                0
+            }
+        };
+        Some(match self.advance {
+            Advance::Stop => return None,
+            Advance::Break(line) => (wrap(self.position + 1), line as usize),
+            Advance::Jump(position) => (wrap(position as usize), 0),
+            Advance::Loop => (self.position, self.loop_line),
+            Advance::Continue => {
+                if self.line + 1 < self.block()?.lines as usize {
+                    (self.position, self.line + 1)
+                } else {
+                    (wrap(self.position + 1), 0)
+                }
+            }
+        })
+    }
+
+    /// A held note runs on through a next line that names an instrument without a note, or that
+    /// slides to one with command `0x03` (`0x07EC`).
+    fn extend_holds(&mut self, tracks: usize) {
+        let Some((position, line)) = self.next_line() else {
+            return;
+        };
+        for track in 0..tracks {
+            if self.channels[track].hold_left.is_none() {
+                continue;
+            }
+            let next = self
+                .order
+                .get(position)
+                .and_then(|&block| self.module.blocks.get(block as usize))
+                .and_then(|block| block.note(line, track))
+                .unwrap_or_default();
+            let runs_on = if next.note == 0 {
+                next.instrument != 0
+            } else {
+                next.command == 0x03
+            };
+            if runs_on {
+                let ticks = self.ticks_per_line as u16;
+                let held = &mut self.channels[track].hold_left;
+                *held = held.map(|left| left.saturating_add(ticks));
+            }
+        }
+    }
+
+    /// Count a track's hold down by a tick and fade it once it has run out (`0x0BF4`). With no
+    /// decay the note simply ends; a synthetic instrument jumps its volume program instead.
+    fn run_hold(&mut self, track: usize) {
+        let channel = &mut self.channels[track];
+        let expired = channel.hold_left == Some(0);
+        channel.hold_left = channel.hold_left.and_then(|left| left.checked_sub(1));
+        if expired {
+            if channel.midi_held != 0 || channel.font_held.is_some() {
+                self.midi_release(track);
+                return;
+            }
+            if channel.synth {
+                channel.volume_pc = channel.fade_next;
+                channel.volume_wait = 0;
+            } else {
+                channel.fade = channel.fade_next;
+                if channel.fade == 0 {
+                    channel.playing = false;
+                }
+            }
+        }
+        if channel.fade != 0 {
+            channel.volume = channel.volume.saturating_sub(channel.fade);
+            if channel.volume == 0 {
+                channel.fade = 0;
             }
         }
     }
@@ -1514,7 +1692,19 @@ impl Player {
                 // corpus modules early.
                 0x00 => self.advance = Advance::Break(0),
                 0x01..=0xF0 => self.set_tempo(arg as u16),
-                0xF2 | 0xF4 | 0xF5 => self.channels[track].deferred = true,
+                0xF2 | 0xF4 | 0xF5 => {
+                    self.channels[track].start_hold();
+                    self.channels[track].deferred = true;
+                }
+                // Change the pitch and nothing else: the voice goes on where it is.
+                0xFD => {
+                    if note.note != 0 {
+                        let (period, tune) = self.note_pitch(track, note);
+                        self.channels[track].period = period;
+                        self.channels[track].tune = tune;
+                    }
+                    self.channels[track].deferred = true;
+                }
                 0xFE => {
                     self.advance = Advance::Stop;
                     self.stop();
@@ -1559,7 +1749,29 @@ impl Player {
             // §4.7 line delay, only if none pending.
             0x1E if self.line_delay == 0 => self.line_delay = arg,
             // §4.8 note delay: the tick side (§5.8) decides when it fires.
-            0x1F => self.channels[track].deferred = true,
+            0x1F => {
+                self.channels[track].start_hold();
+                self.channels[track].deferred = true;
+            }
+            // A portamento target instead of a note, and a rate that stays until it is given again.
+            0x03 => {
+                if note.note != 0 {
+                    let (period, tune) = self.note_pitch(track, note);
+                    self.channels[track].porta_target = period;
+                    self.channels[track].porta_tune = tune;
+                }
+                if arg != 0 {
+                    self.channels[track].porta_speed = arg;
+                }
+                self.channels[track].deferred = true;
+            }
+            // Hold in the low digit and decay in the high one.
+            0x08 => {
+                self.channels[track].hold = arg & 0x0F;
+                self.channels[track].decay = arg >> 4;
+            }
+            // Player_mix only (`0x0AD0`): with no argument, play the note backwards.
+            0x20 if arg == 0 => self.channels[track].reversed = true,
             // Not portable (spec §7.1) but nothing plays without it.
             0x0B => self.advance = Advance::Jump(arg as u16),
             // Player_mix only: two unrelated mixer settings sharing one command.
@@ -1595,13 +1807,14 @@ impl Player {
             // Spec §7.2: described but not normative, because Player_8 diverges.
             0x0C => {
                 if arg & 0x80 != 0 {
-                    // Bit 7 sets the instrument's default volume, not the channel's.
+                    // Bit 7 sets the instrument's default volume as well (`0x09B8`).
                     let value = arg & 0x7F;
                     let slot = self.channels[track].instrument;
                     if value <= MAX_VOLUME {
                         if let Some(i) = self.module.song.instruments.get_mut(slot) {
                             i.volume = value;
                         }
+                        self.channels[track].volume = value;
                     }
                 } else {
                     let hex = self.module.song.flags & 0x10 != 0;
@@ -1761,7 +1974,7 @@ impl Player {
                     _ => false,
                 };
                 if fire {
-                    self.trigger(track, note);
+                    self.retrigger(track, note);
                 }
             }
             // §5.2: the fine slides have no limit, deliberately.
@@ -1797,7 +2010,7 @@ impl Player {
                     low != 0 && self.tick.is_multiple_of(low)
                 };
                 if fire {
-                    self.trigger(track, note);
+                    self.retrigger(track, note);
                 }
             }
             _ => {}
@@ -1873,10 +2086,30 @@ impl Player {
 
     // -- note on ---------------------------------------------------------------------------
 
-    fn trigger(&mut self, track: usize, note: Note) {
-        if note.instrument != 0 {
-            self.channels[track].instrument = note.instrument as usize - 1;
+    /// The pitch of a line's note on a track, transposed by its instrument and the song.
+    fn note_pitch(&self, track: usize, note: Note) -> (u16, f64) {
+        let channel = &self.channels[track];
+        let instrument = self.instrument(channel.instrument).unwrap_or_default();
+        let transposed =
+            note.note as i16 + instrument.transpose as i16 + self.module.song.play_transpose as i16;
+        self.pitch(transposed, channel.finetune)
+    }
+
+    /// Start the line's note again part-way through it, as commands `0x0F` and `0x1F` do. Its hold
+    /// then ends that many ticks later (`0x1002`).
+    fn retrigger(&mut self, track: usize, note: Note) {
+        if note.note != 0 {
+            let channel = &mut self.channels[track];
+            match &mut channel.hold_left {
+                Some(left) => *left += self.tick as u16,
+                None => channel.start_hold(),
+            }
         }
+        self.trigger(track, note);
+    }
+
+    /// Start a note with the instrument, volume and finetune the channel already has.
+    fn trigger(&mut self, track: usize, note: Note) {
         if note.note == 0 {
             return;
         }
@@ -1896,38 +2129,19 @@ impl Player {
 
         // Player_midi releases whatever MIDI note the track holds before it looks at what the
         // new note is (`0x02CC`), so a Paula note after a MIDI one ends it too.
-        if note.command != 0x03 {
-            self.midi_release(track);
-            if font {
-                self.channels[track].volume = instrument.volume.min(MAX_VOLUME);
-                self.channels[track].playing = false;
-                self.font_note_on(track, slot, transposed);
-                return;
-            }
-            if instrument.is_midi() {
-                // The instrument's default volume, as the Paula path loads it; velocity is made
-                // from it. Whether a 0C on the same line lands before or after is for the
-                // byte-exact check against the original to settle (PLAN.md, Phase 6 step 1).
-                self.channels[track].volume = instrument.volume.min(MAX_VOLUME);
-                self.channels[track].playing = false;
-                self.midi_note_on(track, slot, instrument, transposed);
-                return;
-            }
+        self.midi_release(track);
+        if font {
+            self.channels[track].playing = false;
+            self.font_note_on(track, slot, transposed);
+            return;
+        }
+        if instrument.is_midi() {
+            self.channels[track].playing = false;
+            self.midi_note_on(track, slot, instrument, transposed);
+            return;
         }
         let finetune = self.channels[track].finetune;
         let (period, tune) = self.pitch(transposed, finetune);
-
-        // The per-line 0x03 sets a portamento target instead of retriggering. Its handler is not
-        // portable (spec §7.1) and its rate is unspecified (§8.2).
-        // ponytail: target from the note, rate from the argument; revisit once §8.2 is settled.
-        if note.command == 0x03 {
-            self.channels[track].porta_target = period;
-            self.channels[track].porta_tune = tune;
-            if note.data != 0 {
-                self.channels[track].porta_speed = note.data;
-            }
-            return;
-        }
 
         // A synthetic instrument pitches two octaves lower, and a hybrid plays its first
         // waveform as an ordinary one-shot sample while its programs run.
@@ -1939,7 +2153,6 @@ impl Player {
         let note = transposed.clamp(1, top) as u8;
         let wave = self.wave(slot);
         let total = wave.as_ref().map(Wave::len).unwrap_or(0);
-        let frames_per_word = wave.as_ref().map(Wave::frames_per_word).unwrap_or(2);
         let (start, len, period) = match self.sample(slot).map(|s| (&s.data, s.raw_type)) {
             // The mixer's note-on (`0x3904`) knows neither: every sample is one octave to it, and a
             // synthetic instrument reads the same table a sampled one does (`0x02DC`).
@@ -1972,26 +2185,40 @@ impl Player {
             _ => (false, 1, 1),
         };
 
+        let (loop_start, loop_len, ping_pong) = self.loop_of(slot, &instrument);
         let channel = &mut self.channels[track];
         channel.note = note;
         channel.period = period;
         channel.tune = tune;
-        channel.volume = instrument.volume.min(MAX_VOLUME);
+        channel.fade = 0;
+        channel.fade_next = channel.decay;
         channel.start = start;
         channel.end = (start + len).min(total);
-        // Loop bounds are relative to the slice, counted in on-disk words, and a length of one
-        // word means "no loop".
-        channel.loop_start = start + instrument.loop_start as usize * frames_per_word;
-        channel.loop_len = if instrument.loop_len > 1 {
-            instrument.loop_len as usize * frames_per_word
-        } else {
-            0
-        };
+        // Loop bounds are relative to the slice.
+        channel.loop_start = start + loop_start;
+        channel.loop_len = loop_len;
+        channel.ping_pong = ping_pong;
         if channel.loop_start + channel.loop_len > channel.end {
             channel.loop_len = 0;
         }
-        channel.pos = (start + channel.sample_offset) as f64;
-        channel.playing = period != 0 && len > 0 && channel.pos < channel.end as f64;
+        // An offset past what there is to play is dropped: past the loop, if there is one.
+        let limit = if channel.loop_len != 0 {
+            channel.loop_start + channel.loop_len - start
+        } else {
+            len
+        };
+        let offset = if channel.sample_offset < limit {
+            channel.sample_offset
+        } else {
+            0
+        };
+        channel.backwards = mixing && channel.reversed && !synthetic && len > 0;
+        channel.pos = if channel.backwards {
+            (channel.end - 1).saturating_sub(offset) as f64
+        } else {
+            (start + offset) as f64
+        };
+        channel.playing = period != 0 && len > 0;
         channel.porta_target = 0;
 
         channel.synth = synthetic;
@@ -2012,6 +2239,43 @@ impl Player {
             channel.volume_speed = volume_speed;
             channel.wave_speed = wave_speed;
         }
+    }
+
+    /// An instrument's loop: start and length in frames, a length of zero for none, and whether it
+    /// turns round. The hardware players read the header alone, where a length of one word means
+    /// no loop; the mixer reads the extension where the file has one (`0x1146`, `0x1172`).
+    fn loop_of(&self, slot: usize, header: &Instrument) -> (usize, usize, bool) {
+        let words = |looped: bool| {
+            if looped {
+                (
+                    header.loop_start as usize * FRAMES_PER_WORD,
+                    header.loop_len as usize * FRAMES_PER_WORD,
+                )
+            } else {
+                (0, 0)
+            }
+        };
+        let ext = self.module.instrument_ext.get(slot);
+        let flags = ext.and_then(|e| e.flags);
+        let ((start, len), ping_pong) = match (self.is_mixing(), ext, flags) {
+            (true, Some(ext), Some(flags)) => {
+                let ping_pong = flags & InstrumentExt::PING_PONG != 0;
+                match ext.loop_for(header) {
+                    Some((start, len)) if flags & InstrumentExt::LOOP != 0 && len > 2 => {
+                        ((start as usize, len as usize), ping_pong)
+                    }
+                    Some(_) => ((0, 0), false),
+                    None if ext.long_loop.is_none() => (
+                        words(flags & InstrumentExt::LOOP != 0 && header.loop_len > 1),
+                        ping_pong,
+                    ),
+                    // Edited since the file was read: the header is what the editor writes.
+                    None => (words(header.loop_len > 1), ping_pong),
+                }
+            }
+            _ => (words(header.loop_len > 1), false),
+        };
+        (start, len, ping_pong)
     }
 
     /// Run both of a synthetic instrument's programs for one tick.
@@ -2215,8 +2479,11 @@ impl Player {
             .unwrap_or(0)
             .min(self.song_tracks);
         for track in 0..tracks {
+            self.run_hold(track);
+        }
+        for (page, track) in (0..self.pages()).flat_map(|p| (0..tracks).map(move |t| (p, t))) {
             // A deferred note is not triggered here: only 0x0F and 0x1F fire it, on their tick.
-            if let Some(note) = self.block().and_then(|b| b.note(self.line, track)) {
+            if let Some(note) = self.cell(track, page) {
                 // `0x0FBE`: a track holding a MIDI note takes the MIDI pass instead, where the
                 // same command numbers mean MIDI messages (docs/src/re/18-midi-pass.md).
                 // Player_midi also sends tracks 4 and up there, having no Paula voice for them;
@@ -2340,73 +2607,93 @@ impl Player {
             if end <= channel.start {
                 continue;
             }
-            let (loop_start, loop_len) = (channel.loop_start, channel.loop_len);
+            // The right half of a stereo sample. The mixer plays each half on its own side, and the
+            // left alone in mono; the hardware players give each track the half of its side.
+            let right = self
+                .sample(slot)
+                .and_then(|s| s.right.as_ref())
+                .map(Wave::of)
+                .filter(|right| right.len() >= data.len());
+            let (left_wave, right_wave) = match (&right, self.mix_pan) {
+                (Some(right), Some(MixPan::Panned)) => (&data, right),
+                (Some(right), None) if matches!(track % 4, 1 | 2) => (right, right),
+                _ => (&data, &data),
+            };
+
             let level = channel.trem_volume.unwrap_or(channel.volume);
-            let master = self.module.song.master_volume.min(MAX_VOLUME) as f32 / MAX_VOLUME as f32;
-            let volume = match self.mix_volume {
-                Some(tables) => tables.gain(level) * master,
-                None => level as f32 / MAX_VOLUME as f32 * master * MIX_HEADROOM,
-            };
-            // A 16-bit sample in a mixing-mode module is not scaled through the tables at all:
-            // each side is a shift, chosen by the same pan law through the volume table.
-            let sixteen = match (self.mix_volume, self.mix_pan, &data) {
-                (Some(tables), Some(mode), Wave::Sixteen(_)) if level > 0 => {
-                    let side = |index: usize, extra: u8| tables.shift16(index, extra) * master;
-                    let level = level.min(64) as usize;
-                    Some(match mode {
-                        MixPan::Mono => (side(level, 0), side(level, 0)),
-                        MixPan::Panned => match channel.pan.clamp(-16, 16) {
-                            -16 => (side(level, 0), 0.0),
-                            16 => (0.0, side(level, 0)),
-                            // The centre routine adds one to the shift: half, as for 8-bit.
-                            0 => (side(level, 1), side(level, 1)),
-                            p => {
-                                let at = |w: i32| ((w * level as i32) >> 5) as usize;
-                                (side(at(16 - p as i32), 0), side(at(16 + p as i32), 0))
-                            }
-                        },
-                    })
+            let level = ((level as u32 * self.volume_scale(track)) >> 8).min(64) as u8;
+            let (gain_left, gain_right) = match (self.mix_volume, self.mix_pan) {
+                _ if self.is_silenced(track) || level == 0 => (0.0, 0.0),
+                (Some(tables), Some(mode)) => {
+                    let (left, right_volume) = mode.sides(level, channel.pan);
+                    // A 16-bit sample is not scaled through the tables: each side is a shift.
+                    if matches!(data, Wave::Sixteen(_)) {
+                        // The centre routine shifts by one more rather than halving the volume.
+                        if mode == MixPan::Panned && channel.pan == 0 && right.is_none() {
+                            let centre = tables.shift16(level, 1);
+                            (centre, centre)
+                        } else {
+                            (tables.shift16(left, 0), tables.shift16(right_volume, 0))
+                        }
+                    } else {
+                        (tables.gain(left), tables.gain(right_volume))
+                    }
                 }
-                (Some(_), Some(_), Wave::Sixteen(_)) => Some((0.0, 0.0)),
-                _ => None,
-            };
-            let (left, right) = match self.mix_pan {
-                Some(mode) => mode.gains(channel.pan),
                 // Amiga panning: channels 0 and 3 left, 1 and 2 right, with a little crossfeed.
-                None => match track % 4 {
-                    0 | 3 => (0.75, 0.25),
-                    _ => (0.25, 0.75),
-                },
+                _ => {
+                    let volume = level as f32 / MAX_VOLUME as f32 * MIX_HEADROOM;
+                    match track % 4 {
+                        0 | 3 => (volume * 0.75, volume * 0.25),
+                        _ => (volume * 0.25, volume * 0.75),
+                    }
+                }
             };
-            let (gain_left, gain_right) = sixteen.unwrap_or((volume * left, volume * right));
-            let (gain_left, gain_right) = if self.is_silenced(track) {
-                (0.0, 0.0)
+
+            // What the voice moves between: its loop, or the sample. A loop that starts at or past
+            // the end is no loop: a hybrid instrument's slice can be shorter than the loop its
+            // instrument header declares.
+            let looped = channel.loop_len != 0 && channel.loop_start < end;
+            let (low, high) = if looped {
+                let high = (channel.loop_start + channel.loop_len).min(end);
+                (channel.loop_start as f64, high as f64)
             } else {
-                (gain_left, gain_right)
+                (channel.start as f64, end as f64)
             };
             let (mut pos, step) = (channel.pos, channel.step);
+            let (mut backwards, ping_pong) = (channel.backwards, channel.ping_pong);
             let mut playing = true;
 
             for pair in out.as_chunks_mut::<2>().0 {
-                if pos >= end as f64 {
-                    // A loop that starts at or past the end is no loop: a hybrid instrument's
-                    // slice can be shorter than the loop its instrument header declares.
-                    if loop_len == 0 || loop_start >= end {
+                let past = if backwards { pos < low } else { pos >= high };
+                if past {
+                    if !looped {
                         playing = false;
                         break;
                     }
-                    pos = loop_start as f64;
+                    pos = match (ping_pong, backwards) {
+                        (true, false) => 2.0 * high - pos,
+                        (true, true) => 2.0 * low - pos,
+                        (false, false) => pos - (high - low),
+                        (false, true) => pos + (high - low),
+                    };
+                    backwards ^= ping_pong;
+                    // A step longer than the loop lands outside it again.
+                    if !(low..high).contains(&pos) {
+                        pos = if backwards { high - 1.0 } else { low };
+                    }
                 }
-                let sample = data.at(pos as usize);
-                pair[0] += sample * gain_left;
-                pair[1] += sample * gain_right;
-                pos += step;
-                if loop_len != 0 && pos >= (loop_start + loop_len) as f64 {
-                    pos -= loop_len as f64;
+                let index = pos as usize;
+                pair[0] += left_wave.at(index) * gain_left;
+                pair[1] += right_wave.at(index) * gain_right;
+                if backwards {
+                    pos -= step;
+                } else {
+                    pos += step;
                 }
             }
             let channel = &mut self.channels[track];
             channel.pos = pos;
+            channel.backwards = backwards;
             channel.playing = playing;
         }
     }
@@ -2731,14 +3018,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// Loop points are counted in two-byte words on disk, so the same word count is twice as
-    /// many frames in an 8-bit sample as in a 16-bit one.
     #[test]
-    fn sample_width_changes_frames_but_not_level() {
+    fn sample_width_does_not_change_level() {
         let eight = [i8::MAX, 0, i8::MIN, 0];
         let sixteen = [i16::MAX, 0, i16::MIN, 0];
-        assert_eq!(Wave::Eight(&eight).frames_per_word(), 2);
-        assert_eq!(Wave::Sixteen(&sixteen).frames_per_word(), 1);
         // Full scale reads the same either way, so switching width does not change loudness.
         for index in 0..4 {
             let (a, b) = (
@@ -3169,6 +3452,7 @@ pub(crate) mod tests {
             module.samples[0] = Some(crate::mmd::Sample {
                 raw_type: kind,
                 stereo: false,
+                right: None,
                 data: if kind == -2 {
                     SampleData::Hybrid(synth_body())
                 } else {
@@ -3906,12 +4190,12 @@ pub(crate) mod tests {
             "full volume, one channel: unscaled"
         );
         assert_eq!(
-            tables.shift16(62, 0),
+            tables.shift16(63, 0),
             0.5,
-            "62 is already the next step down"
+            "63 is already the next step down"
         );
-        assert_eq!(tables.shift16(31, 0), 0.5);
-        assert_eq!(tables.shift16(30, 0), 0.25);
+        assert_eq!(tables.shift16(32, 0), 0.5);
+        assert_eq!(tables.shift16(31, 0), 0.25);
         assert_eq!(tables.shift16(64, 1), 0.5, "the centre routine adds one");
         assert_eq!(SHIFT_BY_VOLUME[0], 6);
     }
@@ -3923,14 +4207,14 @@ pub(crate) mod tests {
         // With or without free panning, a stereo mix follows the track's pan (0x35F8).
         assert_eq!(MixPan::of(&mix_song(8, 100, 1)), Some(MixPan::Panned));
         assert_eq!(MixPan::of(&mix_song(8, 100, 3)), Some(MixPan::Panned));
-        assert_eq!(MixPan::Mono.gains(-16), (1.0, 1.0), "mono ignores pan");
+        assert_eq!(MixPan::Mono.sides(64, -16), (64, 64), "mono ignores pan");
         assert_eq!(
-            MixPan::Panned.gains(0),
-            (0.5, 0.5),
+            MixPan::Panned.sides(64, 0),
+            (32, 32),
             "centre is half on both sides, 0x36FC"
         );
-        assert_eq!(MixPan::Panned.gains(-16), (1.0, 0.0));
-        assert_eq!(MixPan::Panned.gains(8), (0.25, 0.75));
+        assert_eq!(MixPan::Panned.sides(64, -16), (64, 0));
+        assert_eq!(MixPan::Panned.sides(64, 8), (16, 48));
     }
 
     /// The program is sent when it changes, not with every note.

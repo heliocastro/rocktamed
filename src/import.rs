@@ -50,6 +50,7 @@ fn pcm8(data: Vec<i8>) -> Sample {
     Sample {
         raw_type: 0,
         stereo: false,
+        right: None,
         data: SampleData::Pcm8(data),
     }
 }
@@ -110,6 +111,7 @@ fn sample(data: SampleData) -> Sample {
         other => Sample {
             raw_type: 0,
             stereo: false,
+            right: None,
             data: other,
         },
     }

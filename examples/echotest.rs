@@ -24,6 +24,7 @@ fn main() {
         module.samples[0] = Some(Sample {
             raw_type: 0,
             stereo: false,
+            right: None,
             data: SampleData::Pcm8(burst),
         });
         *module.blocks[0].note_mut(0, 0).unwrap() = Note {
