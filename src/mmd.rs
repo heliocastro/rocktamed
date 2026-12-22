@@ -244,10 +244,11 @@ impl InstrumentExt {
     pub const PING_PONG: u8 = 0x08;
 
     /// The loop as the extension has it, in frames, unless the header has been edited since and no
-    /// longer says the same.
+    /// longer says the same. No loop is a length of one word there and may be none here.
     pub fn loop_for(&self, header: &Instrument) -> Option<(u32, u32)> {
         self.long_loop.filter(|&(start, len)| {
-            ((start >> 1) as u16, (len >> 1) as u16) == (header.loop_start, header.loop_len)
+            let words = ((start >> 1) as u16, (len >> 1) as u16);
+            words == (header.loop_start, header.loop_len) || (words.1 <= 1 && header.loop_len <= 1)
         })
     }
 }
@@ -936,8 +937,9 @@ impl Module {
                 }
             }
             // A loop edited in the header is out of step with the extension's, which is the one
-            // the mixing player reads.
-            if let Some(header) = self.song.instruments.get(i) {
+            // the mixing player reads. So is a slot that was emptied, and that is left as it is.
+            let sampled = self.samples.get(i).is_some_and(Option::is_some);
+            if let Some(header) = self.song.instruments.get(i).filter(|_| sampled) {
                 if ext.long_loop.is_some() && ext.loop_for(header).is_none() {
                     let at = table + i * size;
                     out.put_u32(at + 10, header.loop_start as u32 * 2)?;
@@ -2113,6 +2115,28 @@ mod instrument_tests {
         assert_eq!(out.instrument_ext[0].long_midi_preset, Some(300));
         assert_eq!(out.instrument_ext[1].long_midi_preset, Some(0));
         assert_eq!(saved.len(), module.image.len(), "patched in place");
+    }
+
+    /// The mixing player reads the extension's loop, so an edit to the header's has to reach it.
+    #[test]
+    fn an_edited_loop_is_saved_in_the_extension_too() {
+        let mut module = Module::parse(&with_instrument_ext(0)).unwrap();
+        let slot = &mut module.song.instruments[0];
+        (slot.loop_start, slot.loop_len) = (3, 5);
+        assert_eq!(module.instrument_ext[0].loop_for(slot), None);
+        let out = Module::parse(&module.save().unwrap()).unwrap();
+        let ext = out.instrument_ext[0];
+        assert_eq!(ext.long_loop, Some((6, 10)));
+        assert_eq!(ext.flags, Some(InstrumentExt::LOOP));
+        assert_eq!(ext.loop_for(&out.song.instruments[0]), Some((6, 10)));
+
+        // A header's "no loop" is one word long and the extension's none: not an edit.
+        let mut raw = with_instrument_ext(0);
+        let song = u32::from_be_bytes(raw[8..12].try_into().unwrap()) as usize;
+        raw[song + 2..song + 4].copy_from_slice(&1u16.to_be_bytes());
+        let module = Module::parse(&raw).unwrap();
+        assert_eq!(module.song.instruments[0].loop_len, 1);
+        assert_eq!(module.save().unwrap(), module.image);
     }
 }
 
