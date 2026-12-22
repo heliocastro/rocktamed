@@ -67,6 +67,21 @@ cargo run --example compare -- --period recording.wav 8    # calibration, and an
 cargo run --example compare -- amiga.wav ours.wav          # alignment and correlation
 ```
 
+`--expect <ms> --within <fraction>` turns the period measurement into a check that exits non-zero
+outside its tolerance, and `emu/check.sh` runs the two calibration click tracks of this entry from
+[`emu/checks.tsv`](../../../emu/checks.tsv) — the expected periods and tolerances are committed
+there — recording each through `emu/run.sh` and writing a report to `--out/report.tsv`:
+
+```
+emu/check.sh --dist /path/to/Soundstudio --modules tracks
+```
+
+The click-track modules (`calibration_vblank.med`, `calibration_tempo.med`) come from the corpus
+module with `examples/clicktrack` setting the block length; they are test material and stay out of
+the repository. A change to the player or to the capture chain has to keep those checks inside
+their tolerances, which is what makes a replay fix a regression-checked one rather than a
+measurement taken once.
+
 It reports the vblank click track at 985 ms against the 960 it must be, and the tempo-146 one at
 105.0 ms per line against the 102.7 our formula predicts — the same answers this entry was written
 from, within the 3% the click detection is good for.

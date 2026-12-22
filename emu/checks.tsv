@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Helio Castro <dev@heliocastro.info>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The calibration click tracks `emu/check.sh` records from the original and checks against a
+# tolerance: tab-separated, columns name, module in the modules directory, lines in its block,
+# expected period in milliseconds, allowed fraction, and a note. The expected values and how
+# they were derived are in docs/src/re/23-timing.md.
+name	module	lines	expect_ms	within	note
+vblank	calibration_vblank.med	8	960.0	0.03	ProTracker speed 6 at 50 Hz: 8 lines must take 960 ms
+tempo	calibration_tempo.med	8	821.9	0.03	tempo 146, 6 ticks a line at 58.40 ticks a second

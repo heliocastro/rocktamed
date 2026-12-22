@@ -18,18 +18,77 @@ use rocktamed::wav;
 /// and keeps the correlation below a second of work.
 const ENVELOPE_HZ: usize = 200;
 
+fn usage() -> ! {
+    eprintln!(
+        "usage: compare <a.wav> <b.wav> | compare --period <a.wav> [lines] [--expect ms] [--within fraction]"
+    );
+    std::process::exit(2);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let rest: Vec<&str> = args.iter().map(String::as_str).collect();
-    match rest.as_slice() {
-        ["--period", path] => period(path, None),
-        ["--period", path, lines] => period(path, lines.parse().ok()),
-        [a, b] => compare(a, b),
-        _ => {
-            eprintln!("usage: compare <a.wav> <b.wav> | compare --period <a.wav> [lines]");
-            std::process::exit(2);
+    if args.first().map(String::as_str) == Some("--period") {
+        if args.len() < 2 {
+            usage();
         }
+        let (path, mut lines, mut expect, mut within) = (&args[1], None, None, None);
+        let mut i = 2;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--expect" if i + 1 < args.len() => {
+                    expect = args[i + 1].parse::<f32>().ok();
+                    i += 2;
+                }
+                "--within" if i + 1 < args.len() => {
+                    within = args[i + 1].parse::<f32>().ok();
+                    i += 2;
+                }
+                other => {
+                    if lines.is_some() {
+                        usage();
+                    }
+                    lines = other.parse().ok();
+                    i += 1;
+                }
+            }
+        }
+        let measured = period(path, lines);
+        if let Some(expected) = expect {
+            let tolerance = within.unwrap_or(0.03);
+            let Some(measured) = measured else {
+                eprintln!("{path}: no click track: nothing to measure");
+                std::process::exit(1);
+            };
+            if within_tolerance(expected, tolerance, measured) {
+                println!(
+                    "  ok: {measured:.1} ms is within {:.1}% of {expected:.1} ms",
+                    tolerance * 100.0
+                );
+            } else {
+                let off = (measured - expected).abs() / expected.abs() * 100.0;
+                eprintln!(
+                    "  FAIL: {measured:.1} ms is {off:.1}% from {expected:.1} ms (allowed {:.1}%)",
+                    tolerance * 100.0
+                );
+                std::process::exit(1);
+            }
+        }
+        return;
     }
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [a, b] => compare(a, b),
+        _ => usage(),
+    }
+}
+
+/// Whether `measured` is within `tolerance` (a fraction of `expected`) of `expected`.
+fn within_tolerance(expected: f32, tolerance: f32, measured: f32) -> bool {
+    (measured - expected).abs() <= expected.abs() * tolerance
 }
 
 fn load(path: &str) -> (Vec<f32>, usize) {
@@ -192,7 +251,7 @@ fn verdict(correlation: f32) -> &'static str {
 }
 
 /// The repeat period of a click track, which is one block.
-fn period(path: &str, lines: Option<usize>) {
+fn period(path: &str, lines: Option<usize>) -> Option<f32> {
     let (samples, rate) = load(path);
     let e = envelope(&samples, rate);
     // Skip the boot: the emulator is silent until the player starts.
@@ -200,7 +259,7 @@ fn period(path: &str, lines: Option<usize>) {
     let hits = clicks(&e[start..]);
     if hits.len() < 3 {
         println!("{path}: only {} clicks; nothing to measure", hits.len());
-        return;
+        return None;
     }
     let mut gaps: Vec<f32> = hits
         .windows(2)
@@ -216,6 +275,7 @@ fn period(path: &str, lines: Option<usize>) {
         ),
         _ => println!(),
     }
+    Some(median)
 }
 
 /// Envelope indices where a click starts: a rise past a quarter of the peak, after the signal has
@@ -288,6 +348,13 @@ mod tests {
             41,
             "a quarter of the peak is the threshold"
         );
+    }
+
+    #[test]
+    fn a_period_check_holds_a_tolerance_both_ways() {
+        assert!(within_tolerance(960.0, 0.03, 977.0), "+1.8% is within 3%");
+        assert!(within_tolerance(960.0, 0.03, 940.0), "and downwards too");
+        assert!(!within_tolerance(960.0, 0.03, 1050.0), "+9% is not");
     }
 
     #[test]

@@ -610,10 +610,12 @@ Phase 5 is closed, and with it every phase but the verification Phase 3 still ow
 1. **Verification against the original under emulation.** Started, and already paying. OctaMED's
    own player runs unattended under FS-UAE and its audio is captured to a WAV
    ([22](docs/src/re/22-emulation.md)); the timing has been measured against it and the BPM tempo
-   path agrees to 0.7% ([23](docs/src/re/23-timing.md)). What does not agree is the sound of
-   `octamed_test.med`: the original has dynamics where our render is flat, and a voice that stops
-   there keeps running here. That is the next thing to chase, and the harness is what will
-   confirm the fix.
+   path agrees to 0.7% ([23](docs/src/re/23-timing.md)). The calibration and tempo click tracks are
+   a reproducible check now — `emu/check.sh` records them and fails outside the tolerances
+   committed in `emu/checks.tsv` — so a replay change that breaks the timing is caught, not
+   measured once. What remains of the comparison is the module's own envelope correlation, which
+   [23](docs/src/re/23-timing.md) records as weak on this repetitive module rather than as a
+   defect; it is the instrument, not a known bug, that still needs work.
 2. **The mixer is done as far as these recordings can tell.** Gain, pan law and 16-bit volume are
    read and in ([27](docs/src/re/27-mixer-gain.md)): across 25 modules the level spread against the
    original went from ×1.75 to ×1.27, the clipping went away, and mono, stereo, free-pan and
