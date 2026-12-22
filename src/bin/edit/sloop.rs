@@ -311,7 +311,7 @@ mod tests {
     use super::*;
 
     /// Against a real FM-1 running SLOOP, on the port `SLOOP_PORT` names; not run unless asked
-    /// for (`cargo test --features gui,midi-output --bin rocktamed-edit -- --ignored`). Reads
+    /// for (`cargo test --features gui,midi-output --bin rocktamed -- --ignored`). Reads
     /// only: it asks for nothing that changes the device.
     #[test]
     #[ignore]

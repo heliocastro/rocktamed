@@ -60,7 +60,7 @@ path = "src/bin/play.rs"
 required-features = ["audio"]
 
 [[bin]]
-name = "rocktamed-edit"
+name = "rocktamed"
 path = "src/bin/edit.rs"
 required-features = ["gui"]
 

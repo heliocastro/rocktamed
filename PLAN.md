@@ -187,7 +187,7 @@ the original 640×256 planar screen is wanted, in which case the UI is software-
 texture.
 
 ```
-cargo run --features gui --bin rocktamed-edit -- song.med
+cargo run --features gui --bin rocktamed -- song.med
 ```
 
 - [x] the pattern grid, the block list and the instrument list — a read-only viewer
@@ -199,7 +199,7 @@ cargo run --features gui --bin rocktamed-edit -- song.med
 - [x] undo and redo, one keystroke at a time
 - [x] adding and resizing blocks, which needed the writer to relocate what no longer fits
 
-Transport needs both features: `cargo run --features gui,audio --bin rocktamed-edit`. Built with
+Transport needs both features: `cargo run --features gui,audio --bin rocktamed`. Built with
 `gui` alone the editor still opens and says so.
 
 Two decisions worth recording, both about the 60 fps the follow needs:
@@ -565,6 +565,13 @@ It is split three ways, and the split is load-bearing:
   from here into a specification, never the reverse.
 - **`docs/src/dev/`** — this plan and the conventions, included from the repository root so they
   exist in exactly one place.
+
+## Continuous integration
+
+`.github/workflows/build.yml` builds `rocktamed` — the editor binary of Phase 5 — with every
+feature on macOS, GNU/Linux and Windows on every push and pull request, with the Cargo lock file
+held (`--locked`). A tag matching `v<major>.<minor>.*` additionally publishes the three platform
+builds as a GitHub release, created and uploaded with `gh`; other tags and branches only build.
 
 ## Status
 
