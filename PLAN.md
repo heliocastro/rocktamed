@@ -80,7 +80,7 @@ provably absent from the overlays, so recovering them means unpacking the 1.7 MB
 which [the recon](docs/src/re/01-recon.md) ruled out for the same reasons it still holds. They are
 calibration, not semantics, and Phase 3 can fit them by ear.
 
-### Phase 3 — replay core in Rust (in progress)
+### Phase 3 — replay core in Rust (done)
 
 Sample-accurate player, no I/O, driven by a caller-supplied buffer. Cross-checked against the
 Phase 2 specification and against real modules rendered by the original under emulation.
@@ -95,11 +95,8 @@ a heap buffer on the audio thread; a flush happens every 1024 frames so a long c
 of its messages.
 
 Where the specification leaves something open the choice is marked `ponytail:` in the source rather
-than hidden. Open at present: the factor of four in the BPM tempo path
-([19](docs/src/re/19-tempo-constants.md)), the mixer's gain law and echo, which are editor-supplied
-and out of scope for Phase 2 ([14](docs/src/re/14-mixing-loop.md), [15](docs/src/re/15-echo.md)),
-and the synthetic instrument's waveform-as-envelope commands, which no module to hand uses
-([10](docs/src/re/10-synth.md)).
+than hidden. Open at present: the synthetic instrument's waveform-as-envelope commands, which no
+module to hand uses ([10](docs/src/re/10-synth.md)).
 
 The core applies a fixed quarter-scale mix headroom — Paula sums four channels, so four channels
 cannot clip — and does not otherwise manage loudness. That belongs to whatever drives it. A test
@@ -113,7 +110,8 @@ promise is checked rather than only stated.
 - [x] the tempo scales, from the constants recovered in Phase 2
 - [x] song order from the `MMD2`/`MMD3` section table
 - [x] audit the core against the replay specification, clause by clause
-- [ ] verify against the same modules rendered by the original under emulation
+- [x] verify against the same modules rendered by the original under emulation
+  ([29](docs/src/re/29-original-verification.md))
 
 ### Phase 4 — audio output (done)
 
@@ -155,7 +153,7 @@ cap — live in `rocktamed::limits`, so what happens past a limit is audited in 
 
 - [x] the adapter, across sample formats and channel counts
 - [x] played on a real device — a 4-channel interface at 192 kHz, no stream errors, and audible
-- [ ] heard against the original; see the emulator item under Phase 3
+- [ ] heard against the original, through a device; its renders are compared under Phase 3
 
 #### Offline output
 
@@ -595,7 +593,7 @@ builds as a GitHub release, created and uploaded with `gh`; other tags and branc
   - [x] recover both tempo constants and correct the tick rate
   - [x] revalidate the format against the binaries
   - [x] read the last unread branches, and declare the editor-supplied constants out of scope
-- [ ] Phase 3 — replay core (playing; unverified against the original)
+- [x] Phase 3 — replay core
 - [x] Phase 4 — audio output
 - [x] Phase 5 — editor UI
 - [ ] Phase 6 — external instruments (in progress: steps 1–5 in; CLAP unheard)
@@ -612,29 +610,18 @@ mixes them at zero gain rather than skipping them, so they stay in time.
 **Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
 instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; saving the plugin's state with the song is next. The list below is what was open before it.
 
-Phase 5 is closed, and with it every phase but the verification Phase 3 still owes. Ranked.
+Phases 3 and 5 are closed. Ranked.
 
-1. **Verification against the original under emulation.** Started, and already paying. OctaMED's
-   own player runs unattended under FS-UAE and its audio is captured to a WAV
-   ([22](docs/src/re/22-emulation.md)); the timing has been measured against it and the BPM tempo
-   path agrees to 0.7% ([23](docs/src/re/23-timing.md)). The calibration and tempo click tracks are
-   a reproducible check now — `emu/check.sh` records them and fails outside the tolerances
-   committed in `emu/checks.tsv` — so a replay change that breaks the timing is caught, not
-   measured once. What remains of the comparison is the module's own envelope correlation, which
-   [23](docs/src/re/23-timing.md) records as weak on this repetitive module rather than as a
-   defect; it is the instrument, not a known bug, that still needs work.
-2. **The mixer is done as far as these recordings can tell.** Gain, pan law and 16-bit volume are
-   read and in ([27](docs/src/re/27-mixer-gain.md)): across 25 modules the level spread against the
-   original went from ×1.75 to ×1.27, the clipping went away, and mono, stereo, free-pan and
-   16-bit modules all sit at the same constant. The factor of four in the BPM tempo path
-   ([19](docs/src/re/19-tempo-constants.md)) has left this list: it was fitted by ear, and the
-   original now confirms it to 0.7%.
-3. **The echo is in, and matches the original.** A crafted song recorded from OctaMEDPlayer
-   repeats its hit every 200 ms at half the level each time, as this player does
-   ([15](docs/src/re/15-echo.md)). 372 of the 701 `MMD2`/`MMD3` modules use echo. Left: the stereo
-   separation (read, not applied) and a recording of the cross echo. The synthetic instrument's
-   volume envelope (volume program `4`–`6`) is implemented from the disassembly, and no corpus
-   instrument uses it.
+1. **Verification against the original is done** ([29](docs/src/re/29-original-verification.md)).
+   `emu/check.sh` measures the tempo of eleven click tracks and `emu/batch.sh` compares the
+   waveforms of 25 modules, both in a few minutes and unattended. Run them after a change to
+   the replay core. Open, and none of it known to be wrong here: Slide Up and New World Disorder
+   score lower than anything found in them explains, the pitch table of a machine with an FPU is
+   not measured, and nor is the cross echo on its own.
+2. **Left out on purpose:** the original's 8-bit output, and its ticks cut to whole samples, which
+   depend on settings of the player rather than on the song.
+3. The synthetic instrument's volume envelope (volume program `4`–`6`) is implemented from the
+   disassembly, and no corpus instrument uses it.
 4. **The editing is complete as far as the file goes.** Notes, block sizes, new blocks, the
    play order, instrument settings and names, imported samples (WAV, AIFF, IFF 8SVX/16SV, raw),
    block and sequence names, the song name and annotation, and whole new songs are all written,

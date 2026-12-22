@@ -117,4 +117,5 @@ its own.
 
 ## Not yet done
 
-- Applying the stereo separation, and a recording of a crafted cross-echo song.
+- A recording of a crafted cross-echo song. The stereo separation is applied since
+  [29](29-original-verification.md).

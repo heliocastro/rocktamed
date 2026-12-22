@@ -68,13 +68,14 @@ from is not established**, and it is marked as measured rather than derived in t
 
 The ten-entry table for tempos 1–10 needs no constant at all: `709379 / 2417` is 293.5 Hz, and at
 the usual six ticks a line that is 48.9 lines per second — ProTracker speed 1. Entry 10 gives 4.9
-lines per second, speed 10. The replay core's existing treatment, `ticks_per_line = tempo` at the
+lines per second, speed 10. **Wrong, see [29](29-original-verification.md)**: the table sets the
+tick, not the ticks per line, and only looks like a speed at six ticks a line. The replay core's existing treatment, `ticks_per_line = tempo` at the
 vblank rate, produces the same line rate and is left alone.
 
 ## Not yet done
 
 - The factor of four in the BPM path. **Since confirmed by measurement against the original**
   under emulation — the rate comes out 0.7% from this formula; see
-  [23](23-timing.md).
+  [23](23-timing.md). **And since derived**, from `Player_mix`: [29](29-original-verification.md).
 - The echo buffer length, which [15](15-echo.md) also looked for at the wrong base. Its four
   longwords are genuinely zero at `0xBA` as well, so that one stands.

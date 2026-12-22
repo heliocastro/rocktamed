@@ -222,10 +222,35 @@ impl Instrument {
 pub struct InstrumentExt {
     /// Byte 2: never release this instrument's MIDI notes. Present when the entry is over 2 bytes.
     pub suppress_midi_off: Option<bool>,
-    /// Byte 5, `instr_flags`. Present when the entry is over 8 bytes.
+    /// Bytes 0 and 1: ticks a note is held for (0 for ever), and how fast it fades after that.
+    pub hold: u8,
+    pub decay: u8,
+    /// Byte 3, −8…+7: the finetune a channel takes on with this instrument.
+    pub finetune: i8,
+    /// Byte 5, `instr_flags`: bit 0 looped, bit 3 looped back and forth. Present when the entry is
+    /// over 5 bytes.
     pub flags: Option<u8>,
     /// Bytes 6–7. Present when the entry is over 8 bytes.
     pub long_midi_preset: Option<u16>,
+    /// Bytes 10–17: loop start and length in frames, which the header holds in words of two and
+    /// up to 65535 of them. Present when the entry is 18 bytes or more.
+    pub long_loop: Option<(u32, u32)>,
+}
+
+impl InstrumentExt {
+    /// `instr_flags` bit 0: the instrument loops.
+    pub const LOOP: u8 = 0x01;
+    /// `instr_flags` bit 3: the loop turns round at each end rather than starting again.
+    pub const PING_PONG: u8 = 0x08;
+
+    /// The loop as the extension has it, in frames, unless the header has been edited since and no
+    /// longer says the same. No loop is a length of one word there and may be none here.
+    pub fn loop_for(&self, header: &Instrument) -> Option<(u32, u32)> {
+        self.long_loop.filter(|&(start, len)| {
+            let words = ((start >> 1) as u16, (len >> 1) as u16);
+            words == (header.loop_start, header.loop_len) || (words.1 <= 1 && header.loop_len <= 1)
+        })
+    }
 }
 
 /// One play sequence: an ordered list of block numbers.
@@ -295,6 +320,9 @@ pub struct Block {
     pub tracks: u16,
     pub lines: u16,
     pub notes: Vec<Note>,
+    /// Command pages past the first: a command and its argument for every cell, laid out as
+    /// `notes` is. They are read and played, and left as they are in the file by a save.
+    pub pages: Vec<Vec<(u8, u8)>>,
     /// Where this block's structure starts in [`Module::image`]. `None` for a block that was
     /// made in the editor and has never been written, which [`Module::save`] appends.
     pub(crate) source: Option<usize>,
@@ -353,7 +381,11 @@ pub struct Sample {
     /// The raw `type` word from the instrument header, kept for Phase 2 cross-checking.
     pub raw_type: i16,
     pub stereo: bool,
+    /// The left half of a stereo sample, or the whole of a mono one.
     pub data: SampleData,
+    /// A stereo sample's right half, which follows the left in the file. The header's length is
+    /// one half's.
+    pub right: Option<SampleData>,
 }
 
 impl Sample {
@@ -366,6 +398,7 @@ impl Sample {
         Sample {
             raw_type: Self::T_16BIT,
             stereo: false,
+            right: None,
             data: SampleData::Pcm16(data),
         }
     }
@@ -374,14 +407,20 @@ impl Sample {
     /// big-endian. Only plain 8- and 16-bit samples can be written, being the only ones the editor
     /// can make; the rest are kept where they are in the file, never rewritten.
     fn encode(&self) -> Option<Vec<u8>> {
-        let body: Vec<u8> = match &self.data {
-            SampleData::Pcm8(d) => d.iter().map(|&b| b as u8).collect(),
-            SampleData::Pcm16(d) => d.iter().flat_map(|v| v.to_be_bytes()).collect(),
-            _ => return None,
+        let half = |data: &SampleData| -> Option<Vec<u8>> {
+            match data {
+                SampleData::Pcm8(d) => Some(d.iter().map(|&b| b as u8).collect()),
+                SampleData::Pcm16(d) => Some(d.iter().flat_map(|v| v.to_be_bytes()).collect()),
+                _ => None,
+            }
         };
+        let body = half(&self.data)?;
         let mut out = (body.len() as u32).to_be_bytes().to_vec();
         out.extend(self.raw_type.to_be_bytes());
         out.extend(body);
+        if let Some(right) = &self.right {
+            out.extend(half(right)?);
+        }
         Some(out)
     }
 
@@ -419,32 +458,41 @@ impl Sample {
         let data = match raw_type {
             -1 => SampleData::Synth(Self::synth_body(c, at, length)?),
             -2 => SampleData::Hybrid(Self::synth_body(c, at, length)?),
-            t if t & Self::T_16BIT != 0 => {
-                let raw = c.bytes(W, body, length & !1)?;
-                SampleData::Pcm16(
-                    raw.as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|p| i16::from_be_bytes(*p))
-                        .collect(),
-                )
-            }
-            t => {
-                let pcm: Vec<i8> = c.bytes(W, body, length)?.iter().map(|&b| b as i8).collect();
-                // A positive type that is not a flag bit is an octave count.
-                let octaves = (t & 0x0F) as u8;
-                if octaves > 0 {
-                    SampleData::MultiOctave { octaves, data: pcm }
-                } else {
-                    SampleData::Pcm8(pcm)
-                }
-            }
+            _ => Self::pcm(c, raw_type, body, length)?,
         };
+        let stereo = raw_type > 0 && raw_type & Self::T_STEREO != 0;
+        // A right half missing from the file leaves the left one to play on both sides.
+        let right = stereo
+            .then(|| Self::pcm(c, raw_type, body + length, length).ok())
+            .flatten();
 
         Ok(Sample {
             raw_type,
-            stereo: raw_type > 0 && raw_type & Self::T_STEREO != 0,
+            stereo,
             data,
+            right,
+        })
+    }
+
+    fn pcm(c: &Cursor, raw_type: i16, at: usize, length: usize) -> Result<SampleData> {
+        const W: &str = "sample data";
+        if raw_type & Self::T_16BIT != 0 {
+            let raw = c.bytes(W, at, length & !1)?;
+            return Ok(SampleData::Pcm16(
+                raw.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| i16::from_be_bytes(*p))
+                    .collect(),
+            ));
+        }
+        let pcm: Vec<i8> = c.bytes(W, at, length)?.iter().map(|&b| b as i8).collect();
+        // A positive type that is not a flag bit is an octave count.
+        let octaves = (raw_type & 0x0F) as u8;
+        Ok(if octaves > 0 {
+            SampleData::MultiOctave { octaves, data: pcm }
+        } else {
+            SampleData::Pcm8(pcm)
         })
     }
 }
@@ -746,7 +794,35 @@ impl Module {
         block.lines = lines;
         block.notes = raw.chunks_exact(stride).map(decode_note).collect();
         block.source = Some(at);
+        if format != Format::Mmd0 {
+            if let Some(info) = c.ptr(W, at + 4)? {
+                block.pages = Self::parse_pages(c, info, cells).unwrap_or_default();
+            }
+        }
         Ok(block)
+    }
+
+    /// `MMD1BlockInfo` +12, the page table: a count, a spare word, and a pointer to each page's two
+    /// bytes a cell (`Player_mix` `0x0BD4`, `0x0B7A`).
+    fn parse_pages(c: &Cursor, info: usize, cells: usize) -> Result<Vec<Vec<(u8, u8)>>> {
+        const W: &str = "command pages";
+        let Some(table) = c.ptr(W, info + 12)? else {
+            return Ok(Vec::new());
+        };
+        (0..c.u16(W, table)? as usize)
+            .map(|page| {
+                let Some(at) = c.ptr(W, table + 4 + page * 4)? else {
+                    return Ok(Vec::new());
+                };
+                let raw = c.bytes(W, at, cells * 2)?;
+                Ok(raw
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| (p[0], p[1]))
+                    .collect())
+            })
+            .collect()
     }
 
     /// Instrument slots are bounds-checked individually: a slot whose header or body does not fit
@@ -858,6 +934,19 @@ impl Module {
                 let at = table + i * size + 6;
                 if out.u16(at)? != preset {
                     out.put_u16(at, preset)?;
+                }
+            }
+            // A loop edited in the header is out of step with the extension's, which is the one
+            // the mixing player reads. So is a slot that was emptied, and that is left as it is.
+            let sampled = self.samples.get(i).is_some_and(Option::is_some);
+            if let Some(header) = self.song.instruments.get(i).filter(|_| sampled) {
+                if ext.long_loop.is_some() && ext.loop_for(header).is_none() {
+                    let at = table + i * size;
+                    out.put_u32(at + 10, header.loop_start as u32 * 2)?;
+                    out.put_u32(at + 14, header.loop_len as u32 * 2)?;
+                    let flags = ext.flags.unwrap_or(0) & !InstrumentExt::LOOP;
+                    let looped = (header.loop_len > 1) as u8 * InstrumentExt::LOOP;
+                    out.bytes[at + 5] = flags | looped;
                 }
             }
         }
@@ -1461,8 +1550,14 @@ impl Module {
                         .then(|| c.u8(W, e + 2))
                         .transpose()?
                         .map(|b| b != 0),
-                    flags: (size > 8).then(|| c.u8(W, e + 5)).transpose()?,
+                    hold: if size > 0 { c.u8(W, e)? } else { 0 },
+                    decay: if size > 1 { c.u8(W, e + 1)? } else { 0 },
+                    finetune: if size > 3 { c.i8(W, e + 3)? } else { 0 },
+                    flags: (size > 5).then(|| c.u8(W, e + 5)).transpose()?,
                     long_midi_preset: (size > 8).then(|| c.u16(W, e + 6)).transpose()?,
+                    long_loop: (size >= 18)
+                        .then(|| Ok((c.u32(W, e + 10)?, c.u32(W, e + 14)?)))
+                        .transpose()?,
                 })
             })
             .collect()
@@ -2020,6 +2115,28 @@ mod instrument_tests {
         assert_eq!(out.instrument_ext[0].long_midi_preset, Some(300));
         assert_eq!(out.instrument_ext[1].long_midi_preset, Some(0));
         assert_eq!(saved.len(), module.image.len(), "patched in place");
+    }
+
+    /// The mixing player reads the extension's loop, so an edit to the header's has to reach it.
+    #[test]
+    fn an_edited_loop_is_saved_in_the_extension_too() {
+        let mut module = Module::parse(&with_instrument_ext(0)).unwrap();
+        let slot = &mut module.song.instruments[0];
+        (slot.loop_start, slot.loop_len) = (3, 5);
+        assert_eq!(module.instrument_ext[0].loop_for(slot), None);
+        let out = Module::parse(&module.save().unwrap()).unwrap();
+        let ext = out.instrument_ext[0];
+        assert_eq!(ext.long_loop, Some((6, 10)));
+        assert_eq!(ext.flags, Some(InstrumentExt::LOOP));
+        assert_eq!(ext.loop_for(&out.song.instruments[0]), Some((6, 10)));
+
+        // A header's "no loop" is one word long and the extension's none: not an edit.
+        let mut raw = with_instrument_ext(0);
+        let song = u32::from_be_bytes(raw[8..12].try_into().unwrap()) as usize;
+        raw[song + 2..song + 4].copy_from_slice(&1u16.to_be_bytes());
+        let module = Module::parse(&raw).unwrap();
+        assert_eq!(module.song.instruments[0].loop_len, 1);
+        assert_eq!(module.save().unwrap(), module.image);
     }
 }
 

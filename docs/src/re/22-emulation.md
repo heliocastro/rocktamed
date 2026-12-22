@@ -133,6 +133,10 @@ From `Help/PCKS.guide`, node `key_ot`, the keys that matter afterwards:
 
 ## Capturing what it plays
 
+**Superseded.** `emu/run.sh` now has FS-UAE's own OpenAL write the WAV, with no loopback device
+and no system setting touched: [29](29-original-verification.md). What follows is how it was done
+before.
+
 FS-UAE has no WAV dump. Its option list has `sound_output`, `sound_filter`, `sound_frequency` and
 the rest of the UAE audio settings, but nothing that writes a file, and the WinUAE facilities that
 do — the sample ripper, the module ripper — dump individual Paula samples rather than the mix.

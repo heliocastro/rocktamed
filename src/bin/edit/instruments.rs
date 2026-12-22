@@ -388,13 +388,9 @@ pub fn frames(sample: &Sample) -> Option<usize> {
     }
 }
 
-/// Frames to one loop word: Paula counts loops in words, two frames of 8-bit, one of 16-bit.
-fn frames_per_word(data: &SampleData) -> usize {
-    match data {
-        SampleData::Pcm16(_) => 1,
-        _ => 2,
-    }
-}
+/// Frames to one loop word, whatever the sample's width: a looped 16-bit sample's loop points
+/// count two frames to the word as well (docs/src/re/29-original-verification.md).
+const FRAMES_PER_WORD: usize = 2;
 
 /// The frames `a..b` of a sample, as a clipboard holds them.
 pub fn copy(data: &SampleData, (a, b): (usize, usize)) -> Option<SampleData> {
@@ -435,7 +431,7 @@ pub fn splice(
         _ => return false,
     };
     if instrument.loop_len > 1 {
-        let per = frames_per_word(data);
+        let per = FRAMES_PER_WORD;
         let start = instrument.loop_start as usize * per;
         let end = start + instrument.loop_len as usize * per;
         let delta = inserted as isize - (b - a) as isize;
@@ -897,7 +893,7 @@ impl Editor {
             ui.label("this kind of sample is shown, not cut");
             return;
         };
-        let per = frames_per_word(&sample.data);
+        let per = FRAMES_PER_WORD;
         let selection = self.window.selection.filter(|(_, b)| *b <= n);
         let has_range = selection.is_some_and(|(a, b)| b > a);
 

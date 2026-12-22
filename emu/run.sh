@@ -11,12 +11,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 dist=""
 modules=""
 module=""
-boot=25
+boot=10
 seconds=20
 record=""
 shot=""
 midi=""
 dry=0
+fast=()
 
 usage() {
     cat <<'USAGE'
@@ -25,9 +26,10 @@ usage: emu/run.sh --dist DIR [options]
   --dist DIR       the OctaMED SoundStudio distribution (the directory holding ./OctaMED)
   --modules DIR    directory of .med files, mounted as DH2: (default: ./tracks)
   --module NAME    module inside --modules to play, as OctaMEDPlayer's command line argument
-  --boot N         seconds to wait for AROS to boot and OctaMED to start (default 25)
+  --boot N         seconds to allow for AROS to boot and OctaMED to start (default 10)
   --seconds N      seconds to play/record once started (default 20)
-  --record FILE    record the emulator's audio to FILE (needs BlackHole as the default output)
+  --record FILE    record the emulator's audio to FILE, a 48 kHz stereo WAV
+  --fast           an 68040 as fast as the host allows: the A1200 cannot mix 30 tracks in time
   --shot FILE      screenshot the screen after boot (needs Screen Recording)
   --midi FILE      record every byte the Amiga sends out of its serial port, which is where
                    Player_midi puts MIDI (docs/src/re/18-midi-pass.md)
@@ -45,6 +47,7 @@ while [ $# -gt 0 ]; do
         --record) record="$2"; shift 2 ;;
         --shot) shot="$2"; shift 2 ;;
         --midi) midi="$2"; shift 2 ;;
+        --fast) fast=(--amiga_model=A4000/040 --uae_cpu_speed=max); shift ;;
         --dry-run) dry=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -62,7 +65,7 @@ modules=${modules:-$here/../tracks}
 archive="$dist/OctaMEDPlayer/OctaMEDPlayer.lha"
 [ -f "$archive" ] || { echo "no OctaMEDPlayer archive in $dist" >&2; exit 2; }
 if [ ! -f "$here/dh0/OctaMEDPlayer" ]; then
-    command -v lha > /dev/null || { echo "lha is needed to unpack OctaMEDPlayer: brew install lha" >&2; exit 2; }
+    command -v lha > /dev/null || { echo "lha is needed to unpack OctaMEDPlayer: brew install lhasa" >&2; exit 2; }
     (cd "$here/dh0" && lha -xq "$archive" OctaMEDPlayer)
 fi
 
@@ -75,43 +78,27 @@ if [ -n "$module" ]; then
     argument="\"DH2:$module\""
 fi
 
-# FS-UAE plays through Apple's OpenAL, which follows the system default output device and has
-# no device option of its own, so recording means making BlackHole the default for the duration.
-# The old device is put back on the way out, including when the run fails.
-restore=""
-restore_input=""
-volumes=""
-# The devices to go back to are also written down, so that a run killed before it could put them
-# back does not make the next run take BlackHole for the user's own device and "restore" it.
-saved="${TMPDIR:-/tmp}/rocktamed-audio-restore"
-if [ -n "$record" ] && command -v SwitchAudioSource > /dev/null; then
-    if [ -s "$saved" ]; then
-        { read -r restore; read -r restore_input; } < "$saved"
-        echo "run.sh: an earlier run did not restore audio; will restore $restore / $restore_input" >&2
-    else
-        restore=$(SwitchAudioSource -c -t output)
-        restore_input=$(SwitchAudioSource -c -t input)
-        printf '%s\n%s\n' "$restore" "$restore_input" > "$saved"
-    fi
-    SwitchAudioSource -t output -s "BlackHole 2ch" > /dev/null
-    SwitchAudioSource -t input -s "BlackHole 2ch" > /dev/null
-    # Unity gain both ways, or the recording is quieter than what played by however far the two
-    # sliders happen to be down. They come back from a coreaudiod restart at whatever it likes —
-    # 31% and 27% once — and that cost 60 dB. Levels measured through a loopback that is not at
-    # unity are not evidence of anything.
-    volumes=$(osascript -e 'set v to get volume settings' \
-        -e 'return (output volume of v as text) & " " & (input volume of v as text)')
-    osascript -e 'set volume output volume 100' -e 'set volume input volume 100'
-elif [ -n "$record" ]; then
-    current=$(system_profiler SPAudioDataType 2>/dev/null |
-        grep -B 20 "Default Output Device: Yes" | grep -E "^ {8}[A-Za-z].*:$" | tail -1 |
-        sed 's/[[:space:]]*//; s/:$//')
-    case "$current" in
-        BlackHole*) ;;
-        *) echo "default output is \"$current\", not BlackHole: FS-UAE will play somewhere else." >&2
-           echo "install switchaudio-osx, or change it by hand in Sound settings." >&2
-           exit 3 ;;
-    esac
+# The cask puts the emulator in an application bundle, not on the PATH.
+emulate=$(command -v fs-uae || echo /Applications/FS-UAE.app/Contents/MacOS/fs-uae)
+
+# Every run boots from a copy of dh0 of its own, so that several can go at once.
+work=$(mktemp -d "${TMPDIR:-/tmp}/rocktamed-emu.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# FS-UAE plays through the OpenAL Soft in its bundle, and that has a driver that writes what it
+# plays to a WAV file. No loopback device, no system setting touched, nothing to put back.
+if [ -n "$record" ]; then
+    cat > "$work/alsoft.conf" <<CONF
+[general]
+drivers = wave
+frequency = 48000
+channels = stereo
+sample-type = int16
+stereo-encoding = basic
+[wave]
+file = $work/out.wav
+CONF
+    export ALSOFT_CONF="$work/alsoft.conf"
 fi
 
 # MIDI capture: FS-UAE can put Paula's UART on a TCP socket, and it is the listening end, so the
@@ -122,9 +109,11 @@ if [ -n "$midi" ]; then
     serial=("--serial_port=tcp://127.0.0.1:$midi_port")
 fi
 
-command=(fs-uae "$here/octamed.fs-uae"
+command=("$emulate" "$here/octamed.fs-uae"
+    "--hard_drive_0=$work/dh0"
     "--hard_drive_1=$dist"
     "--hard_drive_2=$modules"
+    ${fast[@]+"${fast[@]}"}
     ${serial[@]+"${serial[@]}"})
 
 if [ "$dry" = 1 ]; then
@@ -134,10 +123,12 @@ if [ "$dry" = 1 ]; then
     exit 0
 fi
 
-sed "s|MODULE|$argument|" "$here/dh0/S/Startup-Sequence.in" > "$here/dh0/S/Startup-Sequence"
-rm -f "$here/dh0/STARTED" "$here/dh0/EXITED" "$here"/dh0/*.uaem
+mkdir -p "$work/dh0/S"
+cp "$here/dh0/OctaMEDPlayer" "$work/dh0/"
+line=$(printf '%s' "$argument" | sed 's/[&|\\]/\\&/g')
+sed "s|MODULE|$line|" "$here/dh0/S/Startup-Sequence.in" > "$work/dh0/S/Startup-Sequence"
 
-"${command[@]}" > "$here/dh0/fs-uae.out" 2>&1 &
+"${command[@]}" > "$work/fs-uae.out" 2>&1 &
 emulator=$!
 
 reader=""
@@ -162,43 +153,13 @@ cleanup() {
     kill $emulator 2>/dev/null || true
     [ -n "$reader" ] && kill "$reader" 2>/dev/null
     pkill -f "nc -d 127.0.0.1 $midi_port" 2>/dev/null || true
-    if [ -n "$volumes" ]; then
-        read -r out_volume in_volume <<< "$volumes"
-        osascript -e "set volume output volume $out_volume" -e "set volume input volume $in_volume" || true
-    fi
-    [ -n "$restore" ] && SwitchAudioSource -t output -s "$restore" > /dev/null 2>&1
-    [ -n "$restore_input" ] && SwitchAudioSource -t input -s "$restore_input" > /dev/null 2>&1
-    [ -n "$restore" ] && rm -f "$saved"
+    rm -rf "$work"
     return 0
 }
 trap cleanup EXIT
 
-# The recording covers the boot as well as the music: the player starts as soon as AROS reaches
-# it, and there is no way to ask when that was. The silence at the head is where the boot went,
-# and trimming it is how a comparison finds the first note.
-recorder=""
-if [ -n "$record" ]; then
-    device=$(ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 |
-        awk '/AVFoundation audio devices/,0' | grep -i blackhole | head -1 |
-        sed -E 's/.*\[([0-9]+)\].*/\1/') || true   # ffmpeg exits non-zero after listing devices
-    [ -n "$device" ] || { echo "no BlackHole input device; see docs/src/re/22-emulation.md" >&2; exit 3; }
-    # 48 kHz because that is what BlackHole and FS-UAE both run at; resampling twice would put a
-    # filter of our own on top of the one we are trying to measure.
-    #
-    # -nostdin: a backgrounded ffmpeg that reads the shell's stdin sees EOF and quits at once.
-    #
-    # -use_wallclock_as_timestamps with aresample=async=1: without them this capture silently
-    # drops about a fifth of its frames, and a recording that is 0.8x as long as what it recorded
-    # makes every tempo measured through it 25% wrong. A ten-second tone played into the device
-    # comes back as 9.94 s with these and 7.96 s without.
-    ffmpeg -hide_banner -nostdin -loglevel error -use_wallclock_as_timestamps 1 \
-        -f avfoundation -i ":$device" -af "aresample=async=1:first_pts=0" \
-        -t "$((boot + seconds))" -ac 2 -ar 48000 -c:a pcm_s16le -y "$record" &
-    recorder=$!
-fi
-
 sleep "$boot"
-[ -f "$here/dh0/STARTED" ] || echo "warning: the Startup-Sequence left no STARTED marker" >&2
+[ -f "$work/dh0/STARTED" ] || echo "warning: the Startup-Sequence left no STARTED marker" >&2
 
 if [ -n "$shot" ]; then
     osascript -e 'tell application "System Events" to set frontmost of process "fs-uae" to true' || true
@@ -209,9 +170,13 @@ if [ -n "$shot" ]; then
     screencapture -x -o "$shot"
 fi
 
-if [ -n "$recorder" ]; then
-    wait $recorder
-else
-    sleep "$seconds"
-fi
+sleep "$seconds"
 
+# The recording covers the boot as well as the music: the player starts as soon as AROS reaches
+# it, and there is no way to ask when that was. The silence at the head is where the boot went.
+if [ -n "$record" ]; then
+    kill "$emulator"
+    wait "$emulator" 2>/dev/null || true
+    [ -s "$work/out.wav" ] || { cat "$work/fs-uae.out" >&2; echo "nothing was recorded" >&2; exit 3; }
+    mv "$work/out.wav" "$record"
+fi

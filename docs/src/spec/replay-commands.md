@@ -94,7 +94,7 @@ resulting value of 0 MUST be replaced by 32. Does not defer the note.
 
 | Argument | Behaviour |
 |---|---|
-| `0x00` | The song MUST stop at the end of this line. |
+| `0x00` | The song MUST go on to the start of the next entry of the play sequence after this line. |
 | `0x01`–`0xF0` | Sets the tempo (§6). |
 | `0xF2`, `0xF4`, `0xF5` | Arms the note delay of §4.8 and **defers the note**. |
 | `0xFD` | Recomputes the channel's pitch value from the current note and **defers the note**. |
@@ -221,21 +221,38 @@ immediately.
 CIA timer, taking tempo values 1–10 from a fixed ten-entry table and computing every higher value as
 `clock / tempo`.
 
-6.2. The table and the clock constant are recorded in
-[RE log 05](../re/05-row-commands.md#setting-the-tempo). They are **not** made normative here: they
-describe an Amiga timer, and the mapping from tempo to real time on other hardware is
-implementation-defined. An implementation MUST make tempo monotonic — a higher tempo value MUST
-produce a shorter tick — and SHOULD reproduce the tick rate the table implies for values 1–10.
+6.2. The timer counts at 709379 Hz on a PAL machine, and a tick is one latch of it. For values above
+10 the latch is `470000 / tempo`. For 1–10 it is, in order: 2417, 4833, 7250, 9666, 12083, 14500,
+16916, 19332, 21436, 24163. The table runs the other way from the formula: from 1 to 10 a higher
+value is a **longer** tick. Ticks per line are not affected.
+
+6.2.1. A song in mixing mode has no table. Its latch is `470000 / tempo` for values of 8 and above, and
+11248 for 1–7. On a PAL machine its ticks, its pitches and its echo are all longer than nominal by
+3579545 / 3546895 ([RE log 29](../re/29-original-verification.md)).
 
 6.3. When bit 5 of the song's second flags byte is set, the **BPM scale** applies instead: the
 tempo is a beats-per-minute figure, and the low five bits of that byte plus one are the number of
 **lines per beat**. The tick rate MUST be proportional to `tempo * linesPerBeat`, and MUST NOT
 depend on the ticks per line — the shipped players do not touch the ticks-per-line byte in this
-mode. The constant of proportionality is implementation-defined and is not recoverable from the
-replay overlays ([RE log 05](../re/05-row-commands.md#setting-the-tempo)).
+mode. The rate is `tempo * linesPerBeat / 10` ticks per second
+([RE log 29](../re/29-original-verification.md)).
 
 6.4. Ticks per line is set by command `0x09` (§4.1) and otherwise comes from the song header, in
 **both** tempo scales.
+
+## 6a. Instruments, holds and pages
+
+6a.1. A line that names an instrument MUST load the channel's volume, hold, decay and finetune from
+it and clear the sample offset, whether or not it has a note. A line that names none MUST leave
+them as they are. Every track does this before any command of the line runs, and notes start after
+all of them ([RE log 29](../re/29-original-verification.md)).
+
+6a.2. A note with a hold MUST be let go that many ticks after it starts. From then its volume falls
+by the decay every tick, or it stops if the decay is 0. The count is extended by the ticks per line
+when the next line names an instrument without a note, or has a note with command `0x03`.
+
+6a.3. Where a block has command pages, the commands of each MUST run after those of the block
+itself, in page order, both on the line and on every tick.
 
 ## 7. Commands that are not portable
 
@@ -261,7 +278,7 @@ them and MUST NOT rely on them being present.
 | line | `0x1C` | Absent from `Player_8`, different in `Player_mix`; specified in §4.9 for the two that agree. Only `Player_midi` acts on it. |
 | line | `0x2E` | `Player_mix` only: stereo position, signed −16…+16 per **track**, out of range ignored ([RE log 12](../re/12-player-mix.md)). |
 | line | `0x2F` | `Player_mix` only: `0xEx` sets echo depth as a right shift of `7 − x`, `0xDx` sets stereo separation as a signed nibble, both rejecting out-of-range values ([RE log 15](../re/15-echo.md)). |
-| line | `0x20` | `Player_mix` only. |
+| line | `0x20` | `Player_mix` only: with an argument of `0x00`, plays the note backwards from the end of its sample ([RE log 29](../re/29-original-verification.md)). |
 | tick | `0x04` | The arithmetic agrees everywhere; `Player_8` differs only in addressing and `Player_mix` in its pitch representation ([RE log 21](../re/21-remaining-branches.md)). `0x14` remains the portable form. |
 | tick | `0x0C` | Absent from `Player_8`. Dead in every player that has it. |
 | tick | `0x10` | `Player_midi` only. Dead in `Player_std` and `Player_mix`. |
@@ -276,7 +293,7 @@ leaving the volume unchanged, rather than being clamped.
 
 ## 8. Unspecified
 
-8.1. Note-on: instrument selection, sample pointers and loop setup. The note-to-pitch mapping is
+8.1. Note-on: sample pointers. The note-to-pitch mapping is
 sixteen tables of Amiga periods, one per finetune value, indexed by note number less one and
 selected by a finetune of −8…+7 ([RE log 11](../re/11-period-tables.md)).
 

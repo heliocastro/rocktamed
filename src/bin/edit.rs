@@ -1428,14 +1428,12 @@ impl Editor {
         if samples.len() <= slot {
             samples.resize(slot + 1, None);
         }
-        let eight = matches!(imported.sample.data, rocktamed::mmd::SampleData::Pcm8(_));
         samples[slot] = Some(imported.sample);
         self.take_slot(slot, 0);
-        // Loops are counted in words: two frames of an 8-bit sample, one of a 16-bit one. A loop
-        // the 16-bit fields cannot hold is dropped rather than cut.
-        let frames_per_word = if eight { 2 } else { 1 };
+        // Loops are counted in words of two frames, whatever the sample's width. A loop the
+        // 16-bit fields cannot hold is dropped rather than cut.
         if let Some((start, len)) = imported.looped {
-            let words = |frames: usize| u16::try_from(frames / frames_per_word).ok();
+            let words = |frames: usize| u16::try_from(frames / 2).ok();
             if let (Some(start), Some(len)) = (words(start), words(len)) {
                 if len > 1 {
                     self.module.song.instruments[slot].loop_start = start;

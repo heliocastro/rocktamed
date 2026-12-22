@@ -6,13 +6,19 @@
 //!
 //!     cargo run --example compare -- amiga.wav ours.wav
 //!     cargo run --example compare -- --period amiga.wav [lines-in-block]
+//!     cargo run --release --example compare -- --wave amiga.wav module.med [seconds]
+//!
+//! `--wave` renders the module itself, at the rate the original mixes at, and correlates the two
+//! waveforms a quarter of a second at a time. It follows the recording's own speed, which wanders
+//! by a percent when the emulator catches up with a stutter: a fixed alignment loses the match
+//! there and blames the player for it. See `docs/src/re/29-original-verification.md`.
 //!
 //! `--period` is the calibration: played at a ProTracker speed a click track's block takes a
 //! known number of milliseconds, so a capture chain that reports something else is not measuring
 //! the Amiga (see `docs/src/re/23-timing.md`). Everything else here is worthless until that one
 //! agrees.
 
-use rocktamed::wav;
+use rocktamed::{mmd::Module, replay::Player, wav};
 
 /// Envelope resolution. A line is tens of milliseconds, so five milliseconds per point is fine
 /// and keeps the correlation below a second of work.
@@ -20,7 +26,7 @@ const ENVELOPE_HZ: usize = 200;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: compare <a.wav> <b.wav> | compare --period <a.wav> [lines] [--expect ms] [--within fraction]"
+        "usage: compare <a.wav> <b.wav> | compare --period <a.wav> [lines] [--expect ms] [--within fraction] | compare --wave <a.wav> <module.med> [seconds]"
     );
     std::process::exit(2);
 }
@@ -73,6 +79,14 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--wave") {
+        let [_, recording, module, rest @ ..] = args.as_slice() else {
+            usage()
+        };
+        let seconds = rest.first().map_or(26, |v| v.parse().unwrap_or(26));
+        waveform(recording, module, seconds);
         return;
     }
     match args
@@ -241,6 +255,225 @@ fn compare(left: &str, right: &str) {
     }
 }
 
+/// The rate the original mixes at when it is not told one: 15000 Hz asked for, as near as a Paula
+/// period comes to it.
+const MIX_RATE: u32 = 14_903;
+/// The rate both signals are compared at, and the band they are cut to.
+const WAVE_HZ: f32 = 8_000.0;
+const BAND: (f32, f32) = (40.0, 2_500.0);
+/// Samples to a window: a quarter of a second.
+const WINDOW: usize = 2_000;
+/// How far the recording's speed is looked for either side of ours, and how finely.
+const SPEEDS: std::ops::RangeInclusive<i32> = -12..=12;
+const SPEED_STEP: f32 = 0.002;
+/// Below this a window has not been matched, and the search widens.
+const MATCHED: f32 = 0.6;
+
+/// `signal` cut to [`BAND`] and resampled to [`WAVE_HZ`]: a windowed sinc, less a slower one.
+fn banded(signal: &[f32], rate: usize) -> Vec<f32> {
+    let half = rate / BAND.0 as usize;
+    let kernel: Vec<f32> = (0..=2 * half)
+        .map(|i| {
+            let t = (i as f32 - half as f32) / rate as f32;
+            let low_pass = |hz: f32| {
+                let x = 2.0 * std::f32::consts::PI * hz * t;
+                let sinc = if t == 0.0 { 1.0 } else { x.sin() / x };
+                2.0 * hz / rate as f32 * sinc
+            };
+            let window = 0.5 - 0.5 * (std::f32::consts::PI * i as f32 / half as f32).cos();
+            (low_pass(BAND.1) - low_pass(BAND.0)) * window
+        })
+        .collect();
+    let step = rate as f32 / WAVE_HZ;
+    (0..(signal.len() as f32 / step) as usize)
+        .map(|n| {
+            let centre = (n as f64 * step as f64).round() as usize;
+            let from = half.saturating_sub(centre);
+            let start = centre + from - half;
+            kernel[from..]
+                .iter()
+                .zip(&signal[start.min(signal.len())..])
+                .map(|(k, v)| k * v)
+                .sum()
+        })
+        .collect()
+}
+
+/// `len` samples of `signal` from `at` on, stepping `speed` at a time.
+fn stretched(signal: &[f32], at: f32, speed: f32, len: usize) -> Vec<f32> {
+    (0..len)
+        .map(|i| {
+            let x = at as f64 + i as f64 * speed as f64;
+            let (whole, part) = (x.floor(), (x - x.floor()) as f32);
+            let value = |k: f64| {
+                if k < 0.0 {
+                    0.0
+                } else {
+                    signal.get(k as usize).copied().unwrap_or(0.0)
+                }
+            };
+            value(whole) * (1.0 - part) + value(whole + 1.0) * part
+        })
+        .collect()
+}
+
+/// Where in `ours` a window of the recording fits best: its correlation, position and speed.
+#[derive(Clone, Copy)]
+struct Fit {
+    correlation: f32,
+    at: f32,
+    speed: f32,
+}
+
+/// Try `window` within `reach` samples either side of `at`, `stride` apart, at every speed.
+fn fit(ours: &[f32], window: &[f32], at: f32, reach: usize, stride: usize) -> Fit {
+    let energy = window.iter().map(|v| v * v).sum::<f32>();
+    // A wide search looks at every fourth sample of what it compares, which the band allows for
+    // finding a place and not for scoring it.
+    let sparse = stride;
+    let mut best = Fit {
+        correlation: 0.0,
+        at,
+        speed: 1.0,
+    };
+    for s in SPEEDS.step_by(if stride > 1 { 2 } else { 1 }) {
+        let speed = 1.0 + s as f32 * SPEED_STEP;
+        let from = at - reach as f32 * speed;
+        let segment = stretched(ours, from, speed, window.len() + 2 * reach);
+        for lag in (0..2 * reach).step_by(stride) {
+            let (mut dot, mut own) = (0.0f32, 0.0f32);
+            for i in (0..window.len()).step_by(sparse) {
+                let v = segment[lag + i];
+                dot += v * window[i];
+                own += v * v;
+            }
+            let scale = (own * energy / sparse as f32).sqrt();
+            let correlation = if scale > 1e-9 { dot / scale } else { 0.0 };
+            if correlation > best.correlation {
+                best = Fit {
+                    correlation,
+                    at: from + lag as f32 * speed,
+                    speed,
+                };
+            }
+        }
+    }
+    best
+}
+
+/// Correlations of each sounding window of `theirs` with `ours`, lowest first.
+///
+/// Music repeats, so a window near the start can fit a bar too early or too late as well as it
+/// fits its own place. Each different offset that fits is followed, and the best one through the
+/// whole recording is the answer.
+fn follow(theirs: &[f32], ours: &[f32]) -> Vec<f32> {
+    let loud = rms(theirs);
+    let peak = theirs.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let first = theirs
+        .iter()
+        .position(|v| v.abs() > peak * 0.08)
+        .unwrap_or(0);
+    let mut starts: Vec<(Fit, usize)> = Vec::new();
+    for k in 0..12 {
+        let t = first + k * WINDOW * 2;
+        let Some(window) = theirs.get(t..t + 2 * WINDOW) else {
+            break;
+        };
+        // A quiet opening may have passed for silence, so ours can be up to three seconds further on.
+        let rough = fit(ours, window, (k * WINDOW * 2 + 10_000) as f32, 14_000, 3);
+        let fine = fit(ours, window, rough.at, 40, 1);
+        let offset = |fit: &Fit, t: usize| fit.at - t as f32;
+        if starts
+            .iter()
+            .all(|(other, u)| (offset(other, *u) - offset(&fine, t)).abs() > 200.0)
+        {
+            starts.push((fine, t));
+        }
+    }
+    starts.sort_by(|a, b| b.0.correlation.total_cmp(&a.0.correlation));
+    starts
+        .iter()
+        .take(4)
+        .map(|(fit, t)| {
+            let mut scores = follow_from(theirs, ours, loud, *t, fit.at);
+            scores.sort_by(|a, b| a.total_cmp(b));
+            scores
+        })
+        .max_by(|a, b| {
+            let median = |v: &Vec<f32>| v.get(v.len() / 2).copied().unwrap_or(0.0);
+            median(a).total_cmp(&median(b))
+        })
+        .unwrap_or_default()
+}
+
+fn rms(w: &[f32]) -> f32 {
+    (w.iter().map(|v| v * v).sum::<f32>() / w.len() as f32).sqrt()
+}
+
+/// Follow the recording both ways from a place where sample `from` of it is `at` in ours.
+fn follow_from(theirs: &[f32], ours: &[f32], loud: f32, from: usize, at: f32) -> Vec<f32> {
+    let start = at;
+    let mut scores = Vec::new();
+    for forward in [true, false] {
+        let (mut t, mut at, mut speed) = (from, start, 1.0f32);
+        while let Some(window) = theirs.get(t..t + WINDOW) {
+            if at < 0.0 || at as usize + WINDOW > ours.len() {
+                break;
+            }
+            let mut best = fit(ours, window, at, 40, 1);
+            if best.correlation < MATCHED && t + 2 * WINDOW <= theirs.len() {
+                // Lost it: look 200 ms either way with a longer window.
+                let rough = fit(ours, &theirs[t..t + 2 * WINDOW], at, 1_600, 3);
+                let again = fit(ours, window, rough.at, 40, 1);
+                if again.correlation > best.correlation + 0.1 {
+                    best = again;
+                }
+            }
+            if (forward || t != from) && rms(window) > loud * 0.05 {
+                scores.push(best.correlation);
+            }
+            if best.correlation > MATCHED {
+                at = best.at;
+                speed = 0.7 * speed + 0.3 * best.speed;
+            }
+            if forward {
+                t += WINDOW;
+                at += WINDOW as f32 * speed;
+            } else {
+                let Some(back) = t.checked_sub(WINDOW) else {
+                    break;
+                };
+                t = back;
+                at -= WINDOW as f32 * speed;
+            }
+        }
+    }
+    scores
+}
+
+fn waveform(recording: &str, module: &str, seconds: usize) {
+    let (theirs, rate) = load(recording);
+    let bytes = std::fs::read(module).unwrap_or_else(|e| panic!("{module}: {e}"));
+    let song = Module::parse(&bytes).unwrap_or_else(|e| panic!("{module}: {e}"));
+    let mut player = Player::new(song, MIX_RATE);
+    player.set_looping(true);
+    let mut out = vec![0.0f32; MIX_RATE as usize * seconds * 2];
+    player.render(&mut out);
+    let mono: Vec<f32> = out.as_chunks::<2>().0.iter().map(|p| p[0] + p[1]).collect();
+
+    let scores = follow(&banded(&theirs, rate), &banded(&mono, MIX_RATE as usize));
+    if scores.is_empty() {
+        println!("{recording}: nothing to compare");
+        std::process::exit(1);
+    }
+    println!(
+        "waveform correlation: median {:.3}, lowest tenth {:.3}, over {} windows",
+        scores[scores.len() / 2],
+        scores[scores.len() / 10],
+        scores.len()
+    );
+}
+
 fn verdict(correlation: f32) -> &'static str {
     match correlation {
         c if c > 0.8 => "the same performance",
@@ -355,6 +588,27 @@ mod tests {
         assert!(within_tolerance(960.0, 0.03, 977.0), "+1.8% is within 3%");
         assert!(within_tolerance(960.0, 0.03, 940.0), "and downwards too");
         assert!(!within_tolerance(960.0, 0.03, 1050.0), "+9% is not");
+    }
+
+    /// The recording's speed wanders, and following it is what makes the waveforms comparable.
+    #[test]
+    fn a_waveform_is_followed_through_a_change_of_speed() {
+        let mut seed = 1u32;
+        let noise: Vec<f32> = (0..20_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 16) as f32 / 32_768.0 - 1.0
+            })
+            .collect();
+        let ours = banded(&noise, WAVE_HZ as usize);
+        let mut theirs = vec![0.0f32; 3_000];
+        theirs.extend(stretched(&ours, 0.0, 1.0, 6_000));
+        theirs.extend(stretched(&ours, 6_000.0, 0.99, 8_000));
+        let scores = follow(&theirs, &ours);
+        assert!(scores[scores.len() / 2] > 0.95, "{scores:?}");
+        let other: Vec<f32> = ours.iter().rev().copied().collect();
+        let scores = follow(&theirs, &other);
+        assert!(scores[scores.len() / 2] < 0.5, "{scores:?}");
     }
 
     #[test]

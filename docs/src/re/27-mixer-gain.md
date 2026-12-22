@@ -53,6 +53,9 @@ playing the same module, peaks at 27677 and never clips.
 
 ## The panning
 
+**Two corrections, from [29](29-original-verification.md).** Every stereo song follows its tracks'
+pans, with free panning or without. And the first word, called left below, plays on the right.
+
 The tables do not pan; the mixer does, with a separate inner loop per case
 ([14](14-mixing-loop.md)), chosen by `flags3`:
 
@@ -136,8 +139,8 @@ they should be. Across all 25, the spread is now **×1.27**, from ×1.75 at the 
 
 ## What is left
 
-The table choice in `0x36A4` rounds `(16 ∓ pan) × vol` down to a multiple of 32 before dividing,
-which this player does not reproduce; it moves an 8-bit voice by at most one volume step.
+The rounding in `0x36A4` and the volume less one that every routine works from (`0x35EE`) are
+reproduced since [29](29-original-verification.md).
 
 What remains of the ×1.27 is not predicted by any header field. How many voices sound at once
 varies from song to song, and envelope correlation is weak on repetitive music

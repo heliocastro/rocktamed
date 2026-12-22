@@ -14,6 +14,9 @@ module, unattended.
 emu/batch.sh --dist /path/to/Soundstudio --count 25 --out results/
 ```
 
+**The scores below are superseded** by [29](29-original-verification.md), where the same 25 modules
+are compared by waveform.
+
 ## What it can say
 
 Not that a module is right. Envelope correlation is a weak instrument on repetitive music
