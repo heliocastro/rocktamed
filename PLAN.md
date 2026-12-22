@@ -437,7 +437,8 @@ result is handed over for testing before step 2 starts.
    - **an instance per slot — done (2026-12-21).** Each VST3 slot names its plugin in the sidecar
      (`vst3 <slot> <path>`) and gets an instance of its own, the same plugin in two slots
      included, playing the slot's MIDI channel; the transport sums them all, holding their locks
-     on the stack as it does the fonts'. The editor loads what the slots want one per frame,
+     on the stack as it does the fonts'; a slot whose lock the UI holds keeps its messages for the
+     next piece instead of losing them. The editor loads what the slots want one per frame,
      drops what they no longer want or what was loaded at another device rate, and remembers
      what failed so it is not retried every frame. One plugin window at a time, the slot's. A
      bare `vst3 <slot>` from an older sidecar plays the plugin picked last, which is also what a
