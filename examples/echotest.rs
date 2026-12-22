@@ -16,7 +16,7 @@ use rocktamed::mmd::{Module, Note, Sample, SampleData};
 fn main() {
     let dir = std::env::args().nth(1).expect("usage: echotest DIR");
     for (name, echo) in [("echo_off.med", 0u8), ("echo_on.med", 1)] {
-        let mut module = Module::new_song();
+        let mut module = Module::new_song().expect("the new-song template parses");
         // A 20 ms burst at C-3's rate, about 16.6 kHz: 330 frames of a square wave.
         let burst: Vec<i8> = (0..330)
             .map(|i| if (i / 20) % 2 == 0 { 100 } else { -100 })

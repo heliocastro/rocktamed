@@ -158,7 +158,13 @@ fn main() -> eframe::Result {
     // No module on the command line starts a new song.
     let path = args.first().cloned().unwrap_or_default();
     let module = if path.is_empty() {
-        Module::new_song()
+        match Module::new_song() {
+            Ok(module) => module,
+            Err(e) => {
+                eprintln!("no new song: {e}");
+                std::process::exit(1);
+            }
+        }
     } else {
         match read_module(&path) {
             Ok(module) => module,
@@ -1961,8 +1967,13 @@ impl Editor {
         if !self.may_discard("new") {
             return;
         }
-        self.replace(Module::new_song(), String::new());
-        self.status = "new song".into();
+        match Module::new_song() {
+            Ok(module) => {
+                self.replace(module, String::new());
+                self.status = "new song".into();
+            }
+            Err(e) => self.status = format!("no new song: {e}"),
+        }
     }
 
     fn replace(&mut self, module: Module, path: String) {
@@ -3212,7 +3223,10 @@ mod tests {
     /// mixed to mono and saved with the song.
     #[test]
     fn new_instruments_take_free_slots_and_a_sample_is_saved() {
-        let mut editor = Editor::new(Module::new_song(), String::new());
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            String::new(),
+        );
         editor.add_midi();
         assert_eq!(editor.instrument, 1);
         assert!(editor.module.song.instruments[0].is_midi());
@@ -3310,7 +3324,10 @@ mod tests {
     /// Instrument edits and loaded samples undo, and redo.
     #[test]
     fn instrument_edits_and_samples_undo() {
-        let mut editor = Editor::new(Module::new_song(), String::new());
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            String::new(),
+        );
         editor.add_midi();
         assert!(editor.module.song.instruments[0].is_midi());
         editor.undo();
@@ -3341,7 +3358,10 @@ mod tests {
     /// Removing an instrument empties its slot in one undo, and the save drops its sample.
     #[test]
     fn a_removed_instrument_undoes_and_saves_empty() {
-        let mut editor = Editor::new(Module::new_song(), String::new());
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            String::new(),
+        );
         editor.module.samples[0] = Some(rocktamed::mmd::Sample::pcm16(vec![1, 2, 3, 4]));
         editor.module.song.instruments[0].volume = 40;
         editor.module.instrument_names = vec!["kick".into()];
@@ -3369,7 +3389,10 @@ mod tests {
     /// A sample cut and undone saves byte for byte as it was.
     #[test]
     fn a_cut_sample_undoes_byte_for_byte() {
-        let mut editor = Editor::new(Module::new_song(), String::new());
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            String::new(),
+        );
         editor.module.samples[0] = Some(rocktamed::mmd::Sample::pcm16(vec![1, 2, 3, 4]));
         let image = editor.module.save().unwrap();
         editor.module = Module::parse(&image).unwrap();
@@ -3449,7 +3472,10 @@ mod tests {
             .join(format!("rocktamed-dest-{}.med", std::process::id()))
             .to_string_lossy()
             .into_owned();
-        let mut editor = Editor::new(Module::new_song(), path.clone());
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            path.clone(),
+        );
         editor.add_midi();
         editor.add_midi();
         let channels: Vec<u8> = editor.module.song.instruments[..2]
@@ -3487,7 +3513,10 @@ mod tests {
             .join(format!("rocktamed-font-{}.med", std::process::id()))
             .to_string_lossy()
             .into_owned();
-        let mut editor = Editor::new(Module::new_song(), path.clone());
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            path.clone(),
+        );
         let font = sidecar::Dest::Font {
             path: "/fonts/a.sf2".into(),
             bank: 0,
@@ -3527,7 +3556,10 @@ mod tests {
         let name = format!("rocktamed-route-{}", std::process::id());
         let input = midir::MidiInput::new("rocktamed-test").unwrap();
         let _listening = input.create_virtual(&name, |_, _, _| {}, ()).unwrap();
-        let mut editor = Editor::new(Module::new_song(), String::new());
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            String::new(),
+        );
         editor.add_midi();
         editor.add_midi();
         editor.module.song.instruments[1].midi_channel = 5;
@@ -3866,7 +3898,10 @@ mod snapshot {
     fn the_soundfont_panel() {
         let path = "target/snapshot-tiny.sf2";
         std::fs::write(path, rocktamed::sf2::tiny_font(4)).unwrap();
-        let mut editor = Editor::new(Module::new_song(), String::new());
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            String::new(),
+        );
         editor.take_slot(0, 0);
         editor.module.instrument_names = vec!["Square".into()];
         editor.dests.insert(
@@ -3905,7 +3940,10 @@ mod snapshot {
     /// one no machine has, so the picture shows the same warning everywhere.
     #[test]
     fn the_midi_device_panel() {
-        let mut editor = Editor::new(Module::new_song(), String::new());
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            String::new(),
+        );
         editor.add_midi();
         editor.module.song.instruments[0].midi_preset = 5;
         editor.module.instrument_names = vec!["Strings".into()];
@@ -3941,7 +3979,10 @@ mod snapshot {
             .ok()
             .and_then(|t| t.parse().ok())
             .unwrap_or(1);
-        let mut editor = Editor::new(Module::new_song(), String::new());
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            String::new(),
+        );
         editor.add_midi();
         editor.module.instrument_names = vec!["FM-1".into()];
         editor.dests.insert(0, sidecar::Dest::Sloop { port, track });
