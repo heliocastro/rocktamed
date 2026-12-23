@@ -412,6 +412,8 @@ result is handed over for testing before step 2 starts.
    a PNG kept in `tests/snapshots/` and fails on any change, behind a `snapshot` feature so plain
    `cargo test` stays dependency-free: the dependency is justified by layout being checked by
    looking at it, by the agent as well as the user.
+   Whole-window pictures for publishing (2026-12-23): `Editor::draw` is the window apart from
+   eframe, and an ignored `screens` test draws modules from `tracks/` into `target/screens/`.
 3. **MIDI device — done (2026-11-21).** A MIDI instrument's *plays through* has **MIDI device**:
    an output port, the slot's channel, an optional bank select before each program change, and
    *send patch* to hear the patch at once; the song sends its programs as OctaMED does. Kept in

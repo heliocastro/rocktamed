@@ -2562,6 +2562,13 @@ fn grid(
 
 impl eframe::App for Editor {
     fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.draw(root);
+    }
+}
+
+impl Editor {
+    /// The whole window, apart from eframe, so a test can draw it into a picture.
+    fn draw(&mut self, root: &mut egui::Ui) {
         // Take the keys before any widget claims them: the grid is the focus of this window, and
         // nothing else in it wants a bare keypress.
         let typing = root.ctx().egui_wants_keyboard_input();
@@ -4011,5 +4018,52 @@ mod snapshot {
             .unwrap()
             .save(format!("target/sloop_panel_{page}.png"))
             .unwrap();
+    }
+}
+
+/// Pictures of the whole window, with modules from `tracks/` (not in the repository), drawn into
+/// `target/screens/` to be looked at or published; not compared, and not run unless asked for:
+///
+///     cargo test --release --features snapshot --bin rocktamed screens -- --ignored
+#[cfg(all(test, feature = "snapshot"))]
+mod screens {
+    use super::*;
+
+    fn shot(track: &str, block: usize, screen: instruments::Screen, out: &str) {
+        // Relative, so the song panel shows the same path on every machine.
+        let path = format!("tracks/{track}");
+        let module = read_module(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let mut editor = Editor::new(module, path);
+        editor.instrument = 1;
+        editor.block = block;
+        editor.show(screen);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1400.0, 860.0))
+            .wgpu()
+            .build_ui_state(|ui, editor: &mut Editor| editor.draw(ui), editor);
+        // A fixed number of frames: the grid asks to be drawn again while it follows the cursor.
+        harness.run_steps(4);
+        std::fs::create_dir_all("target/screens").unwrap();
+        harness
+            .render()
+            .unwrap()
+            .save(format!("target/screens/{out}.png"))
+            .unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn screens() {
+        use instruments::Screen::{Instruments, Tracker};
+        shot("303 Dream (Final Rmx).med", 8, Tracker, "tracker_303");
+        shot("Acid Machine.med", 3, Tracker, "tracker_acid");
+        shot("Afterlife.med", 4, Tracker, "tracker_afterlife");
+        shot(
+            "303 Dream (Final Rmx).med",
+            0,
+            Instruments,
+            "instruments_303",
+        );
+        shot("Afterlife.med", 0, Instruments, "instruments_afterlife");
     }
 }
