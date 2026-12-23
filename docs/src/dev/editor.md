@@ -631,6 +631,14 @@ it; [Dependencies](dependencies.md) has why it is here and how it is kept out of
 test font (`sf2::tiny_font`), since `assets/` is not in the repository. Narrowing its boxes by
 forty points fails it on 48 655 pixels.
 
+Pictures of the whole window, a few modules from `tracks/` on the tracker and instrument
+screens, are drawn into `target/screens/` by an ignored test, to be looked at or published rather
+than compared:
+
+```
+cargo test --release --features snapshot --bin rocktamed screens -- --ignored
+```
+
 The first picture showed what four rounds of describing the layout had not: egui's built-in font
 has no ▾, which the recent-fonts button was labelled with and which drew as an empty box. It is
 *Recent* now.
