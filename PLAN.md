@@ -611,7 +611,8 @@ module under Xvfb and the tests pass, but for two that open a MIDI port and need
 
 **In before step 2:** per-track mute and solo, playing one block, and the play order shown as a
 strip, and a colour per track from a palette of 64, over the panel's background as the default
-([The editor](docs/src/dev/editor.md)), kept in the song's sidecar. The player takes a mask of silenced tracks and
+([The editor](docs/src/dev/editor.md)), kept in the song's sidecar, and
+`F12` for a picture of the window. The player takes a mask of silenced tracks and
 mixes them at zero gain rather than skipping them, so they stay in time.
 
 **Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
