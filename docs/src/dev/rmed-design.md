@@ -24,6 +24,8 @@ stays as it is, read and written for OctaMED, and RMED has no duty to be readabl
 | Files | up to three | one, and the fonts it names |
 | Opens in OctaMED | yes, without the sidecar's part | no |
 | Track colours | a number in the editor's palette | the colour itself |
+| Track names | no | up to 64 characters |
+| Licence | no | an SPDX identifier, or a text of one's own |
 | Plugins | a path | identity, path and state |
 | SoundFonts | an absolute path | relative and absolute, with a check, or embedded |
 | MIDI | 1.0: 7-bit bank, port name | 2.0 first: groups, 14-bit banks, device identity, per-note data |
@@ -36,9 +38,9 @@ stays as it is, read and written for OctaMED, and RMED has no duty to be readabl
 ┌──────────┐
 │ header   │  signature, version
 ├──────────┤
-│ INFO     │  title, annotation
+│ INFO     │  title, annotation, licence
 │ SONG     │  tempo, mixer, echo
-│ TRAK     │  volume, pan, colour of each track
+│ TRAK     │  volume, pan, colour, name of each track
 │ SEQS     │  play order
 │ PATT × n │  one block each
 │ INST × n │  one slot each ──────┬───────────┬──────────┐
@@ -80,6 +82,15 @@ program's background, in the dark theme or the light one.
 **Binary, not JSON in a ZIP.** That was the other candidate: easy to look into, and it needs a JSON reader
 and a ZIP reader. By the project's rule on dependencies, field lists win: they take some tens of lines
 of the standard library.
+
+**A licence by its SPDX identifier.** Those are the names other tools already use, and each stands for one
+exact text, so a listed licence needs none in the song. The list grows several times a year. That is
+why the writer is held to the list it knows and the reader is not: an old program must not call a new
+licence wrong. `Custom` is ours, not SPDX's, and has its text with it because nothing else could say
+what it means. No licence is not a free licence, so the program says when there is none.
+
+**Track names out of the way of numbers.** An unnamed track has nothing in the file, and *Track #3* is
+made when it is shown. Were it written, moving the track would leave it with the wrong number.
 
 ## Compression
 
