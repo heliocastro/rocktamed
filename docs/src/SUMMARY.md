@@ -12,6 +12,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 - [MMD module format](spec/mmd-format.md)
 - [Replay command set](spec/replay-commands.md)
+- [RMED song format](spec/rmed-format.md)
 
 # Reverse engineering log
 
@@ -49,5 +50,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 - [Plan](dev/plan.md)
 - [The editor](dev/editor.md)
+- [The design of RMED](dev/rmed-design.md)
 - [Dependencies](dev/dependencies.md)
 - [Conventions](dev/conventions.md)

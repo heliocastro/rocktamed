@@ -501,7 +501,45 @@ justify here. `rocktamed-play` still plays on the default.
 already was: the slot's sample before and after, beside the module's parts. Two slots never share
 a plugin instance: each gets its own, which costs memory and never steals a voice.
 
+### Phase 8 — RMED, a song format of our own (specified, not built)
+
+Asked for on 2026-12-26: a new default format, `.rmed`, an evolution of `.med` that does not have to be
+readable by OctaMED. It holds in one file what now takes a module and a sidecar, and what neither has:
+track colours, plugins with their state, SoundFonts with their patch and tone, MIDI devices, and MIDI
+2.0 data. It is compressed. A SoundFont stays outside the song unless the user asks for it inside.
+
+The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reasons in
+[The design of RMED](docs/src/dev/rmed-design.md). The specification is a draft until step 3 is in.
+
+**Steps, each shippable and checked on its own:**
+
+1. **`src/rmed.rs`: the container and the song.** Header, chunks, field lists, filters, CRC; `INFO` to
+   `INST` and `DATA`, to and from `Module`. Checked over the corpus: every module converted, read back,
+   and rendered to the same samples as the `.med`. Malformed files — cut short, bits flipped, sizes
+   that lie — give an error and never a panic. Deflate wants a dependency, `miniz_oxide`
+   (MIT/Zlib/Apache-2.0, with `adler2`), behind an `rmed` feature that `gui` turns on, so that a plain `cargo test`
+   stays without any; the editor already builds it through `eframe`.
+2. **The editor and the tools open and save it.** `rocktamed-render` and `rocktamed-play` read both.
+   A new song is an `.rmed`. An opened `.med` is saved as a `.med`, as now, and *save as…* offers
+   `.rmed` first. Track colours, SoundFonts, tones, devices and the take come from the sidecar on import.
+3. **Plugin state.** The component's and controller's bytes for each slot. `vst3-host` gives both in a
+   wrapper of its own, which has to be taken off and put back; its `.vstpreset` functions do that, but
+   only through a file, and restore as a preset where the specification asks for a project. Checked by saving, reopening and rendering the same samples. This is Phase 7
+   step 4's *state saved with the song*, and replaces it.
+4. **Embedding a SoundFont,** by a switch for each font, and finding one that has moved.
+5. **MIDI 2.0 events** in patterns: recorded from a keyboard, played to a device, a plugin or CLAP. Needs
+   steps 2 and 3 of MIDI 2.0, below.
+
+**Open, for the user to settle:** whether an opened `.med` should be saved as `.rmed` instead. Step 2
+says no, because a `.med` holds things that would be lost without a word (specification §9.2).
+
 ## MIDI 2.0 — step 1 of 3 done (2026-12-21)
+
+**Priority since 2026-12-26: MIDI 2.0 comes first.** Where a device takes it, it is what is sent, and
+MIDI 1.0 is the translation for one that does not. RMED is laid out for it (Phase 8): 14-bit banks,
+groups, endpoints known by their Product Instance Id, and 16- and 32-bit events in patterns. The
+player's own stream stays MIDI 1.0, for the reason below, and is scaled up on the way out. So MIDI 2.0
+output, through CoreMIDI's UMP event lists, joins input in step 2.
 
 Asked for: MIDI 2.0 as the standard for every MIDI operation. What stands in the way, and what it
 would buy, from the dependencies in `Cargo.lock` and one search:
@@ -539,7 +577,8 @@ library only: MIDI 1.0 messages to MIDI 2.0 Protocol packets on a group and back
 messages as type 4, system messages as type 1, a dump as type 3 packets of six bytes. Value
 scaling is M2-115-U v1.0.2's min-center-max (§3.3.1, §3.4.1), read from the document and checked
 against its tables 6 and 7; every 7-, 14- and 16-bit value comes back from 16 and 32 bits. The
-packet layout is M2-104-UM's from memory, **not read**, and the two note rules (a velocity-zero
+packet layout was M2-104-UM's from memory; it has since been read (v1.1.1, §7.4 and Appendix G,
+2026-12-26) and agrees, message by message. And the two note rules (a velocity-zero
 note-on becomes a note-off at `0x8000`; a note-on never comes back at 0) are from Microsoft's
 Windows MIDI Services notes, which cite it. Stateless: bank select and RPN/NRPN stay
 controllers. `cargo run --release --example ump_roundtrip -- <folder>` turns each module's slots
@@ -606,6 +645,7 @@ module under Xvfb and the tests pass, but for two that open a MIDI port and need
 - [x] Phase 5 — editor UI
 - [ ] Phase 6 — external instruments (in progress: steps 1–5 in; CLAP unheard)
 - [ ] Phase 7 — instrument window (in progress: steps 1–3 in, step 4 partly in)
+- [ ] Phase 8 — RMED, a song format of our own (specified)
 
 ## Where to pick up
 
@@ -616,7 +656,8 @@ strip, and a colour per track from a palette of 64, over the panel's background 
 mixes them at zero gain rather than skipping them, so they stay in time.
 
 **Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
-instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; saving the plugin's state with the song is next. The list below is what was open before it.
+instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; saving the plugin's state with the song is next, and is now step 3 of Phase 8: a song format of our
+own, specified and not built. **Phase 8 step 1 is the next piece of work.** The list below is what was open before it.
 
 Phases 3 and 5 are closed. Ranked.
 
