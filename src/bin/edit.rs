@@ -4099,7 +4099,12 @@ mod snapshot {
                 editor,
             );
         harness.run();
-        harness.snapshot("midi_device_panel");
+        // The VST3 choice is greyed out in a build without it, so each build has its picture.
+        harness.snapshot(if cfg!(feature = "vst3") {
+            "midi_device_panel_vst3"
+        } else {
+            "midi_device_panel"
+        });
     }
 
     /// The FM-1 SLOOP panel against a real device, on the port `SLOOP_PORT` names, the page
