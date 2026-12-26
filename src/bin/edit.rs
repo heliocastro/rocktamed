@@ -334,8 +334,8 @@ struct Editor {
     /// song is being listened to, not part of it.
     mute: u64,
     solo: u64,
-    /// Each track's colour, as an index into [`TRACK_COLORS`]; none for no colour. Not saved yet:
-    /// it belongs in the sidecar Phase 7 step 2 writes.
+    /// Each track's colour, as an index into [`TRACK_COLORS`]; none for the
+    /// panel's own background. Kept in the song's sidecar.
     colors: [Option<u8>; 64],
     /// What each MIDI slot (0-based) plays through, from the song's sidecar.
     dests: std::collections::BTreeMap<usize, sidecar::Dest>,
@@ -2168,10 +2168,11 @@ impl Editor {
     }
 }
 
-/// The colours a track can be given: muted hues only, so that laid over the panel at [`TINT`] the
+/// The colours a track can be given: the eight muted ones the instrument window's boxes use too,
+/// then sixteen hues bright, deep and pale, and eight greyed. Laid over the panel at [`TINT`], the
 /// notes on them, drawn in the theme's strong text colour, keep their contrast in the dark theme and
 /// the light one alike (checked in the tests, against WCAG's 4.5:1 for body text).
-const TRACK_COLORS: [(&str, [u8; 3]); 8] = [
+const TRACK_COLORS: [(&str, [u8; 3]); 64] = [
     ("slate", [92, 112, 150]),
     ("sage", [104, 140, 110]),
     ("ochre", [166, 140, 82]),
@@ -2180,6 +2181,62 @@ const TRACK_COLORS: [(&str, [u8; 3]); 8] = [
     ("teal", [82, 136, 142]),
     ("olive", [132, 136, 84]),
     ("rose", [164, 112, 128]),
+    ("bright red", [232, 48, 48]),
+    ("bright vermilion", [232, 117, 48]),
+    ("bright orange", [232, 186, 48]),
+    ("bright amber", [209, 232, 48]),
+    ("bright yellow", [140, 232, 48]),
+    ("bright lime", [71, 232, 48]),
+    ("bright leaf", [48, 232, 94]),
+    ("bright green", [48, 232, 163]),
+    ("bright jade", [48, 232, 232]),
+    ("bright cyan", [48, 163, 232]),
+    ("bright azure", [48, 94, 232]),
+    ("bright blue", [71, 48, 232]),
+    ("bright indigo", [140, 48, 232]),
+    ("bright violet", [209, 48, 232]),
+    ("bright magenta", [232, 48, 186]),
+    ("bright crimson", [232, 48, 117]),
+    ("deep red", [125, 18, 18]),
+    ("deep vermilion", [125, 58, 18]),
+    ("deep orange", [125, 98, 18]),
+    ("deep amber", [112, 125, 18]),
+    ("deep yellow", [71, 125, 18]),
+    ("deep lime", [31, 125, 18]),
+    ("deep leaf", [18, 125, 45]),
+    ("deep green", [18, 125, 85]),
+    ("deep jade", [18, 125, 125]),
+    ("deep cyan", [18, 85, 125]),
+    ("deep azure", [18, 45, 125]),
+    ("deep blue", [31, 18, 125]),
+    ("deep indigo", [71, 18, 125]),
+    ("deep violet", [112, 18, 125]),
+    ("deep magenta", [125, 18, 98]),
+    ("deep crimson", [125, 18, 58]),
+    ("pale red", [240, 168, 168]),
+    ("pale vermilion", [240, 195, 168]),
+    ("pale orange", [240, 222, 168]),
+    ("pale amber", [231, 240, 168]),
+    ("pale yellow", [204, 240, 168]),
+    ("pale lime", [177, 240, 168]),
+    ("pale leaf", [168, 240, 186]),
+    ("pale green", [168, 240, 213]),
+    ("pale jade", [168, 240, 240]),
+    ("pale cyan", [168, 213, 240]),
+    ("pale azure", [168, 186, 240]),
+    ("pale blue", [177, 168, 240]),
+    ("pale indigo", [204, 168, 240]),
+    ("pale violet", [231, 168, 240]),
+    ("pale magenta", [240, 168, 222]),
+    ("pale crimson", [240, 168, 195]),
+    ("grey red", [179, 137, 137]),
+    ("grey orange", [179, 169, 137]),
+    ("grey yellow", [158, 179, 137]),
+    ("grey leaf", [137, 179, 147]),
+    ("grey jade", [137, 179, 179]),
+    ("grey azure", [137, 147, 179]),
+    ("grey indigo", [158, 137, 179]),
+    ("grey magenta", [179, 137, 169]),
 ];
 
 /// How much of a track's colour goes over the panel behind it.
@@ -2342,6 +2399,50 @@ fn cells(note: Note) -> [String; 4] {
 /// Only the rows the viewport can show are built: a 128-line block on sixteen tracks is two
 /// thousand cells, and formatting all of them every frame does not hold 60 fps. `show_rows` keeps
 /// the per-frame cost proportional to the window rather than to the block.
+/// A track's colour as a swatch, which opens the palette to pick another from: [`TRACK_COLORS`],
+/// eight to a row, under the panel's own background, which every track starts with.
+fn color_picker(ui: &mut egui::Ui, slot: &mut Option<u8>) {
+    let swatch = |ui: &egui::Ui, color: Option<u8>, size: egui::Vec2| {
+        let fill = color.map_or(ui.visuals().panel_fill, |c| {
+            let [r, g, b] = TRACK_COLORS[c as usize % TRACK_COLORS.len()].1;
+            egui::Color32::from_rgb(r, g, b)
+        });
+        egui::Button::new("")
+            .fill(fill)
+            .stroke(egui::Stroke::new(1.0, ui.visuals().weak_text_color()))
+            .min_size(size)
+    };
+    let current = swatch(ui, *slot, egui::vec2(16.0, 12.0));
+    egui::containers::menu::MenuButton::from_button(current)
+        .ui(ui, |ui| {
+            let fill = ui.visuals().panel_fill;
+            let default = egui::Button::new("default")
+                .fill(fill)
+                .min_size(egui::vec2(188.0, 16.0));
+            if ui.add(default).clicked() {
+                *slot = None;
+                ui.close();
+            }
+            egui::Grid::new("track colors")
+                .spacing([4.0, 4.0])
+                .min_col_width(20.0)
+                .show(ui, |ui| {
+                    for (i, (name, _)) in TRACK_COLORS.iter().enumerate() {
+                        let button = swatch(ui, Some(i as u8), egui::vec2(20.0, 16.0));
+                        if ui.add(button).on_hover_text(*name).clicked() {
+                            *slot = Some(i as u8);
+                            ui.close();
+                        }
+                        if i % 8 == 7 {
+                            ui.end_row();
+                        }
+                    }
+                });
+        })
+        .0
+        .on_hover_text("this track's colour");
+}
+
 /// The block as a grid of cells, under a row of track heads with a mute and a solo switch each.
 /// The heads stay put while the lines scroll under them, and move sideways with them: both rows
 /// are laid out in columns of the same fixed width.
@@ -2422,38 +2523,7 @@ fn grid(
                                     {
                                         *solo ^= bit;
                                     }
-                                    let mut colored = slot.is_some();
-                                    if ui
-                                        .checkbox(&mut colored, "")
-                                        .on_hover_text("colour this track")
-                                        .changed()
-                                    {
-                                        *slot =
-                                            colored.then_some((track % TRACK_COLORS.len()) as u8);
-                                    }
-                                    if let Some(current) = *slot {
-                                        let [r, g, b] = TRACK_COLORS[current as usize].1;
-                                        ui.menu_button(
-                                            egui::RichText::new("■")
-                                                .color(egui::Color32::from_rgb(r, g, b)),
-                                            |ui| {
-                                                for (i, (name, [r, g, b])) in
-                                                    TRACK_COLORS.iter().enumerate()
-                                                {
-                                                    let swatch = egui::Button::new("")
-                                                        .fill(egui::Color32::from_rgb(*r, *g, *b))
-                                                        .min_size(egui::vec2(48.0, 16.0));
-                                                    if ui.add(swatch).on_hover_text(*name).clicked()
-                                                    {
-                                                        *slot = Some(i as u8);
-                                                        ui.close();
-                                                    }
-                                                }
-                                            },
-                                        )
-                                        .response
-                                        .on_hover_text("pick this track's colour");
-                                    }
+                                    color_picker(ui, slot);
                                 })
                                 .response
                                 .rect;
@@ -3452,6 +3522,18 @@ mod tests {
         }
     }
 
+    /// No two of the palette's colours look the same once laid over the panel.
+    #[test]
+    fn track_colours_differ_from_each_other() {
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let tints: std::collections::HashSet<_> = (0..TRACK_COLORS.len() as u8)
+                .map(|c| tint(visuals.panel_fill, c))
+                .collect();
+            assert_eq!(tints.len(), 64);
+            assert!(!tints.contains(&visuals.panel_fill), "nor like none");
+        }
+    }
+
     /// Mute silences a track; solo silences every track that is not soloed; both reset.
     #[test]
     fn mute_and_solo_pick_the_tracks_that_play() {
@@ -4028,6 +4110,43 @@ mod snapshot {
 #[cfg(all(test, feature = "snapshot"))]
 mod screens {
     use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    /// The swatch opens the palette, a colour in it is taken, and *default* takes it away again.
+    #[test]
+    fn a_track_colour_is_picked_and_reset() {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(260.0, 280.0))
+            .wgpu()
+            .build_ui_state(|ui, slot: &mut Option<u8>| color_picker(ui, slot), None);
+        let swatches = |harness: &egui_kittest::Harness<Option<u8>>| {
+            harness
+                .get_all_by_role(egui::accesskit::Role::Button)
+                .map(|b| b.rect().center())
+                .collect::<Vec<_>>()
+        };
+        let click = |harness: &mut egui_kittest::Harness<Option<u8>>, at: egui::Pos2| {
+            harness.hover_at(at);
+            harness.run_steps(2);
+            harness.drag_at(at);
+            harness.drop_at(at);
+            harness.run_steps(4);
+        };
+        let track = swatches(&harness)[0];
+        click(&mut harness, track);
+        // The track's own swatch, *default*, and the 64.
+        let open = swatches(&harness);
+        assert_eq!(open.len(), 66);
+        std::fs::create_dir_all("target/screens").unwrap();
+        let image = harness.render().unwrap();
+        image.save("target/screens/track_colors.png").unwrap();
+        click(&mut harness, open[2 + 63]);
+        assert_eq!(*harness.state(), Some(63));
+        click(&mut harness, track);
+        harness.get_by_label("default").click();
+        harness.run_steps(4);
+        assert_eq!(*harness.state(), None);
+    }
 
     fn shot(track: &str, block: usize, screen: instruments::Screen, out: &str) {
         // Relative, so the song panel shows the same path on every machine.
@@ -4036,6 +4155,8 @@ mod screens {
         let mut editor = Editor::new(module, path);
         editor.instrument = 1;
         editor.block = block;
+        editor.colors[1] = Some(8);
+        editor.colors[3] = Some(15);
         editor.show(screen);
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1400.0, 860.0))

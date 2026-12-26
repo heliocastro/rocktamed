@@ -88,10 +88,11 @@ once while the song plays, are not saved, and leave the music alone: a silenced 
 running, so one let back in picks up mid-note and in time. On a MIDI track a silenced note is not
 sent, and one held is released. Silenced tracks show dimmed.
 
-Beside **M** and **S** is a checkbox that colours the track: ticked, the column takes a tint,
-and a swatch beside it opens the colours to choose from. They are eight muted hues only — slate,
-sage, ochre, clay, plum, teal, olive, rose — laid over the panel at 35%, and a coloured track's
-notes are drawn in the theme's strong text colour. A test checks every one against WCAG's 4.5:1
+Beside **M** and **S** is the track's colour, a swatch that opens the palette. Every track starts
+on *default*, the panel's own background. The other 64 are eight muted hues — slate, sage, ochre,
+clay, plum, teal, olive, rose — then sixteen hues bright, deep and pale, and eight greyed. They
+are laid over the panel at 35%, and a coloured track's notes are drawn in the theme's strong text
+colour. A test checks every one against WCAG's 4.5:1
 contrast for text, in the dark theme and the light one. Colours are saved in the song's sidecar
 (below), not in the module.
 
