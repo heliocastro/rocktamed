@@ -94,6 +94,12 @@ once while the song plays, are not saved, and leave the music alone: a silenced 
 running, so one let back in picks up mid-note and in time. On a MIDI track a silenced note is not
 sent, and one held is released. Silenced tracks show dimmed.
 
+Under each track's number is its name, to type over: up to 64 characters, and *Track #3* for track 03
+until it has one. It is kept in the song's `.rmed`, or in the sidecar of a `.med`.
+
+The song panel has the song's **licence**: an SPDX identifier, picked or typed, or *Custom* with a text of
+its own, and a copyright line. Only an `.rmed` holds it; saving a `.med` says that it was left out.
+
 Beside **M** and **S** is the track's colour, a swatch that opens the palette. Every track starts
 on *default*, the panel's own background. The other 64 are eight muted hues — slate, sage, ochre,
 clay, plum, teal, olive, rose — then sixteen hues bright, deep and pale, and eight greyed. They
@@ -117,7 +123,29 @@ sequences one after another in `MMD2`/`MMD3`, the one sequence before. Each entr
 number; the one playing is marked and kept in view while following, and a click shows that
 block.
 
+## Songs it opens
+
+RMED, `MMD0` to `MMD3`, and MOD: ProTracker's `M.K.` and its relatives of up to 64 channels, and the
+fifteen-instrument songs of the first Soundtrackers. What a file is, is read from its first bytes and
+not from its name. The MED formats from before OctaMED (`MED2` to `MED4`) are recognised and refused.
+
+A MOD becomes an ordinary song: each effect is replaced by the MED command that does the same. Left out
+are glissando, the vibrato and tremolo waveforms and the inverted loop, and a tempo above 240 plays at 240. No
+real MOD has been played with it yet, only those its tests make.
+
 ## Saving
+
+A new song is saved as an `.rmed`, [Rocktamed's own format](../spec/rmed-format.md), with everything in
+one file. A song opened from a `.med` is saved as a `.med`, and *save as…* offers `.rmed` first. A song that
+came from an `.rmed` or a MOD cannot be written as a `.med`. A take, `song.rmed.take.wav`, stays beside the song,
+and *save as…* takes a copy of it along.
+
+Opening an `.rmed` says on the status line what is missing or damaged: a SoundFont that is not where it
+was, or is another one than the song was made with; a sample whose checksum is wrong. A plugin is
+loaded only from the system's plugin folders or if this machine's own scan found it, because a song from
+someone else could name any program. Its state is not saved yet, but one already in the file is kept.
+
+The rest of this section is about a `.med`.
 
 `Ctrl+S`, or the button. The file is written through a temporary that is renamed over the target,
 so an interrupted write cannot leave half a module behind, and the first save of a session copies
@@ -174,7 +202,7 @@ sample. The audio itself is never copied into the history otherwise. A text fiel
 keystrokes into one step, so typing a name is one undo. It stops merging at a save, so the saved
 point stays reachable. Shortening a block no longer loses anything: an undo brings back the cells
 it dropped. The SoundFont instruments and what a MIDI slot plays through live in the sidecar rather than
-the module, and undo with everything else; track colours are not in the history.
+the module, and undo with everything else, track colours, track names and the licence included.
 
 Undo did not need the writer, which an earlier version of this page claimed. It only needs the
 module in memory, and the module in memory is the thing the editor already owns.
@@ -382,11 +410,11 @@ nothing after it. The recording itself has not been heard through the FM-1 yet.
 
 ## The sidecar
 
-The MMD format has no place for a SoundFont or a plugin, and a module saved by Rocktamed has to
+Only a `.med` has one. The MMD format has no place for a SoundFont or a plugin, and a module saved by Rocktamed has to
 stay one OctaMED opens. So the SoundFont instruments (slot, bank, program, font; and on a `tone` line, gain, A4 in tenths
 of a hertz, velocity curve, temperament on, temperament, tonality, reverb on, level, size, width,
 damping, chorus on, level, depth, frequency), what each MIDI
-slot plays through, and the track colours are saved beside the song, in
+slot plays through, and the tracks' colours and names are saved beside the song, in
 `song.med.instruments`, one line each:
 
 ```text
@@ -397,6 +425,7 @@ midi 07 3 IAC Driver Bus 1
 sloop 08 1 Melodee FM-1
 take 25
 color 3 2
+track 3 Bass
 ```
 
 It is written with the module and read when the song opens; a song with nothing to keep there has

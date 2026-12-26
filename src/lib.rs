@@ -12,9 +12,13 @@ pub mod clap;
 pub mod flac;
 pub mod import;
 pub mod limits;
+pub mod load;
 pub mod midi;
 pub mod mmd;
+pub mod protracker;
 pub mod replay;
+#[cfg(feature = "rmed")]
+pub mod rmed;
 #[cfg(feature = "sf2")]
 pub mod sf2;
 pub mod sloop;

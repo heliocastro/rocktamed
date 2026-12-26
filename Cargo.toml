@@ -16,6 +16,7 @@ eframe = { version = "0.36.2", default-features = false, features = ["default_fo
 egui_kittest = { version = "0.36.2", features = ["snapshot", "wgpu"], optional = true }
 flacenc = { version = "0.5.1", optional = true }
 midir = { version = "0.11.0", optional = true }
+miniz_oxide = { version = "0.8", features = ["with-alloc"], default-features = false, optional = true }
 oxisynth = { version = "0.1", features = ["sf3"], optional = true }
 rfd = { version = "0.17.2", optional = true }
 vst3-host = { version = "0.9.0", default-features = false, optional = true }
@@ -28,7 +29,10 @@ audio = ["dep:cpal"]
 flac = ["dep:flacenc"]
 # The editor. See PLAN.md, Phase 5, for why egui and not a retained-mode toolkit.
 # eframe's wayland and x11 features are what Linux opens a window with; elsewhere they do nothing.
-gui = ["dep:eframe", "dep:rfd"]
+gui = ["dep:eframe", "dep:rfd", "rmed"]
+# Rocktamed's own song format, compressed with Deflate by miniz_oxide (MIT/Zlib/Apache-2.0). See
+# PLAN.md, Phase 8.
+rmed = ["dep:miniz_oxide"]
 # SoundFont playback, with OxiSynth (LGPL-2.1, a pure-Rust port of FluidSynth), sf3 included
 # through its Ogg Vorbis decoder. See PLAN.md, Phase 7.
 # The editor loads one through a native file dialog, which is why gui brings rfd.
@@ -64,6 +68,10 @@ required-features = ["audio"]
 name = "rocktamed"
 path = "src/bin/edit.rs"
 required-features = ["gui"]
+
+[[example]]
+name = "rmedtest"
+required-features = ["rmed"]
 
 [[example]]
 name = "fonts"

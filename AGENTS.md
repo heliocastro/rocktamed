@@ -41,6 +41,7 @@ Rules any agent (or human) working in this repository must follow.
 | SF3 Ogg Vorbis samples (with `oxisynth`) | `lewton`, `ogg` | MIT/Apache-2.0, BSD-3-Clause |
 | CLAP hosting (optional) | `clack-host` | MIT/Apache-2.0 |
 | MIDI input and output (optional) | `midir` | MIT |
+| Compression in `.rmed` songs (optional) | `miniz_oxide` (with `adler2`) | MIT/Zlib/Apache-2.0 (`adler2`: 0BSD/MIT/Apache-2.0) |
 | VST3 hosting (optional) | `vst3-host` | MIT |
 | Running the original (optional) | `fs-uae` (cask `fs-uae-emulator`) | GPL-2.0-or-later |
 | Unpacking the original's player (optional) | `lhasa` | ISC |

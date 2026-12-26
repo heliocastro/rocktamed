@@ -19,6 +19,7 @@ tools of the build itself, and the licence of each, are in the table of the
 | `eframe` / `egui` on `wgpu` | `gui` | MIT/Apache-2.0 | The editor's window and widgets, on Wayland and X11 under Linux. |
 | `rfd` | `gui` | MIT | The native file dialogs: open, save, load a sample or a font. |
 | `midir` | `midi-input` (which brings `midi-output`), `midi-output` | MIT | A MIDI keyboard playing the editor's current instrument; MIDI instruments played by a device on an output port. |
+| `miniz_oxide` | `rmed` (which `gui` brings) | MIT/Zlib/Apache-2.0 | Deflate, for `.rmed` songs. Pure Rust; its one dependency is `adler2` (0BSD/MIT/Apache-2.0). |
 | `oxisynth` | `sf2` | LGPL-2.1 | SoundFont instruments, `.sf2` and `.sf3`; a pure-Rust port of FluidSynth. |
 | `vst3-host` | `vst3` | MIT | VST3 plugins playing MIDI instruments. |
 | `clack-host` | `clap` | MIT/Apache-2.0 | CLAP plugins playing MIDI instruments (unheard so far). |

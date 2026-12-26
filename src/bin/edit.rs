@@ -22,6 +22,7 @@
 //! current instrument: key 48, the C under middle C, plays C-3.
 
 use eframe::egui;
+use rocktamed::load::Loaded as Song;
 use rocktamed::mmd::{Block, Module, Note};
 use std::path::Path;
 
@@ -79,6 +80,9 @@ mod instruments;
 
 #[path = "edit/sidecar.rs"]
 mod sidecar;
+
+#[path = "edit/songfile.rs"]
+mod songfile;
 
 /// The output level the editor plays at unless told otherwise, in dB. The mixer plays at the
 /// original's level, which over 76 corpus modules has a median loudness (RMS) of -21 dBFS, where
@@ -159,17 +163,21 @@ fn main() -> eframe::Result {
     }
     // No module on the command line starts a new song.
     let path = args.first().cloned().unwrap_or_default();
-    let module = if path.is_empty() {
+    let song = if path.is_empty() {
         match Module::new_song() {
-            Ok(module) => module,
+            Ok(module) => Song {
+                module,
+                extras: Default::default(),
+                warnings: Vec::new(),
+            },
             Err(e) => {
                 eprintln!("no new song: {e}");
                 std::process::exit(1);
             }
         }
     } else {
-        match read_module(&path) {
-            Ok(module) => module,
+        match read_song(&path) {
+            Ok(song) => song,
             Err(e) => {
                 eprintln!("{path}: {e}");
                 std::process::exit(1);
@@ -178,13 +186,14 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        &title(&module, &path),
+        &title(&song.module, &path),
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 720.0]),
             ..Default::default()
         },
         Box::new(move |cc| {
-            let mut editor = Editor::new(module, path);
+            let mut editor = Editor::new(song.module, path);
+            editor.adopt(song.extras, song.warnings);
             #[cfg(feature = "midi-input")]
             editor.keyboard.set_wake(cc.egui_ctx.clone());
             #[cfg(not(feature = "midi-input"))]
@@ -219,6 +228,9 @@ struct Parts {
     /// What each MIDI slot plays through: the sidecar's, not the module's, but undone with it.
     dests: std::collections::BTreeMap<usize, sidecar::Dest>,
     tones: std::collections::BTreeMap<usize, sidecar::Tone>,
+    colors: [Option<Rgb>; 64],
+    track_names: std::collections::BTreeMap<usize, String>,
+    licence: Option<rocktamed::rmed::Licence>,
 }
 
 /// A sample slot, before and after a load.
@@ -336,9 +348,17 @@ struct Editor {
     /// song is being listened to, not part of it.
     mute: u64,
     solo: u64,
-    /// Each track's colour, as an index into [`TRACK_COLORS`]; none for the
-    /// panel's own background. Kept in the song's sidecar.
-    colors: [Option<u8>; 64],
+    /// Each track's colour; none for the panel's own background. Kept in the song, or in the
+    /// sidecar of a `.med`, as are the names below.
+    colors: [Option<Rgb>; 64],
+    /// The names of the tracks that have one, by track.
+    track_names: std::collections::BTreeMap<usize, String>,
+    /// What an `.rmed` holds that nothing here shows, as it was read, to be written back; and its
+    /// licence, which is edited in place.
+    extras: rocktamed::rmed::Extras,
+    /// What each slot's destination was when the song was read or last saved, with everything
+    /// the song knows about it. It stands while the destination does.
+    voices: songfile::Voices,
     /// What each MIDI slot (0-based) plays through, from the song's sidecar.
     dests: std::collections::BTreeMap<usize, sidecar::Dest>,
     /// How each SoundFont instrument plays beyond its patch, from the sidecar.
@@ -399,6 +419,9 @@ impl Editor {
             mute: 0,
             solo: 0,
             colors: [None; 64],
+            track_names: Default::default(),
+            extras: Default::default(),
+            voices: Default::default(),
             dests: Default::default(),
             tones: Default::default(),
             take_offset: 0,
@@ -1748,6 +1771,9 @@ impl Editor {
             annotation: self.module.annotation.clone(),
             dests: self.dests.clone(),
             tones: self.tones.clone(),
+            colors: self.colors,
+            track_names: self.track_names.clone(),
+            licence: self.extras.licence.clone(),
         }
     }
 
@@ -1804,6 +1830,9 @@ impl Editor {
         self.module.annotation = parts.annotation;
         self.dests = parts.dests;
         self.tones = parts.tones;
+        self.colors = parts.colors;
+        self.track_names = parts.track_names;
+        self.extras.licence = parts.licence;
         if let Some((slot, data)) = sample {
             let samples = &mut self.module.samples;
             if samples.len() <= slot {
@@ -1952,17 +1981,18 @@ impl Editor {
         if !self.may_discard("open") {
             return;
         }
-        let module = match read_module(path) {
-            Ok(module) => module,
+        let song = match read_song(path) {
+            Ok(song) => song,
             Err(e) => {
                 self.status = format!("cannot open {path}: {e}");
                 return;
             }
         };
-        self.replace(module, path.to_string());
+        self.replace(song.module, path.to_string());
         self.settings.opened(path);
         self.remember();
         self.status = format!("opened {path}");
+        self.adopt(song.extras, song.warnings);
     }
 
     /// Start a new, empty song. It has no file until it is first saved.
@@ -1997,6 +2027,8 @@ impl Editor {
         self.history.clear();
         self.applied = 0;
         self.saved = Some(0);
+        self.extras = Default::default();
+        self.voices.clear();
         self.load_sidecar();
         #[cfg(feature = "audio")]
         self.idle();
@@ -2004,7 +2036,7 @@ impl Editor {
 
     /// Read the song's sidecar: what its MIDI slots play through, and its track colours.
     fn load_sidecar(&mut self) {
-        let sidecar = if self.path.is_empty() {
+        let sidecar = if self.path.is_empty() || songfile::is_rmed(&self.path) {
             sidecar::Sidecar::default()
         } else {
             sidecar::Sidecar::load(&self.path)
@@ -2014,8 +2046,9 @@ impl Editor {
         self.take_offset = sidecar.take_offset;
         self.colors = [None; 64];
         for (track, color) in sidecar.colors {
-            self.colors[track] = Some(color % TRACK_COLORS.len() as u8);
+            self.colors[track] = Some(TRACK_COLORS[color as usize % TRACK_COLORS.len()].1);
         }
+        self.track_names = sidecar.names;
     }
 
     fn sidecar(&self) -> sidecar::Sidecar {
@@ -2027,56 +2060,9 @@ impl Editor {
                 .colors
                 .iter()
                 .enumerate()
-                .filter_map(|(track, c)| Some((track, (*c)?)))
+                .filter_map(|(track, c)| Some((track, nearest((*c)?))))
                 .collect(),
-        }
-    }
-
-    /// Ask where to save, then save there. The module keeps the new path.
-    fn save_as(&mut self) {
-        let name = Path::new(&self.path)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "untitled.med".into());
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("MED module", &["med"])
-            .set_file_name(name)
-            .save_file()
-        else {
-            return;
-        };
-        let path = path.to_string_lossy().into_owned();
-        self.path = path.clone();
-        self.save();
-        self.settings.opened(&path);
-        self.remember();
-        self.retitle = Some(title(&self.module, &path));
-    }
-
-    fn save(&mut self) {
-        if self.path.is_empty() {
-            self.save_as();
-            return;
-        }
-        match self
-            .module
-            .save()
-            .map_err(|e| e.to_string())
-            .and_then(|bytes| write_file(Path::new(&self.path), &bytes))
-            .and_then(|()| {
-                self.sidecar()
-                    .store(&self.path)
-                    .map_err(|e| format!("instruments file: {e}"))
-            }) {
-            Ok(()) => {
-                self.saved = Some(self.applied);
-                self.status = format!("saved {}", self.path);
-                #[cfg(feature = "audio")]
-                if let Some(take) = self.unsaved_take.take() {
-                    self.keep_take(take);
-                }
-            }
-            Err(e) => self.status = format!("cannot save: {e}"),
+            names: self.track_names.clone(),
         }
     }
 
@@ -2244,12 +2230,25 @@ const TRACK_COLORS: [(&str, [u8; 3]); 64] = [
     ("grey magenta", [179, 137, 169]),
 ];
 
+/// A colour as a song has it: red, green, blue.
+type Rgb = [u8; 3];
+
+/// The colour of [`TRACK_COLORS`] closest to this one, for a `.med`'s sidecar, which counts them.
+fn nearest(color: Rgb) -> u8 {
+    let far = |other: &Rgb| -> i32 {
+        std::iter::zip(color, other)
+            .map(|(a, b)| (a as i32 - *b as i32).pow(2))
+            .sum()
+    };
+    let closest = (0..TRACK_COLORS.len()).min_by_key(|i| far(&TRACK_COLORS[*i].1));
+    closest.unwrap_or(0) as u8
+}
+
 /// How much of a track's colour goes over the panel behind it.
 const TINT: f32 = 0.35;
 
 /// A track colour laid over `under` at [`TINT`].
-fn tint(under: egui::Color32, color: u8) -> egui::Color32 {
-    let [r, g, b] = TRACK_COLORS[color as usize % TRACK_COLORS.len()].1;
+fn tint(under: egui::Color32, [r, g, b]: Rgb) -> egui::Color32 {
     let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * TINT).round() as u8;
     egui::Color32::from_rgb(mix(under.r(), r), mix(under.g(), g), mix(under.b(), b))
 }
@@ -2281,13 +2280,11 @@ fn silenced(mute: u64, solo: u64) -> u64 {
     mute | if solo != 0 { !solo } else { 0 }
 }
 
-/// Write a file without being able to lose the old one: the first save of a session keeps the
-/// original beside it as `.bak`, and the new bytes land in a temporary file that is renamed over
-/// the target, so an interrupted write cannot leave a half-written module behind.
-fn read_module(path: &str) -> Result<Module, String> {
+/// Read a song of any format, told apart by what is in the file.
+fn read_song(path: &str) -> Result<Song, String> {
     std::fs::read(path)
         .map_err(|e| e.to_string())
-        .and_then(|raw| Module::parse(&raw).map_err(|e| e.to_string()))
+        .and_then(|raw| rocktamed::load::song(&raw))
 }
 
 /// The window title: the loaded file's name, then the song's own name when it has one.
@@ -2306,6 +2303,9 @@ fn title(module: &Module, path: &str) -> String {
     }
 }
 
+/// Write a file without being able to lose the old one: the first save of a session keeps the
+/// original beside it as `.bak`, and the new bytes land in a temporary file that is renamed over
+/// the target, so an interrupted write cannot leave a half-written module behind.
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let side = |suffix: &str| {
         let mut name = path.as_os_str().to_os_string();
@@ -2406,10 +2406,9 @@ fn cells(note: Note) -> [String; 4] {
 /// the per-frame cost proportional to the window rather than to the block.
 /// A track's colour as a swatch, which opens the palette to pick another from: [`TRACK_COLORS`],
 /// eight to a row, under the panel's own background, which every track starts with.
-fn color_picker(ui: &mut egui::Ui, slot: &mut Option<u8>) {
-    let swatch = |ui: &egui::Ui, color: Option<u8>, size: egui::Vec2| {
-        let fill = color.map_or(ui.visuals().panel_fill, |c| {
-            let [r, g, b] = TRACK_COLORS[c as usize % TRACK_COLORS.len()].1;
+fn color_picker(ui: &mut egui::Ui, slot: &mut Option<Rgb>) {
+    let swatch = |ui: &egui::Ui, color: Option<Rgb>, size: egui::Vec2| {
+        let fill = color.map_or(ui.visuals().panel_fill, |[r, g, b]| {
             egui::Color32::from_rgb(r, g, b)
         });
         egui::Button::new("")
@@ -2432,10 +2431,10 @@ fn color_picker(ui: &mut egui::Ui, slot: &mut Option<u8>) {
                 .spacing([4.0, 4.0])
                 .min_col_width(20.0)
                 .show(ui, |ui| {
-                    for (i, (name, _)) in TRACK_COLORS.iter().enumerate() {
-                        let button = swatch(ui, Some(i as u8), egui::vec2(20.0, 16.0));
+                    for (i, (name, color)) in TRACK_COLORS.iter().enumerate() {
+                        let button = swatch(ui, Some(*color), egui::vec2(20.0, 16.0));
                         if ui.add(button).on_hover_text(*name).clicked() {
-                            *slot = Some(i as u8);
+                            *slot = Some(*color);
                             ui.close();
                         }
                         if i % 8 == 7 {
@@ -2448,6 +2447,39 @@ fn color_picker(ui: &mut egui::Ui, slot: &mut Option<u8>) {
         .on_hover_text("this track's colour");
 }
 
+/// A track's name, to type over. One without a name shows its number instead, which is never kept.
+fn name_field(
+    ui: &mut egui::Ui,
+    track: usize,
+    width: f32,
+    names: &mut std::collections::BTreeMap<usize, String>,
+) -> egui::Response {
+    let mut name = names.get(&track).cloned().unwrap_or_default();
+    let field = egui::TextEdit::singleline(&mut name)
+        .id_salt(("track name", track))
+        .hint_text(format!("Track #{track}"))
+        .char_limit(rocktamed::rmed::TRACK_NAME)
+        .background_color(egui::Color32::TRANSPARENT)
+        .desired_width(width);
+    let response = ui.add(field);
+    if response.changed() {
+        name.retain(|c| !c.is_control());
+        if name.is_empty() {
+            names.remove(&track);
+        } else {
+            names.insert(track, name);
+        }
+    }
+    if response.has_focus() {
+        return response;
+    }
+    // A name longer than its track is wide can be read here.
+    match names.get(&track) {
+        Some(name) => response.on_hover_text(name),
+        None => response.on_hover_text("this track's name"),
+    }
+}
+
 /// The block as a grid of cells, under a row of track heads with a mute and a solo switch each.
 /// The heads stay put while the lines scroll under them, and move sideways with them: both rows
 /// are laid out in columns of the same fixed width.
@@ -2458,7 +2490,10 @@ fn grid(
     follow: bool,
     cursor: Cursor,
     (mute, solo): &mut (u64, u64),
-    colors: &mut [Option<u8>; 64],
+    (colors, names): (
+        &mut [Option<Rgb>; 64],
+        &mut std::collections::BTreeMap<usize, String>,
+    ),
 ) -> Option<Cursor> {
     let font = egui::FontId::monospace(CELL);
     let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 1.0;
@@ -2533,6 +2568,13 @@ fn grid(
                                 .response
                                 .rect;
                             paint(ui, at, rect, color);
+                        }
+                        ui.end_row();
+                        ui.allocate_exact_size(egui::vec2(number_width, 1.0), egui::Sense::hover());
+                        for track in 0..tracks {
+                            let at = ui.painter().add(egui::Shape::Noop);
+                            let rect = name_field(ui, track, track_width, names).rect;
+                            paint(ui, at, rect, color_of(track));
                         }
                         ui.end_row();
                     });
@@ -2840,6 +2882,8 @@ impl Editor {
                         }
                     });
 
+                    self.licence(ui);
+
                     ui.separator();
                     ui.heading("Blocks");
                     egui::ScrollArea::vertical()
@@ -2991,8 +3035,11 @@ impl Editor {
                 if ui.button("open…").clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter(
-                            "MED module",
-                            &["med", "mmd0", "mmd1", "mmd2", "mmd3", "MED"],
+                            "Songs",
+                            &[
+                                "rmed", "med", "mmd0", "mmd1", "mmd2", "mmd3", "mod", "RMED",
+                                "MED", "MOD",
+                            ],
                         )
                         .add_filter("any file", &["*"])
                         .pick_file()
@@ -3085,6 +3132,7 @@ impl Editor {
         let mut rename = None;
         let mut marks = (self.mute, self.solo);
         let mut colors = self.colors;
+        let mut names = self.track_names.clone();
         egui::CentralPanel::default_margins().show(root, |ui| {
             let Some(block) = self.module.blocks.get(self.block) else {
                 ui.label("this module has no blocks");
@@ -3135,14 +3183,19 @@ impl Editor {
                 self.follow && playing.is_some(),
                 cursor,
                 &mut marks,
-                &mut colors,
+                (&mut colors, &mut names),
             );
             if let Some(cursor) = clicked {
                 self.cursor = cursor;
             }
         });
         (self.mute, self.solo) = marks;
-        self.colors = colors;
+        if (&colors, &names) != (&self.colors, &self.track_names) {
+            let before = self.parts();
+            let named = (0..64).find(|t| names.get(t) != self.track_names.get(t));
+            (self.colors, self.track_names) = (colors, names);
+            self.record(before, named.map(|t| format!("track name {t}")));
+        }
         if let Some(lines) = resize {
             self.resize_block(lines);
         }
@@ -3562,13 +3615,13 @@ mod tests {
     #[test]
     fn track_colours_keep_the_text_readable() {
         for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
-            for color in 0..TRACK_COLORS.len() as u8 {
+            for (name, color) in TRACK_COLORS {
                 let under = tint(visuals.panel_fill, color);
                 let ratio = contrast(visuals.strong_text_color(), under);
                 assert!(
                     ratio >= 4.5,
                     "{} in the {} theme: {ratio:.2}",
-                    TRACK_COLORS[color as usize].0,
+                    name,
                     if visuals.dark_mode { "dark" } else { "light" },
                 );
             }
@@ -3579,8 +3632,9 @@ mod tests {
     #[test]
     fn track_colours_differ_from_each_other() {
         for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
-            let tints: std::collections::HashSet<_> = (0..TRACK_COLORS.len() as u8)
-                .map(|c| tint(visuals.panel_fill, c))
+            let tints: std::collections::HashSet<_> = TRACK_COLORS
+                .iter()
+                .map(|c| tint(visuals.panel_fill, c.1))
                 .collect();
             assert_eq!(tints.len(), 64);
             assert!(!tints.contains(&visuals.panel_fill), "nor like none");
@@ -3632,16 +3686,18 @@ mod tests {
         assert!(editor.dests.is_empty(), "undone");
         editor.redo();
         assert_eq!(editor.dests.get(&1), Some(&dest));
-        editor.colors[2] = Some(1);
+        editor.colors[2] = Some(TRACK_COLORS[1].1);
+        editor.track_names.insert(2, "Lead".into());
 
         editor.save();
         assert!(!editor.dirty(), "{}", editor.status);
-        let opened = Editor::new(read_module(&path).unwrap(), path.clone());
+        let opened = Editor::new(read_song(&path).unwrap().module, path.clone());
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(format!("{path}.bak")).ok();
         std::fs::remove_file(sidecar::path(&path)).ok();
         assert_eq!(opened.dests.get(&1), Some(&dest));
-        assert_eq!(opened.colors[2], Some(1));
+        assert_eq!(opened.colors[2], Some(TRACK_COLORS[1].1));
+        assert_eq!(opened.track_names[&2], "Lead");
         assert!(opened.module.song.instruments[1].is_midi());
     }
 
@@ -3676,7 +3732,7 @@ mod tests {
         );
 
         editor.save();
-        let opened = Editor::new(read_module(&path).unwrap(), path.clone());
+        let opened = Editor::new(read_song(&path).unwrap().module, path.clone());
         assert_eq!(opened.dests.get(&0), Some(&font), "read back");
         editor.remove_instrument(0);
         assert!(editor.dests.is_empty(), "remove empties it");
@@ -4170,20 +4226,60 @@ mod screens {
     use super::*;
     use egui_kittest::kittest::Queryable;
 
+    /// A track's name is typed over its number: one undo, no notes entered by the same keys, and
+    /// the number again once it is emptied.
+    #[test]
+    fn a_track_name_is_typed_in_its_head() {
+        let editor = Editor::new(Module::new_song().unwrap(), String::new());
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1400.0, 860.0))
+            .wgpu()
+            .build_ui_state(|ui, editor: &mut Editor| editor.draw(ui), editor);
+        harness.run_steps(4);
+        let fields = |harness: &egui_kittest::Harness<Editor>| {
+            let heads = harness.get_all_by_role(egui::accesskit::Role::TextInput);
+            let mut at: Vec<egui::Rect> = heads.map(|f| f.rect()).collect();
+            // The song's and the block's names are the others; the tracks' are lowest.
+            at.sort_by(|a, b| {
+                b.top()
+                    .total_cmp(&a.top())
+                    .then(a.left().total_cmp(&b.left()))
+            });
+            at[..4].to_vec()
+        };
+        let second = fields(&harness)[1].center();
+        harness.hover_at(second);
+        harness.run_steps(2);
+        harness.drag_at(second);
+        harness.drop_at(second);
+        harness.run_steps(2);
+        for letter in ["B", "a", "s", "s"] {
+            harness.event(egui::Event::Text(letter.into()));
+            harness.run_steps(2);
+        }
+        let editor = harness.state_mut();
+        assert_eq!(editor.track_names.get(&1).map(String::as_str), Some("Bass"));
+        assert!(editor.dirty());
+        assert!(editor.module.blocks[0].notes.iter().all(|n| n.is_empty()));
+        editor.undo();
+        assert!(editor.track_names.is_empty(), "typing a name is one step");
+        assert!(!editor.dirty());
+    }
+
     /// The swatch opens the palette, a colour in it is taken, and *default* takes it away again.
     #[test]
     fn a_track_colour_is_picked_and_reset() {
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(260.0, 280.0))
             .wgpu()
-            .build_ui_state(|ui, slot: &mut Option<u8>| color_picker(ui, slot), None);
-        let swatches = |harness: &egui_kittest::Harness<Option<u8>>| {
+            .build_ui_state(|ui, slot: &mut Option<Rgb>| color_picker(ui, slot), None);
+        let swatches = |harness: &egui_kittest::Harness<Option<Rgb>>| {
             harness
                 .get_all_by_role(egui::accesskit::Role::Button)
                 .map(|b| b.rect().center())
                 .collect::<Vec<_>>()
         };
-        let click = |harness: &mut egui_kittest::Harness<Option<u8>>, at: egui::Pos2| {
+        let click = |harness: &mut egui_kittest::Harness<Option<Rgb>>, at: egui::Pos2| {
             harness.hover_at(at);
             harness.run_steps(2);
             harness.drag_at(at);
@@ -4199,7 +4295,7 @@ mod screens {
         let image = harness.render().unwrap();
         image.save("target/screens/track_colors.png").unwrap();
         click(&mut harness, open[2 + 63]);
-        assert_eq!(*harness.state(), Some(63));
+        assert_eq!(*harness.state(), Some(TRACK_COLORS[63].1));
         click(&mut harness, track);
         harness.get_by_label("default").click();
         harness.run_steps(4);
@@ -4242,12 +4338,15 @@ mod screens {
     fn shot(track: &str, block: usize, screen: instruments::Screen, out: &str) {
         // Relative, so the song panel shows the same path on every machine.
         let path = format!("tracks/{track}");
-        let module = read_module(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let module = read_song(&path)
+            .unwrap_or_else(|e| panic!("{path}: {e}"))
+            .module;
         let mut editor = Editor::new(module, path);
         editor.instrument = 1;
         editor.block = block;
-        editor.colors[1] = Some(8);
-        editor.colors[3] = Some(15);
+        editor.colors[1] = Some(TRACK_COLORS[8].1);
+        editor.track_names.insert(1, "Bass".into());
+        editor.colors[3] = Some(TRACK_COLORS[15].1);
         editor.show(screen);
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1400.0, 860.0))

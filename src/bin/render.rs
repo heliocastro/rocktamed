@@ -19,7 +19,7 @@
 
 use std::process::ExitCode;
 
-use rocktamed::{midi, mmd::Module, replay::Player, wav};
+use rocktamed::{midi, replay::Player, wav};
 
 const RATE: u32 = 44_100;
 
@@ -59,15 +59,24 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let module = match Module::parse(&data) {
-        Ok(module) => module,
+    let song = match rocktamed::load::song(&data) {
+        Ok(song) => song,
         Err(e) => {
             eprintln!("{input}: {e}");
             return ExitCode::FAILURE;
         }
     };
 
-    let mut player = Player::new(module, RATE);
+    for warning in &song.warnings {
+        eprintln!("{input}: {warning}");
+    }
+    #[cfg(feature = "rmed")]
+    let offset = song.extras.take.as_ref().map(|t| t.offset);
+    #[cfg(not(feature = "rmed"))]
+    let offset = None;
+    let take = (!no_take).then_some(offset);
+
+    let mut player = Player::new(song.module, RATE);
     player.set_looping(looping);
     let mut samples = vec![0.0f32; (RATE as f32 * seconds) as usize * 2];
     let encoded = if output.to_ascii_lowercase().ends_with(".mid") {
@@ -83,22 +92,22 @@ fn main() -> ExitCode {
         ))
     } else if let Some(plugin) = &clap {
         match with_clap(plugin, &mut player, &mut samples) {
-            Ok(()) => encode(output, &with_take(input, no_take, samples)),
+            Ok(()) => encode(output, &with_take(input, take, samples)),
             Err(e) => Err(format!("{plugin}: {e}")),
         }
     } else if let Some(plugin) = &plugin {
         match with_plugin(plugin, &mut player, &mut samples) {
-            Ok(()) => encode(output, &with_take(input, no_take, samples)),
+            Ok(()) => encode(output, &with_take(input, take, samples)),
             Err(e) => Err(format!("{plugin}: {e}")),
         }
     } else if let Some(font) = &font {
         match with_font(font, &mut player, &mut samples) {
-            Ok(()) => encode(output, &with_take(input, no_take, samples)),
+            Ok(()) => encode(output, &with_take(input, take, samples)),
             Err(e) => Err(format!("{font}: {e}")),
         }
     } else {
         player.render(&mut samples);
-        encode(output, &with_take(input, no_take, samples))
+        encode(output, &with_take(input, take, samples))
     };
     let encoded = match encoded {
         Ok(bytes) => bytes,
@@ -153,19 +162,19 @@ fn with_clap(_: &str, _: &mut Player, _: &mut [f32]) -> Result<(), String> {
 }
 
 /// The render with the song's take mixed in, when it has one beside it (`song.med.take.wav`) and
-/// `--no-take` was not given, at the offset its sidecar keeps: a `take <ms>` line.
-fn with_take(input: &str, no_take: bool, mut samples: Vec<f32>) -> Vec<f32> {
+/// `--no-take` was not given, at the offset an `.rmed` holds or a sidecar keeps: a `take <ms>`
+/// line.
+fn with_take(input: &str, take: Option<Option<i32>>, mut samples: Vec<f32>) -> Vec<f32> {
     let path = rocktamed::take::path(input);
-    if no_take || !path.exists() {
+    let Some(offset) = take.filter(|_| path.exists()) else {
         return samples;
-    }
-    let offset = std::fs::read_to_string(format!("{input}.instruments"))
-        .ok()
-        .and_then(|text| {
-            text.lines()
-                .find_map(|l| l.strip_prefix("take ")?.trim().parse::<i32>().ok())
-        })
-        .unwrap_or(0);
+    };
+    let kept = || {
+        let text = std::fs::read_to_string(format!("{input}.instruments")).ok()?;
+        text.lines()
+            .find_map(|l| l.strip_prefix("take ")?.trim().parse::<i32>().ok())
+    };
+    let offset = offset.or_else(kept).unwrap_or(0);
     match std::fs::read(&path)
         .map_err(|e| e.to_string())
         .and_then(|bytes| rocktamed::take::load(&bytes, RATE))

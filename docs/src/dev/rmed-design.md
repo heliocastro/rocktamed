@@ -24,13 +24,13 @@ stays as it is, read and written for OctaMED, and RMED has no duty to be readabl
 | Files | up to three | one, and the fonts it names |
 | Opens in OctaMED | yes, without the sidecar's part | no |
 | Track colours | a number in the editor's palette | the colour itself |
-| Track names | no | up to 64 characters |
+| Track names | in the sidecar | up to 64 characters |
 | Licence | no | an SPDX identifier, or a text of one's own |
 | Plugins | a path | identity, path and state |
 | SoundFonts | an absolute path | relative and absolute, with a check, or embedded |
 | MIDI | 1.0: 7-bit bank, port name | 2.0 first: groups, 14-bit banks, device identity, per-note data |
 | Damage | goes unnoticed | a checksum on every part |
-| Size of the corpus | 472 MB | 218 MB |
+| Size of the corpus | 473 MB | 222 MB |
 
 ## What a file looks like
 
@@ -87,7 +87,8 @@ of the standard library.
 exact text, so a listed licence needs none in the song. The list grows several times a year. That is
 why the writer is held to the list it knows and the reader is not: an old program must not call a new
 licence wrong. `Custom` is ours, not SPDX's, and has its text with it because nothing else could say
-what it means. No licence is not a free licence, so the program says when there is none.
+what it means. The copyright line is there because a licence such as CC-BY asks for credit, and that needs
+a name. No licence is not a free licence, so the program says when there is none.
 
 **Track names out of the way of numbers.** An unnamed track has nothing in the file, and *Track #3* is
 made when it is shown. Were it written, moving the track would leave it with the wrong number.
@@ -112,9 +113,24 @@ Measured on every third module of `tracks/`: 226 modules, 144.3 MB, of which sam
   them apart helps: 6.4% of the raw size against 8.2% in MMD's order, over a sixth of the corpus.
 
 A throwaway writer and reader in Python, made from the specification alone, took 673 of the 679 modules
-there and back: a line in every block compared cell by cell at the start, middle and end, and every
+there and back before any of it was built: a line in every block compared cell by cell at the start, middle and end, and every
 sample byte for byte. No file grew. Of the six left out, four are `MMD1`, which the script did not read,
-and two it could not parse. It did not carry names, loops, finetunes or command pages, so 218 MB is a little under what the real one will write.
+and two it could not parse. It did not carry names, loops, finetunes or command pages, so its 218 MB was a little under what the real one writes: 679 modules, 473 MB, come to 222 MB.
+
+## How it is checked
+
+`examples/rmedtest.rs` writes every module of `tracks/` as RMED, reads it back, and renders both: 40
+seconds of each from three places in the song. All 679 give the same samples, bit for bit, and the same MIDI. Each file is then cut short or has
+a bit flipped, twelve times, and the reader has to refuse it, say what it left out, or show that the
+song is unchanged.
+
+```sh
+cargo run --release --features rmed --example rmedtest -- tracks/*.med
+```
+
+Building it changed the specification in a few places: a loop past the end of a sample is no loop, as
+in the player; the class ID of a plugin that was never loaded is not known; a slot without an instrument
+still has a volume, which a line that names it sets.
 
 ## SoundFonts
 

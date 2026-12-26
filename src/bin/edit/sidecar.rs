@@ -16,6 +16,7 @@
 //! vst3 06 /Library/Audio/Plug-Ins/VST3/Synth.vst3
 //! midi 07 - IAC Driver Bus 1
 //! color 3 2
+//! track 3 Bass
 //! ```
 //!
 //! Slots are written as the tracker shows them, 1-based hex; tracks 0-based decimal, as the
@@ -49,6 +50,8 @@ pub struct Sidecar {
     pub dests: BTreeMap<usize, Dest>,
     /// By track: an index into the editor's track colours.
     pub colors: BTreeMap<usize, u8>,
+    /// By track: its name.
+    pub names: BTreeMap<usize, String>,
     /// By slot: how a SoundFont instrument plays beyond its patch, where it is not the default.
     pub tones: BTreeMap<usize, Tone>,
     /// How many milliseconds earlier the take (`song.med.take.wav`) is mixed in: a recording
@@ -192,6 +195,16 @@ impl Sidecar {
                         out.take_offset = ms.clamp(-2000, 2000);
                     }
                 }
+                Some("track") => {
+                    if let Some(Ok(track)) = words.next().map(str::parse::<usize>) {
+                        let name = words.collect::<Vec<_>>().join(" ");
+                        if let Some(name) = rocktamed::rmed::track_name(&name) {
+                            if track < 64 {
+                                out.names.insert(track, name);
+                            }
+                        }
+                    }
+                }
                 Some("color") => {
                     if let (Some(Ok(track)), Some(Ok(color))) =
                         (words.next().map(str::parse), words.next().map(str::parse))
@@ -237,6 +250,11 @@ impl Sidecar {
         }
         for (track, color) in &self.colors {
             out += &format!("color {track} {color}\n");
+        }
+        for (track, name) in &self.names {
+            if let Some(name) = rocktamed::rmed::track_name(name) {
+                out += &format!("track {track} {name}\n");
+            }
         }
         if self.take_offset != 0 {
             out += &format!("take {}\n", self.take_offset);
@@ -324,6 +342,7 @@ mod tests {
             },
         );
         sidecar.colors.insert(3, 2);
+        sidecar.names.insert(3, "Bass, low end".into());
         sidecar.take_offset = 12;
         sidecar.tones.insert(
             4,
@@ -341,7 +360,7 @@ mod tests {
         let text = sidecar.format();
         assert_eq!(
             text,
-            "sf2 05 8 12 /fonts/Grand Piano.sf2\nmidi 07 - IAC Driver Bus 1\nmidi 08 3 Synth\nsloop 0A 2 Melodee FM-1\nvst3 3E\nvst3 3F /Plug-Ins/Mini V3.vst3\ntone 05 -6 4320 2 1 4 2 1 30 60 0 0 0 20 40 0\ncolor 3 2\ntake 12\n",
+            "sf2 05 8 12 /fonts/Grand Piano.sf2\nmidi 07 - IAC Driver Bus 1\nmidi 08 3 Synth\nsloop 0A 2 Melodee FM-1\nvst3 3E\nvst3 3F /Plug-Ins/Mini V3.vst3\ntone 05 -6 4320 2 1 4 2 1 30 60 0 0 0 20 40 0\ncolor 3 2\ntrack 3 Bass, low end\ntake 12\n",
             "slots as the tracker shows them"
         );
         assert_eq!(Sidecar::parse(&text), sidecar);

@@ -118,7 +118,10 @@ pub(super) fn sized_group(
     on: Option<&mut bool>,
     body: impl FnOnce(&mut egui::Ui, bool),
 ) {
-    let fill = super::tint(ui.visuals().panel_fill, color);
+    let fill = super::tint(
+        ui.visuals().panel_fill,
+        super::TRACK_COLORS[color as usize % super::TRACK_COLORS.len()].1,
+    );
     egui::Frame::group(ui.style()).fill(fill).show(ui, |ui| {
         // Down, whatever the parent's direction: the title, then what is in the box. A box in a
         // row of boxes would otherwise lay its title and contents side by side.

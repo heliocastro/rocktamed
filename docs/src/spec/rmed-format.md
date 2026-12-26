@@ -184,7 +184,7 @@ Nothing here affects playback.
 | 1 | `text` | Title | |
 | 2 | `text` | Annotation. Lines end with LF | |
 | 3 | `text` | The program that wrote the file, with its version | |
-| 4 | `text` | The format the song was imported from: `MMD0`–`MMD3` | |
+| 4 | `text` | The format the song was imported from: `MMD0`–`MMD3` or `MOD` | |
 | 5 | `u8[6]` | The imported song's `flags`, `flags2` and `flags3`, the last as a `u32`. A record only: a player MUST NOT read them | |
 | 6 | `list` | Licence, below | none stated |
 
@@ -194,6 +194,7 @@ A licence:
 |---|---|---|
 | 1 | `text` | Identifier: one from the SPDX License List, such as `CC0-1.0`, `CC-BY-4.0` or `GPL-3.0-or-later`, or `Custom`. **Always** |
 | 2 | `text` | The whole text of a `Custom` licence, and present only for one. Lines end with LF |
+| 3 | `text` | Copyright: the year and who holds the rights, such as `2026 Name`. It is who to credit where the licence asks for it |
 
 5.1.1. A writer MUST NOT put a new identifier in a song unless it is `Custom` or is on the version of the
 SPDX list it knows, not marked there as deprecated, and spelled as there. It is one identifier: SPDX
@@ -217,7 +218,7 @@ away.
 | Tag | Type | Name | Range | Default | In MMD |
 |---|---|---|---|---|---|
 | 1 | `u8` | Output: 0 hardware channels, 1 mixer. **Always** | 0–1 | | `flags2` bit 7 |
-| 2 | `u16` | Tempo. **Always** | 1–65535 | | `deftempo` |
+| 2 | `u16` | Tempo. **Always** | 0–65535 | | `deftempo` |
 | 3 | `bool` | The tempo is in beats per minute. **Always** | | | `flags2` bit 5 |
 | 4 | `u8` | Lines per beat | 1–32 | 4 | `flags2` bits 0–4, plus 1 |
 | 5 | `u8` | Ticks per line | 1–255 | 6 | `tempo2` |
@@ -353,7 +354,8 @@ volume and the master volume as that is. A cell without one has the velocity the
 
 ### 5.6 `INST` — an instrument
 
-The chunk's `id` is the slot, from 1 to 255. A slot without a chunk is empty.
+The chunk's `id` is the slot, from 1 to 255. A slot without a chunk is of kind 0 with every default. A
+reader MAY have fewer slots, no fewer than 63, and MUST say which it left out.
 
 | Tag | Type | Name | Range | Default |
 |---|---|---|---|---|
@@ -367,7 +369,7 @@ The chunk's `id` is the slot, from 1 to 255. A slot without a chunk is empty.
 
 | Kind | Instrument | Uses |
 |---|---|---|
-| 0 | None: the slot only has a name | |
+| 0 | None: nothing plays, but the slot may have a name, and a line that names it sets its volume, hold, decay and finetune | |
 | 1 | Sample | §5.6.1 |
 | 2 | Synthetic | §5.6.1 |
 | 3 | Hybrid | §5.6.1 |
@@ -376,8 +378,8 @@ The chunk's `id` is the slot, from 1 to 255. A slot without a chunk is empty.
 | 6 | Plugin | §5.6.2, §5.6.4 |
 | 7 | One track of an FM-1 running SLOOP | §5.6.2 |
 
-A reader that does not know a kind MUST leave the slot silent, say so, and keep the chunk as it was
-when it saves. A writer MAY keep the fields of other kinds than the slot's own, so that switching back
+A reader that does not know a kind MUST leave the slot silent and say so, and that saving loses it if
+it does. A writer MAY keep the fields of other kinds than the slot's own, so that switching back
 loses nothing. A reader MUST NOT play them.
 
 #### 5.6.1 Samples and synthetic instruments
@@ -387,16 +389,16 @@ loses nothing. A reader MUST NOT play them.
 | 16 | `id` | The `DATA` chunk with the audio. **Always**, for these kinds | | |
 | 17 | `u8` | Sample format: 1 signed 8-bit, 2 signed 16-bit | 1–2 | 1 |
 | 18 | `u8` | Channels: 1 mono, 2 stereo | 1–2 | 1 |
-| 19 | `u8` | Octaves, for a multi-octave sample | 1–6 | 1 |
+| 19 | `u8` | For a multi-octave sample, bits 0–3 of its MMD type | 0–15 | 0, not one |
 | 20 | `u8` | Loop: 0 none, 1 forward, 2 back and forth | 0–2 | 0 |
 | 21 | `u32` | Loop start, in frames | | 0 |
 | 22 | `u32` | Loop length, in frames | | 0 |
 
 - A sample's data is its frames, 16-bit ones little-endian. A stereo one is the whole of the left
   channel and then the whole of the right, both the same length.
-- A multi-octave sample is mono and 8-bit. Its octaves follow one another as MMD has them.
-- A loop that passes the end of the sample is cut to it. One that starts past the end, or has no
-  length, is no loop.
+- A multi-octave sample is 8-bit. Its octaves follow one another as MMD has them. Tag 19 means nothing
+  for a 16-bit one.
+- A loop that passes the end of the sample, or has no length, is no loop.
 - A synthetic or hybrid instrument's data is the MMD instrument's payload, unchanged and so
   big-endian ([MMD §6.3](mmd-format.md#63-synthetic-instruments)). Tags 17–19 do not apply to it.
 - Two instruments MAY name the same data.
@@ -483,7 +485,7 @@ the location records where it came from, so that it can be made external again.
 | Tag | Type | Name |
 |---|---|---|
 | 1 | `u8` | Interface: 1 VST3. 2 is reserved for CLAP. **Always** |
-| 2 | `text` | Class ID. **Always**. For VST3, 32 uppercase hexadecimal digits, as a `.vstpreset` file has it |
+| 2 | `text` | Class ID, **always** when there is a state. A writer that never loaded the plugin may not know it. For VST3, 32 uppercase hexadecimal digits, as a `.vstpreset` file has it |
 | 3 | `text` | Plugin name |
 | 4 | `text` | Vendor |
 | 5 | `text` | The version that saved the state |
@@ -504,7 +506,7 @@ keeps none at all has neither.
 5.8.3. The **class ID** says which plugin it is. A reader MUST look for it among the plugins installed on
 the machine, SHOULD try the path first, and MUST check that what it finds there has that class ID. It
 MUST NOT give a state to a plugin with another one, except where the plugin itself declares that it
-replaces it.
+replaces it. Without a class ID there is no state either, and the path and the name are all there is.
 
 5.8.4. A plugin that is not installed leaves its slot silent. The reader MUST say which one is missing, by
 name and vendor, and MUST keep the chunk and its states unchanged when it saves.
@@ -629,6 +631,7 @@ synthetic payloads. Text is converted from ISO 8859-1. The song MUST play the sa
   is the player's work, and undoes exactly.
 - A song gets no licence, and its tracks no names. [MMD format](mmd-format.md) specifies no place for
   either.
+- `RMED` keeps the loop the song's own mode plays: the hardware players' and the mixer's can differ.
 
 9.2. What it does not: ARexx triggers, notation settings, line highlights, the editor's palette, the jump
 mask, the per-line command extensions, the player's saved position, and any song after the first in
