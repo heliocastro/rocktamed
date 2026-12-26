@@ -192,4 +192,4 @@ that name no instrument, the same 158.
 
 - Slide Up and New World Disorder are the lowest scores without a full explanation. Their
   suspect tracks match when recorded alone (0.96 and 0.998).
-- The FPU's pitch table, and the cross echo on its own.
+- The FPU's pitch table. The cross echo has since been recorded on its own: [15](15-echo.md).
