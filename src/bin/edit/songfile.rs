@@ -1,0 +1,605 @@
+// SPDX-FileCopyrightText: 2026 Helio Castro <dev@heliocastro.info>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Saving, and what an `.rmed` holds beyond the module: how it becomes the editor's destinations,
+//! tones, colours and names, and how those become it again. A `.med` keeps them in its sidecar.
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use eframe::egui;
+use rocktamed::mmd::Format;
+use rocktamed::rmed::{self, Address, Extras, File, Location, Plugin, Take, Voice, CUSTOM};
+
+use super::sidecar::Dest;
+use super::{title, write_file, Editor};
+
+/// By slot: a destination, and all the song says about it.
+pub type Voices = BTreeMap<usize, (Dest, Voice)>;
+
+pub fn is_rmed(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("rmed"))
+}
+
+fn folder(path: &str) -> PathBuf {
+    let parent = Path::new(path).parent().unwrap_or(Path::new(""));
+    std::path::absolute(parent.join(".")).unwrap_or_else(|_| parent.to_path_buf())
+}
+
+/// The folders this system keeps VST3 plugins in, by Steinberg's published convention.
+fn plugin_folders() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let found = if cfg!(target_os = "macos") {
+        let own = home.map(|h| h.join("Library/Audio/Plug-Ins/VST3"));
+        vec![Some("/Library/Audio/Plug-Ins/VST3".into()), own]
+    } else if cfg!(windows) {
+        vec![
+            var("CommonProgramFiles").map(|p| p.join("VST3")),
+            var("LOCALAPPDATA").map(|p| p.join(r"Programs\Common\VST3")),
+        ]
+    } else {
+        vec![
+            Some("/usr/lib/vst3".into()),
+            Some("/usr/local/lib/vst3".into()),
+            home.map(|h| h.join(".vst3")),
+        ]
+    };
+    found.into_iter().flatten().collect()
+}
+
+/// Whether a plugin a song names may be loaded without being asked for: a song comes from anyone,
+/// and a plugin is a program (RMED §7.2). `known` are those this machine's own scan found.
+fn may_load(path: &str, known: &[String]) -> bool {
+    let path = Path::new(path);
+    let plain = !path.components().any(|c| c == Component::ParentDir);
+    known.iter().any(|k| Path::new(k) == path)
+        || plain && plugin_folders().iter().any(|f| path.starts_with(f))
+}
+
+impl Editor {
+    /// Take in what an `.rmed` holds beyond its module, and say what was wrong with it.
+    pub(super) fn adopt(&mut self, extras: Extras, mut warnings: Vec<String>) {
+        if self.module.format == Format::Rmed {
+            let here = folder(&self.path);
+            let mut found: BTreeMap<String, Option<(PathBuf, bool)>> = BTreeMap::new();
+            self.dests.clear();
+            self.tones.clear();
+            self.voices.clear();
+            for (&slot, voice) in &extras.voices {
+                let what = format!("instrument {:02X}", slot + 1);
+                let dest = match voice {
+                    Voice::Device { name, .. } if name.is_empty() => continue,
+                    Voice::Device { name, address, .. } => Dest::Device {
+                        port: name.clone(),
+                        bank: address.bank.map(|b| (b >> 7) as u8),
+                    },
+                    Voice::Sloop { port, track } => Dest::Sloop {
+                        port: port.clone(),
+                        track: *track,
+                    },
+                    Voice::Font {
+                        file,
+                        bank,
+                        program,
+                        tone,
+                    } => {
+                        let location = file.location.clone().unwrap_or_default();
+                        // Slots share fonts, and checking one reads the whole of it.
+                        let at = found
+                            .entry(format!("{location:?}"))
+                            .or_insert_with(|| location.find(&here));
+                        let path = match at {
+                            Some((path, differs)) => {
+                                if *differs {
+                                    warnings.push(format!(
+                                        "{} is not the {} the song was made with",
+                                        path.display(),
+                                        location.name
+                                    ));
+                                }
+                                path.to_string_lossy().into_owned()
+                            }
+                            None => {
+                                warnings.push(match &file.data {
+                                    Some(_) => format!(
+                                        "{what}: a SoundFont inside the song is not played yet"
+                                    ),
+                                    None => format!("{what}: {} is missing", location.name),
+                                });
+                                location.absolute.clone().unwrap_or(location.name)
+                            }
+                        };
+                        if *tone != Default::default() {
+                            self.tones.insert(slot, *tone);
+                        }
+                        Dest::Font {
+                            path,
+                            bank: *bank as u8,
+                            program: *program,
+                        }
+                    }
+                    Voice::Plugin { plugin, .. } => {
+                        let path = plugin.path.clone().unwrap_or_default();
+                        #[cfg(feature = "vst3")]
+                        {
+                            let known: Vec<String> =
+                                self.plugins.found.iter().map(|f| f.path.clone()).collect();
+                            if !path.is_empty() && !may_load(&path, &known) {
+                                warnings.push(format!(
+                                    "{what}: {path} is not in a plugin folder, and was not loaded"
+                                ));
+                                self.plugins.failed.insert(slot, path.clone());
+                            }
+                        }
+                        Dest::Vst3 { path }
+                    }
+                };
+                self.dests.insert(slot, dest.clone());
+                self.voices.insert(slot, (dest, voice.clone()));
+            }
+            self.take_offset = extras.take.as_ref().map_or(0, |t| t.offset);
+            self.colors = std::array::from_fn(|track| extras.colors.get(&track).copied());
+            self.track_names = extras.track_names.clone();
+            self.extras = extras;
+        }
+        #[cfg(feature = "audio")]
+        self.idle();
+        // Last, as routing has a word to say about each device that is not there.
+        if !warnings.is_empty() {
+            self.status = format!("{}: {}", self.path, warnings.join("; "));
+        }
+    }
+
+    /// What goes into an `.rmed` at `path` beside the module.
+    fn extras_for(&self, path: &str) -> Extras {
+        let here = folder(path);
+        let mut fonts: BTreeMap<&str, File> = BTreeMap::new();
+        let mut voices = BTreeMap::new();
+        for (&slot, dest) in &self.dests {
+            // What the song said of this very destination: the bank's low half, a device's
+            // identity, a plugin's state, none of which is shown here.
+            let known = self.voices.get(&slot).filter(|(d, _)| d == dest);
+            let known = known.map(|(_, voice)| voice);
+            let voice = match (dest, known) {
+                (
+                    Dest::Font {
+                        path,
+                        bank,
+                        program,
+                    },
+                    _,
+                ) => {
+                    let before = self
+                        .voices
+                        .values()
+                        .find_map(|(d, voice)| match (d, voice) {
+                            (Dest::Font { path: p, .. }, Voice::Font { file, .. }) if p == path => {
+                                Some(file)
+                            }
+                            _ => None,
+                        });
+                    let file = fonts.entry(path).or_insert_with(|| match before {
+                        // Not there now: what the song knew of it is all there is.
+                        Some(file) if !Path::new(path).is_file() => file.clone(),
+                        _ => File {
+                            location: Some(Location::of(
+                                Path::new(path),
+                                &here,
+                                before.and_then(|f| f.location.as_ref()),
+                            )),
+                            data: before.and_then(|f| f.data.clone()),
+                        },
+                    });
+                    Voice::Font {
+                        file: file.clone(),
+                        bank: *bank as u16,
+                        program: *program,
+                        tone: self.tones.get(&slot).copied().unwrap_or_default(),
+                    }
+                }
+                (_, Some(voice)) => voice.clone(),
+                (Dest::Device { port, bank }, None) => Voice::Device {
+                    name: port.clone(),
+                    id: None,
+                    address: Address {
+                        bank: bank.map(|b| (b as u16) << 7),
+                        ..Address::default()
+                    },
+                },
+                (Dest::Sloop { port, track }, None) => Voice::Sloop {
+                    port: port.clone(),
+                    track: *track,
+                },
+                (Dest::Vst3 { path }, None) => Voice::Plugin {
+                    plugin: Plugin {
+                        api: 1,
+                        name: Path::new(path)
+                            .file_stem()
+                            .map(|n| n.to_string_lossy().into_owned()),
+                        path: Some(path.clone()).filter(|p| !p.is_empty()),
+                        ..Plugin::default()
+                    },
+                    address: Address::default(),
+                },
+            };
+            voices.insert(slot, voice);
+        }
+        // A MIDI slot whose device was never picked has no destination here, but may have an
+        // address of its own.
+        for (slot, voice) in &self.extras.voices {
+            let unnamed = matches!(voice, Voice::Device { name, .. } if name.is_empty());
+            let midi = self.module.song.instruments.get(*slot);
+            if unnamed && midi.is_some_and(|i| i.is_midi()) {
+                voices.entry(*slot).or_insert_with(|| voice.clone());
+            }
+        }
+        let wav = rocktamed::take::path(path);
+        let kept = self.extras.take.as_ref().map(|t| &t.file);
+        let file = if wav.is_file() {
+            let known = kept.and_then(|f| f.location.as_ref());
+            File {
+                location: Some(Location::of(&wav, &here, known)),
+                data: None,
+            }
+        } else {
+            kept.cloned().unwrap_or_default()
+        };
+        Extras {
+            track_names: self.track_names.clone(),
+            colors: self
+                .colors
+                .iter()
+                .enumerate()
+                .filter_map(|(track, c)| Some((track, (*c)?)))
+                .collect(),
+            voices,
+            take: Some(Take {
+                file,
+                offset: self.take_offset,
+            }),
+            ..self.extras.clone()
+        }
+    }
+
+    /// Write the song to `path`, in the format its name asks for.
+    fn write_song(&mut self, path: &str) -> Result<(), String> {
+        if !is_rmed(path) {
+            let bytes = self.module.save().map_err(|e| e.to_string())?;
+            write_file(Path::new(path), &bytes)?;
+            return self
+                .sidecar()
+                .store(path)
+                .map_err(|e| format!("instruments file: {e}"));
+        }
+        if let Some(problem) = self.extras.licence.as_ref().and_then(|l| l.problem()) {
+            return Err(problem);
+        }
+        let extras = self.extras_for(path);
+        let bytes = rmed::write(&self.module, &extras).map_err(|e| e.to_string())?;
+        write_file(Path::new(path), &bytes)?;
+        self.voices = self
+            .dests
+            .iter()
+            .filter_map(|(slot, dest)| {
+                Some((*slot, (dest.clone(), extras.voices.get(slot)?.clone())))
+            })
+            .collect();
+        self.extras = extras;
+        Ok(())
+    }
+
+    /// Ask where to save, then save there. The song keeps the new path.
+    pub(super) fn save_as(&mut self) {
+        let name = Path::new(&self.path)
+            .file_stem()
+            .map_or("untitled".into(), |n| n.to_string_lossy().into_owned());
+        let mut dialog = rfd::FileDialog::new().add_filter("Rocktamed song", &["rmed"]);
+        // Only a song that came from a .med, or a new one, can be written as one.
+        if !matches!(self.module.format, Format::Rmed | Format::Mod) {
+            dialog = dialog.add_filter("MED module", &["med"]);
+        }
+        let Some(mut path) = dialog.set_file_name(format!("{name}.rmed")).save_file() else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("rmed");
+        }
+        self.save_to(path.to_string_lossy().into_owned());
+    }
+
+    pub(super) fn save_to(&mut self, path: String) {
+        // The song's take comes along, unless there is one there already.
+        let (old, new) = (
+            rocktamed::take::path(&self.path),
+            rocktamed::take::path(&path),
+        );
+        let mut trouble = None;
+        if !self.path.is_empty() && old.is_file() && !new.exists() {
+            trouble = std::fs::copy(&old, &new).err();
+        }
+        let before = std::mem::replace(&mut self.path, path.clone());
+        if !self.save_here() {
+            self.path = before;
+            return;
+        }
+        if let Some(e) = trouble {
+            self.status = format!("saved {path}, but not its take: {e}");
+        }
+        self.settings.opened(&path);
+        self.remember();
+        self.retitle = Some(title(&self.module, &path));
+    }
+
+    pub(super) fn save(&mut self) {
+        // A MOD is only read: its song is saved as something else.
+        if self.path.is_empty() || self.module.format == Format::Mod && !is_rmed(&self.path) {
+            self.save_as();
+        } else {
+            self.save_here();
+        }
+    }
+
+    /// Save to the path the song has; false when it could not be.
+    fn save_here(&mut self) -> bool {
+        let path = self.path.clone();
+        if let Err(e) = self.write_song(&path) {
+            self.status = format!("cannot save: {e}");
+            return false;
+        }
+        self.saved = Some(self.applied);
+        self.status = format!("saved {path}");
+        if !is_rmed(&path) && self.extras.licence.is_some() {
+            self.status += " without its licence, which only an .rmed holds";
+        }
+        #[cfg(feature = "audio")]
+        if let Some(take) = self.unsaved_take.take() {
+            self.keep_take(take);
+        }
+        true
+    }
+
+    /// The song's licence, for the song panel.
+    pub(super) fn licence(&mut self, ui: &mut egui::Ui) {
+        /// Those offered in the menu: the rest of the list can be typed.
+        const COMMON: [&str; 9] = [
+            "CC0-1.0",
+            "CC-BY-4.0",
+            "CC-BY-SA-4.0",
+            "CC-BY-NC-4.0",
+            "CC-BY-NC-SA-4.0",
+            "CC-BY-ND-4.0",
+            "GPL-3.0-or-later",
+            "MIT",
+            CUSTOM,
+        ];
+        ui.collapsing("Licence", |ui| {
+            let mut licence = self.extras.licence.clone().unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut licence.id)
+                        .hint_text("none stated")
+                        .desired_width(150.0),
+                )
+                .on_hover_text("an SPDX licence identifier, or Custom for a text of your own");
+                ui.menu_button("pick", |ui| {
+                    for id in COMMON {
+                        if ui.button(id).clicked() {
+                            licence.id = id.into();
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            // Typed in any case, it is the one the list has.
+            if let Some(id) = rmed::licences()
+                .chain([CUSTOM])
+                .find(|id| id.eq_ignore_ascii_case(&licence.id))
+            {
+                licence.id = id.into();
+            }
+            if licence.id == CUSTOM {
+                ui.add(
+                    egui::TextEdit::multiline(&mut licence.text)
+                        .hint_text("the whole text of the licence")
+                        .desired_rows(6)
+                        .desired_width(f32::INFINITY),
+                );
+            }
+            if !licence.id.is_empty() {
+                ui.add(
+                    egui::TextEdit::singleline(&mut licence.copyright)
+                        .hint_text("copyright: year and name")
+                        .desired_width(f32::INFINITY),
+                );
+                if let Some(problem) = licence.problem() {
+                    ui.colored_label(ui.visuals().warn_fg_color, problem);
+                }
+            }
+            let licence = (!licence.id.is_empty()).then_some(licence);
+            if licence != self.extras.licence {
+                let before = self.parts();
+                self.extras.licence = licence;
+                self.record(before, Some("licence".into()));
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::read_song;
+    use rocktamed::mmd::Module;
+    use rocktamed::rmed::Licence;
+
+    fn open(path: &str) -> Editor {
+        let song = read_song(path).unwrap();
+        let mut editor = Editor::new(song.module, path.into());
+        editor.adopt(song.extras, song.warnings);
+        editor
+    }
+
+    /// All that the editor knows about a song and a `.med` does not hold is in the `.rmed`, and
+    /// nothing is left beside it.
+    #[test]
+    fn an_rmed_holds_what_took_a_sidecar() {
+        let dir = std::env::temp_dir().join(format!("rocktamed-rmed-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("songs")).unwrap();
+        let font = dir.join("a font.sf2");
+        std::fs::write(&font, b"not really a font").unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+
+        let mut editor = Editor::new(Module::new_song().unwrap(), String::new());
+        editor.add_midi();
+        let dests = [
+            (
+                0,
+                Dest::Device {
+                    port: "Synth".into(),
+                    bank: Some(3),
+                },
+            ),
+            (
+                1,
+                Dest::Font {
+                    path: path("a font.sf2"),
+                    bank: 8,
+                    program: 12,
+                },
+            ),
+            (
+                2,
+                Dest::Vst3 {
+                    path: path("songs/Evil.vst3"),
+                },
+            ),
+        ];
+        editor.dests.extend(dests.clone());
+        editor.tones.insert(
+            1,
+            rocktamed::tone::Tone {
+                gain: -6,
+                ..Default::default()
+            },
+        );
+        // Not one of the palette's.
+        editor.colors[3] = Some([1, 2, 3]);
+        editor.track_names.insert(3, "Bass".into());
+        editor.take_offset = 12;
+        editor.extras.licence = Some(Licence {
+            id: "CC-BY-4.0".into(),
+            text: String::new(),
+            copyright: "2026 Someone".into(),
+        });
+        let first = path("songs/one.rmed");
+        editor.save_to(first.clone());
+        assert_eq!(editor.status, format!("saved {first}"));
+        assert!(!editor.dirty());
+        assert!(!Path::new(&format!("{first}.instruments")).exists());
+
+        let opened = open(&first);
+        assert_eq!(opened.dests, editor.dests);
+        assert_eq!(opened.tones, editor.tones);
+        assert_eq!(opened.colors, editor.colors);
+        assert_eq!(opened.track_names, editor.track_names);
+        assert_eq!(opened.take_offset, 12);
+        assert_eq!(opened.extras.licence, editor.extras.licence);
+        #[cfg(feature = "vst3")]
+        assert!(
+            opened
+                .status
+                .contains("Evil.vst3 is not in a plugin folder"),
+            "{}",
+            opened.status
+        );
+
+        // The folder moves, and the font with it: found by the relative path, and the same one.
+        let moved = std::env::temp_dir().join(format!("rocktamed-moved-{}", std::process::id()));
+        std::fs::rename(&dir, &moved).unwrap();
+        let opened = open(&moved.join("songs/one.rmed").to_string_lossy());
+        let Some(Dest::Font { path, .. }) = opened.dests.get(&1) else {
+            panic!("no font");
+        };
+        assert_eq!(Path::new(path), moved.join("a font.sf2"));
+        std::fs::write(moved.join("a font.sf2"), b"another font here").unwrap();
+        let opened = open(&moved.join("songs/one.rmed").to_string_lossy());
+        assert!(
+            opened.status.contains("is not the a font.sf2"),
+            "{}",
+            opened.status
+        );
+        std::fs::remove_dir_all(&moved).unwrap();
+    }
+
+    /// What the editor does not show is still there after a save.
+    #[test]
+    fn a_save_keeps_what_the_editor_does_not_show() {
+        let path = std::env::temp_dir()
+            .join(format!("rocktamed-kept-{}.rmed", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let state = std::sync::Arc::new(vec![1, 2, 3]);
+        let mut extras = Extras::default();
+        extras.voices.insert(
+            0,
+            Voice::Plugin {
+                plugin: Plugin {
+                    api: 1,
+                    class_id: Some("0123456789ABCDEF0123456789ABCDEF".into()),
+                    component: Some(state),
+                    ..Plugin::default()
+                },
+                address: Address {
+                    group: 3,
+                    midi1: true,
+                    bank: Some(0x1234),
+                },
+            },
+        );
+        let mut module = Module::new_song().unwrap();
+        module.song.instruments[0].midi_channel = 1;
+        std::fs::write(&path, rmed::write(&module, &extras).unwrap()).unwrap();
+        let mut editor = open(&path);
+        editor.track_names.insert(0, "Lead".into());
+        editor.save();
+        let read = rmed::read(&std::fs::read(&path).unwrap()).unwrap();
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(format!("{path}.bak")).ok();
+        assert_eq!(read.extras.voices, extras.voices);
+        assert_eq!(read.extras.track_names[&0], "Lead");
+    }
+
+    /// A song that has no `.med` behind it is not written as one, and nothing is lost trying.
+    #[test]
+    fn an_rmed_is_not_saved_as_a_med() {
+        let path = std::env::temp_dir()
+            .join(format!("rocktamed-never-{}.med", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let song = rmed::write(&Module::new_song().unwrap(), &Extras::default()).unwrap();
+        let mut editor = Editor::new(rmed::read(&song).unwrap().module, "a.rmed".into());
+        editor.save_to(path.clone());
+        assert!(
+            editor.status.starts_with("cannot save"),
+            "{}",
+            editor.status
+        );
+        assert_eq!(editor.path, "a.rmed");
+        assert!(!Path::new(&path).exists());
+    }
+
+    #[test]
+    fn a_song_cannot_have_a_plugin_loaded_from_anywhere() {
+        let inside = plugin_folders()[0].join("Synth.vst3");
+        let inside = inside.to_string_lossy();
+        assert!(may_load(&inside, &[]));
+        assert!(!may_load("/songs/Synth.vst3", &[]));
+        assert!(may_load("/songs/Synth.vst3", &["/songs/Synth.vst3".into()]));
+        let around = plugin_folders()[0].join("../../songs/Synth.vst3");
+        assert!(!may_load(&around.to_string_lossy(), &[]));
+    }
+}

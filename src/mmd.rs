@@ -28,6 +28,10 @@ pub enum Format {
     Mmd2,
     /// As `Mmd2`; tempo is interpreted differently by the replay.
     Mmd3,
+    /// Read from an RMED song ([`crate::rmed`]): there is no MMD image behind it.
+    Rmed,
+    /// Converted from a MOD ([`crate::protracker`]), without an image either.
+    Mod,
 }
 
 impl Format {
@@ -43,7 +47,7 @@ impl Format {
 
     /// `MMD2`/`MMD3` replaced the fixed 256-byte play sequence with pointer tables.
     fn has_sections(self) -> bool {
-        matches!(self, Format::Mmd2 | Format::Mmd3)
+        !matches!(self, Format::Mmd0 | Format::Mmd1)
     }
 
     fn note_bytes(self) -> usize {
@@ -240,6 +244,8 @@ pub struct InstrumentExt {
 impl InstrumentExt {
     /// `instr_flags` bit 0: the instrument loops.
     pub const LOOP: u8 = 0x01;
+    /// `instr_flags` bit 1: long presets are sent in hundreds.
+    pub const HUNDREDS: u8 = 0x02;
     /// `instr_flags` bit 3: the loop turns round at each end rather than starting again.
     pub const PING_PONG: u8 = 0x08;
 
@@ -251,6 +257,45 @@ impl InstrumentExt {
             words == (header.loop_start, header.loop_len) || (words.1 <= 1 && header.loop_len <= 1)
         })
     }
+}
+
+/// An instrument's loop: start and length in frames, a length of zero for none, and whether it
+/// turns round. The hardware players read the header alone, where a length of one word means
+/// no loop; the mixer reads the extension where the file has one (`0x1146`, `0x1172`).
+pub fn loop_frames(
+    mixing: bool,
+    ext: Option<&InstrumentExt>,
+    header: &Instrument,
+) -> (usize, usize, bool) {
+    // A loop word is two frames whatever the sample's width: `Player_mix` doubles it (`0x11DC`)
+    // and compares it with a frame index.
+    let words = |looped: bool| {
+        if looped {
+            (header.loop_start as usize * 2, header.loop_len as usize * 2)
+        } else {
+            (0, 0)
+        }
+    };
+    let flags = ext.and_then(|e| e.flags);
+    let ((start, len), ping_pong) = match (mixing, ext, flags) {
+        (true, Some(ext), Some(flags)) => {
+            let ping_pong = flags & InstrumentExt::PING_PONG != 0;
+            match ext.loop_for(header) {
+                Some((start, len)) if flags & InstrumentExt::LOOP != 0 && len > 2 => {
+                    ((start as usize, len as usize), ping_pong)
+                }
+                Some(_) => ((0, 0), false),
+                None if ext.long_loop.is_none() => (
+                    words(flags & InstrumentExt::LOOP != 0 && header.loop_len > 1),
+                    ping_pong,
+                ),
+                // Edited since the file was read: the header is what the editor writes.
+                None => (words(header.loop_len > 1), ping_pong),
+            }
+        }
+        _ => (words(header.loop_len > 1), false),
+    };
+    (start, len, ping_pong)
 }
 
 /// One play sequence: an ordered list of block numbers.
@@ -323,6 +368,9 @@ pub struct Block {
     /// Command pages past the first: a command and its argument for every cell, laid out as
     /// `notes` is. They are read and played, and left as they are in the file by a save.
     pub pages: Vec<Vec<(u8, u8)>>,
+    /// MIDI 2.0 events, sixteen bytes each, as an RMED block has them. Kept with the block and
+    /// written back; nothing plays them yet, and MMD has no place for them.
+    pub events: Vec<[u8; 16]>,
     /// Where this block's structure starts in [`Module::image`]. `None` for a block that was
     /// made in the editor and has never been written, which [`Module::save`] appends.
     pub(crate) source: Option<usize>,
@@ -860,6 +908,11 @@ impl Module {
     /// Names — song, blocks, play sequences, instruments — and the annotation are written too. Those are read, not written. Samples are written only when new or replaced,
     /// and only plain 8- and 16-bit ones.
     pub fn save(&self) -> Result<Vec<u8>> {
+        if matches!(self.format, Format::Rmed | Format::Mod) {
+            return Err(Error::Unsupported {
+                what: "a song that did not come from a .med as one",
+            });
+        }
         if self.image.is_empty() {
             // A module made in memory has no image to patch, and building one from nothing is
             // the laying-out writer this deliberately is not.

@@ -501,7 +501,7 @@ justify here. `rocktamed-play` still plays on the default.
 already was: the slot's sample before and after, beside the module's parts. Two slots never share
 a plugin instance: each gets its own, which costs memory and never steals a voice.
 
-### Phase 8 — RMED, a song format of our own (specified, not built)
+### Phase 8 — RMED, a song format of our own (in progress: steps 1 and 2 in)
 
 Asked for on 2026-12-26: a new default format, `.rmed`, an evolution of `.med` that does not have to be
 readable by OctaMED. It holds in one file what now takes a module and a sidecar, and what neither has:
@@ -513,13 +513,13 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
 
 **Steps, each shippable and checked on its own:**
 
-1. **`src/rmed.rs`: the container and the song.** Header, chunks, field lists, filters, CRC; `INFO` to
+1. **`src/rmed.rs`: the container and the song** — *done 2026-12-26.* Header, chunks, field lists, filters, CRC; `INFO` to
    `INST` and `DATA`, to and from `Module`. Checked over the corpus: every module converted, read back,
    and rendered to the same samples as the `.med`. Malformed files — cut short, bits flipped, sizes
    that lie — give an error and never a panic. Deflate wants a dependency, `miniz_oxide`
    (MIT/Zlib/Apache-2.0, with `adler2`), behind an `rmed` feature that `gui` turns on, so that a plain `cargo test`
    stays without any; the editor already builds it through `eframe`.
-2. **The editor and the tools open and save it.** `rocktamed-render` and `rocktamed-play` read both.
+2. **The editor and the tools open and save it** — *done 2026-12-26.* `rocktamed-render` and `rocktamed-play` read both.
    A new song is an `.rmed`. An opened `.med` is saved as a `.med`, as now, and *save as…* offers
    `.rmed` first. Track colours, SoundFonts, tones, devices and the take come from the sidecar on import.
    The song's licence is picked from the SPDX list, which the editor carries, or is *Custom* with a
@@ -531,6 +531,11 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
 4. **Embedding a SoundFont,** by a switch for each font, and finding one that has moved.
 5. **MIDI 2.0 events** in patterns: recorded from a keyboard, played to a device, a plugin or CLAP. Needs
    steps 2 and 3 of MIDI 2.0, below.
+
+6. **MOD, and the MED formats before OctaMED.** Asked for with step 1: every older format has to be
+   readable. `src/protracker.rs` reads MOD, *done 2026-12-26*, checked only on songs its tests make:
+   there is no MOD among the test material. `MED2`, `MED3` and `MED4` are recognised and refused, for
+   want of a description that was read and of files to check against.
 
 **Open, for the user to settle:** whether an opened `.med` should be saved as `.rmed` instead. Step 2
 says no, because a `.med` holds things that would be lost without a word (specification §9.2).
@@ -655,7 +660,7 @@ module under Xvfb and the tests pass, but for two that open a MIDI port and need
 - [x] Phase 5 — editor UI
 - [ ] Phase 6 — external instruments (in progress: steps 1–5 in; CLAP unheard)
 - [ ] Phase 7 — instrument window (in progress: steps 1–3 in, step 4 partly in)
-- [ ] Phase 8 — RMED, a song format of our own (specified)
+- [ ] Phase 8 — RMED, a song format of our own (in progress: steps 1 and 2 in)
 
 ## Where to pick up
 
@@ -667,7 +672,7 @@ mixes them at zero gain rather than skipping them, so they stay in time.
 
 **Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
 instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; saving the plugin's state with the song is next, and is now step 3 of Phase 8: a song format of our
-own, specified and not built. **Phase 8 step 1 is the next piece of work.** The list below is what was open before it.
+own, of which steps 1 and 2 are in. **Phase 8 step 3 is the next piece of work.** The list below is what was open before it.
 
 Phases 3 and 5 are closed. Ranked.
 

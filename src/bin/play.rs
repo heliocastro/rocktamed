@@ -17,7 +17,7 @@ use std::sync::mpsc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
-use rocktamed::{mmd::Module, replay::Player};
+use rocktamed::replay::Player;
 
 /// Frames of stereo scratch the callback renders into. A callback asking for more than this is
 /// served in several passes, which is safe because the core carries its tick remainder across
@@ -42,7 +42,11 @@ fn main() -> ExitCode {
 }
 
 fn play(path: &str, echo: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let module = Module::parse(&std::fs::read(path)?)?;
+    let song = rocktamed::load::song(&std::fs::read(path)?)?;
+    for warning in &song.warnings {
+        eprintln!("{path}: {warning}");
+    }
+    let module = song.module;
 
     let device = cpal::default_host()
         .default_output_device()

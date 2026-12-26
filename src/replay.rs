@@ -14,7 +14,7 @@
 
 use crate::limits::{FLUSH, OUTBOX};
 use crate::midi::MidiSink;
-use crate::mmd::{Instrument, InstrumentExt, Module, Note, Sample, SampleData};
+use crate::mmd::{Instrument, Module, Note, Sample, SampleData};
 
 /// Paula's PAL clock. Periods are divided into it to get a sampling rate.
 pub const PAL_CLOCK: f64 = 3_546_895.0;
@@ -142,10 +142,6 @@ impl<'a> Wave<'a> {
         }
     }
 }
-
-/// Frames per loop word in an instrument's settings, whatever the sample's width: `Player_mix`
-/// doubles the word (`0x11DC`) and compares it with a frame index.
-const FRAMES_PER_WORD: usize = 2;
 
 /// A synthetic instrument, addressed by offsets from the instrument structure rather than from
 /// this slice, which starts six bytes into it. See `docs/src/re/10-synth.md`.
@@ -2279,41 +2275,9 @@ impl Player {
         }
     }
 
-    /// An instrument's loop: start and length in frames, a length of zero for none, and whether it
-    /// turns round. The hardware players read the header alone, where a length of one word means
-    /// no loop; the mixer reads the extension where the file has one (`0x1146`, `0x1172`).
     fn loop_of(&self, slot: usize, header: &Instrument) -> (usize, usize, bool) {
-        let words = |looped: bool| {
-            if looped {
-                (
-                    header.loop_start as usize * FRAMES_PER_WORD,
-                    header.loop_len as usize * FRAMES_PER_WORD,
-                )
-            } else {
-                (0, 0)
-            }
-        };
         let ext = self.module.instrument_ext.get(slot);
-        let flags = ext.and_then(|e| e.flags);
-        let ((start, len), ping_pong) = match (self.is_mixing(), ext, flags) {
-            (true, Some(ext), Some(flags)) => {
-                let ping_pong = flags & InstrumentExt::PING_PONG != 0;
-                match ext.loop_for(header) {
-                    Some((start, len)) if flags & InstrumentExt::LOOP != 0 && len > 2 => {
-                        ((start as usize, len as usize), ping_pong)
-                    }
-                    Some(_) => ((0, 0), false),
-                    None if ext.long_loop.is_none() => (
-                        words(flags & InstrumentExt::LOOP != 0 && header.loop_len > 1),
-                        ping_pong,
-                    ),
-                    // Edited since the file was read: the header is what the editor writes.
-                    None => (words(header.loop_len > 1), ping_pong),
-                }
-            }
-            _ => (words(header.loop_len > 1), false),
-        };
-        (start, len, ping_pong)
+        crate::mmd::loop_frames(self.is_mixing(), ext, header)
     }
 
     /// Run both of a synthetic instrument's programs for one tick.
@@ -2796,6 +2760,7 @@ mod alloc_probe {
 pub(crate) mod tests {
     use super::*;
     use crate::mmd::tests::synthetic_mmd0;
+    use crate::mmd::InstrumentExt;
 
     fn player(rate: u32) -> Player {
         Player::new(Module::parse(&synthetic_mmd0()).expect("parse"), rate)

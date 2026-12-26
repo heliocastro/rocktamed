@@ -59,7 +59,11 @@ pub fn load_checked(
 /// [`load_checked`], from the file's bytes.
 pub fn read(mut bytes: Vec<u8>) -> Result<(Arc<SoundFont>, Vec<String>), String> {
     let silenced = silence_bad_samples(&mut bytes);
-    oxisynth::SoundFont::load(&mut std::io::Cursor::new(&bytes)).map_err(|e| format!("{e:?}"))?;
+    // The library asserts where a file is not what it expects, and a song can name any file as
+    // its font.
+    std::panic::catch_unwind(|| oxisynth::SoundFont::load(&mut std::io::Cursor::new(&bytes)))
+        .map_err(|_| "not a SoundFont, or a damaged one".to_string())?
+        .map_err(|e| format!("{e:?}"))?;
     let presets = read_presets(&bytes);
     Ok((Arc::new(SoundFont { bytes, presets }), silenced))
 }
@@ -680,5 +684,11 @@ mod tests {
             "sent at {sent}, sounds at {first}"
         );
         assert_eq!(render(333), whole, "the buffer size changes nothing");
+    }
+
+    #[test]
+    fn a_file_that_is_no_font_is_an_error() {
+        assert!(read(b"not really a font".to_vec()).is_err());
+        assert!(read(Vec::new()).is_err());
     }
 }
