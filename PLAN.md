@@ -624,8 +624,8 @@ Phases 3 and 5 are closed. Ranked.
    `emu/check.sh` measures the tempo of eleven click tracks and `emu/batch.sh` compares the
    waveforms of 25 modules, both in a few minutes and unattended. Run them after a change to
    the replay core. Open, and none of it known to be wrong here: Slide Up and New World Disorder
-   score lower than anything found in them explains, the pitch table of a machine with an FPU is
-   not measured, and nor is the cross echo on its own.
+   score lower than anything found in them explains, and the pitch table of a machine with an FPU
+   is not measured.
    The song's echo can be switched off in the editor's toolbar and with `rocktamed-play
    --no-echo`; it is on by default, as the original plays it.
 2. **Left out on purpose:** the original's 8-bit output, and its ticks cut to whole samples, which

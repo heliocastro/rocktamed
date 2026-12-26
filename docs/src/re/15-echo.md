@@ -111,11 +111,31 @@ recorded from OctaMEDPlayer ([22](22-emulation.md)). The loudness after the hit,
 The original halves every 200 ms, exactly as the code reads. Its slightly higher figures sit on
 the recording's noise floor of 0.01 to 0.02 of the hit. So the echo was right all along, and the
 batch comparison was what misled: a strong echo smears a song, and the correlation and median
-level ratio that [26](26-batch.md) uses are not robust to it. The echo is applied now. Stereo
-separation is still read and not applied, and the cross echo is not checked by a recording of
-its own.
+level ratio that [26](26-batch.md) uses are not robust to it. The echo is applied now, and
+the stereo separation since [29](29-original-verification.md).
 
-## Not yet done
+## The cross echo, recorded
 
-- A recording of a crafted cross-echo song. The stereo separation is applied since
-  [29](29-original-verification.md).
+Two songs of the corpus were cut down to one hit: every note and command page cleared, one note put
+back on track 0 of the first block, and the header, with its echo, left alone. Both were recorded
+with `emu/run.sh --fast`, and each repeat was measured by fitting the hit's own first 150 ms to each
+side, so 1 is the hit.
+
+*Whiter Than Snow* has a cross echo of 321 ms at depth 1. Its sample 1 was cut to 1200 bytes, which
+ends before the first repeat, and the note put on line 24. Track 0 plays on the right:
+
+| | Original, left | Original, right | At | This player, left | This player, right | At |
+|---|---:|---:|---:|---:|---:|---:|
+| hit | 0.23 | 1.00 | 0 ms | 0 | 1.00 | 0 ms |
+| first repeat | 0.50 | 0.12 | 325 | 0.50 | 0 | 324 |
+| second | 0.06 | 0.25 | 649 | 0 | 0.25 | 648 |
+| third | 0.13 | 0.03 | 973 | 0.13 | 0 | 972 |
+
+The repeats change sides and halve each time, as the code at `0x3F9C` reads. The quieter side is
+always 0.23 of the louder, in the hit too, before there is any echo: that is the recording chain
+mixing its sides, not the player.
+
+*Evolution '99* has a normal echo of 465 ms at depth 3. Its first repeat is 0.10 at 475 ms and its
+second 0.02 at 948, against 0.125 at 469 and 0.015 at 939 here. With `mix_echotype` cleared the
+original repeats nothing. The time of the first repeat moved by 5 ms between recordings, which is
+the emulator's wandering speed; by the third the two are 3 ms apart.
