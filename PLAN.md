@@ -610,9 +610,8 @@ module under Xvfb and the tests pass, but for two that open a MIDI port and need
 ## Where to pick up
 
 **In before step 2:** per-track mute and solo, playing one block, and the play order shown as a
-strip, and a colour per track from a fixed set of muted hues
-([The editor](docs/src/dev/editor.md)). Track colours are per session until the step 2 sidecar
-can keep them. The player takes a mask of silenced tracks and
+strip, and a colour per track from a palette of 64, over the panel's background as the default
+([The editor](docs/src/dev/editor.md)), kept in the song's sidecar. The player takes a mask of silenced tracks and
 mixes them at zero gain rather than skipping them, so they stay in time.
 
 **Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
