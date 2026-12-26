@@ -3001,7 +3001,11 @@ impl Editor {
                     }
                 }
                 let mut recent = None;
-                ui.add_enabled_ui(!self.settings.recent.is_empty(), |ui| {
+                // Greyed out as a plain button: a disabled group is laid out in the space left on
+                // the row, and where that is too narrow it opens a gap in the toolbar.
+                if self.settings.recent.is_empty() {
+                    ui.add_enabled(false, egui::Button::new("recent"));
+                } else {
                     ui.menu_button("recent", |ui| {
                         for path in &self.settings.recent {
                             let name = Path::new(path)
@@ -3013,7 +3017,7 @@ impl Editor {
                             }
                         }
                     });
-                });
+                }
                 if let Some(path) = recent {
                     self.open(&path);
                 }
@@ -4200,6 +4204,39 @@ mod screens {
         harness.get_by_label("default").click();
         harness.run_steps(4);
         assert_eq!(*harness.state(), None);
+    }
+
+    /// The toolbar wraps into rows with nothing between them, whatever the window's width.
+    #[test]
+    fn the_toolbar_wraps_without_a_gap() {
+        toolbar_wraps(&[]);
+    }
+
+    #[test]
+    fn the_toolbar_wraps_without_a_gap_with_recent_songs() {
+        toolbar_wraps(&["/songs/tune.med"]);
+    }
+
+    fn toolbar_wraps(recent: &[&str]) {
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            String::new(),
+        );
+        editor.settings.recent = recent.iter().map(|path| path.to_string()).collect();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(800.0, 720.0))
+            .build_ui_state(|ui, editor: &mut Editor| editor.draw(ui), editor);
+        for width in (800..1700).step_by(10) {
+            harness.set_size(egui::vec2(width as f32, 720.0));
+            harness.run_steps(3);
+            let mut rows: Vec<f32> = ["tracker", "recent", "save", "redo", "sequence"]
+                .iter()
+                .map(|name| harness.get_by_label(name).rect().center().y)
+                .collect();
+            rows.sort_by(f32::total_cmp);
+            let gap = rows.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max);
+            assert!(gap < 60.0, "{gap} points between rows at {width} wide");
+        }
     }
 
     fn shot(track: &str, block: usize, screen: instruments::Screen, out: &str) {
