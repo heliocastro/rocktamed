@@ -208,6 +208,8 @@ pub struct Transport {
     /// Song tracks silenced by mute and solo, one bit each, read by every callback so a change
     /// is heard while the song plays.
     pub silenced: Arc<AtomicU64>,
+    /// The song's echo left out, read by every callback like `silenced`.
+    pub dry: Arc<AtomicBool>,
     /// The output level, as the bits of an `f32` gain: read by every callback, so turning it is
     /// heard at once. See [`Transport::set_level`].
     level: Arc<AtomicU32>,
@@ -479,6 +481,7 @@ impl Transport {
         let screen = Arc::clone(&self.screen);
         let voices = Arc::clone(&self.voices);
         let silenced = Arc::clone(&self.silenced);
+        let dry = Arc::clone(&self.dry);
         let level = Arc::clone(&self.level);
         // Monitoring: the input's own stream fills a ring the output reads, converting the
         // rate. Opened before the output, so the cushion is filling when it starts. An input that
@@ -533,6 +536,7 @@ impl Transport {
             config.into(),
             move |out: &mut [f32], _| {
                 player.set_silenced(silenced.load(Ordering::Relaxed));
+                player.set_echo(!dry.load(Ordering::Relaxed));
                 while let Some(key) = live.pop().or_else(|| screen.pop()) {
                     if let Some(message) = key.message {
                         player.jam_message(key.slot, message);

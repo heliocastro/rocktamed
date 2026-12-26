@@ -33,6 +33,8 @@ pub struct Settings {
     pub take_input: Option<String>,
     /// That input heard through the output.
     pub monitor: bool,
+    /// Songs played without their echo.
+    pub dry: bool,
 }
 
 impl Settings {
@@ -54,6 +56,7 @@ impl Settings {
                 }
                 Some(("take-input", id)) => settings.take_input = Some(id.to_string()),
                 Some(("monitor", on)) => settings.monitor = on == "on",
+                Some(("echo", on)) => settings.dry = on == "off",
                 Some(("output", db)) => {
                     settings.output = db.parse::<i8>().ok().map(|db| db.clamp(-24, 24))
                 }
@@ -91,6 +94,9 @@ impl Settings {
         }
         if self.monitor {
             out += "monitor on\n";
+        }
+        if self.dry {
+            out += "echo off\n";
         }
         out
     }
@@ -159,6 +165,7 @@ mod tests {
         settings.output = Some(-3);
         settings.take_input = Some("coreaudio:AppleUSBAudioEngine:Felucca:1".into());
         settings.monitor = true;
+        settings.dry = true;
         assert_eq!(Settings::parse(&settings.format()), settings);
     }
 

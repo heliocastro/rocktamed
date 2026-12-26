@@ -578,6 +578,11 @@ is 1.6% of samples, in 55 of the 76 modules. It has no look-ahead, so it adds no
 editor's live output is raised: `rocktamed-render` writes the original's level, which is what a
 comparison with a recording of the original needs.
 
+**echo**, before it, switches the echo a mixing-mode song asks for in its header
+([RE log 15](../re/15-echo.md)). It is on by default, as in the original, takes effect while the
+song plays, and is remembered. It changes neither the song nor a render; `rocktamed-play` takes
+`--no-echo` for the same.
+
 The pick is remembered by device id (`coreaudio:<UID>`, `alsa:<name>`), which survives a device
 being plugged into another port. When it is not there at start, the editor plays on the default
 and says so; the pick stays, for when the device is back.
