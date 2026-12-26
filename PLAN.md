@@ -626,6 +626,8 @@ Phases 3 and 5 are closed. Ranked.
    the replay core. Open, and none of it known to be wrong here: Slide Up and New World Disorder
    score lower than anything found in them explains, the pitch table of a machine with an FPU is
    not measured, and nor is the cross echo on its own.
+   The song's echo can be switched off in the editor's toolbar and with `rocktamed-play
+   --no-echo`; it is on by default, as the original plays it.
 2. **Left out on purpose:** the original's 8-bit output, and its ticks cut to whole samples, which
    depend on settings of the player rather than on the song.
 3. The synthetic instrument's volume envelope (volume program `4`–`6`) is implemented from the

@@ -712,6 +712,8 @@ pub struct Player {
     echo_shift: Option<u8>,
     /// The mixer's echo, when the song asks for one: see [`Echo`].
     echo: Option<Echo>,
+    /// The listener's switch for that echo: see [`Player::set_echo`].
+    echo_on: bool,
     /// Stereo separation, −4…+4, from the song and command `0x2F`.
     /// The original stores it in the song header's `mix_stereosep`, and the echo depth beside it
     /// in `mix_echodepth`, so a module can arrive with both already set.
@@ -829,7 +831,9 @@ impl Echo {
         })
     }
 
-    fn apply(&mut self, out: &mut [f32], shift: u8) {
+    /// Run `out` through the echo. Unless `heard`, `out` is left dry while the buffer still fills, so
+    /// the echo comes back as if it had never been off.
+    fn apply(&mut self, out: &mut [f32], shift: u8, heard: bool) {
         // `asr.w d6`: a right shift. The mixer masks nothing, but the depth is only ever 1 to 6.
         let gain = 1.0 / (1u32 << shift.min(15)) as f32;
         for pair in out.as_chunks_mut::<2>().0 {
@@ -839,9 +843,11 @@ impl Echo {
             } else {
                 (delayed[0], delayed[1])
             };
-            pair[0] += from_left * gain;
-            pair[1] += from_right * gain;
-            delayed.copy_from_slice(pair);
+            let wet = [pair[0] + from_left * gain, pair[1] + from_right * gain];
+            delayed.copy_from_slice(&wet);
+            if heard {
+                *pair = wet;
+            }
             self.at = (self.at + 1) % (self.buffer.len() / 2);
         }
     }
@@ -1012,6 +1018,7 @@ impl Player {
             // with them set; command 0x2F writes the same storage.
             echo_shift: None,
             echo: None,
+            echo_on: true,
             separation: 0,
             advance: Advance::Continue,
             line_delay: 0,
@@ -1088,6 +1095,12 @@ impl Player {
     /// (docs/src/re/23-timing.md). `0FFE` still stops: that one is the song asking to.
     pub fn set_looping(&mut self, looping: bool) {
         self.looping = looping;
+    }
+
+    /// Hear the song's own echo, as the original plays it, or leave it out. On unless told
+    /// otherwise; a song without an echo sounds the same either way.
+    pub fn set_echo(&mut self, on: bool) {
+        self.echo_on = on;
     }
 
     /// Silence song tracks, one bit per track (track 0 is bit 0); zero lets them all play. A MIDI
@@ -2611,7 +2624,7 @@ impl Player {
             self.mix(&mut out[frame * 2..(frame + run) * 2]);
             if let Some(echo) = &mut self.echo {
                 let shift = self.echo_shift.unwrap_or(self.module.song.mix_echo_depth);
-                echo.apply(&mut out[frame * 2..(frame + run) * 2], shift);
+                echo.apply(&mut out[frame * 2..(frame + run) * 2], shift, self.echo_on);
             }
             if self.mix_pan == Some(MixPan::Panned) {
                 separate(&mut out[frame * 2..(frame + run) * 2], self.separation);
@@ -3102,10 +3115,32 @@ pub(crate) mod tests {
         let mut out = vec![0.0f32; 2 * 1000];
         out[0] = 1.0;
         out[1] = 0.5;
-        echo.apply(&mut out, 1);
+        echo.apply(&mut out, 1, true);
         assert_eq!((out[882], out[883]), (0.5, 0.25), "one delay later, half");
         assert_eq!((out[1764], out[1765]), (0.25, 0.125), "two, a quarter");
         assert_eq!(out[2..882].iter().filter(|s| **s != 0.0).count(), 0);
+    }
+
+    /// Switched off, the echo is not heard, and switched on again it repeats what was played
+    /// meanwhile.
+    #[test]
+    fn an_echo_switched_off_leaves_the_mix_dry() {
+        let song = crate::mmd::Song {
+            flags2: 0x80,
+            mix_channels: 4,
+            mix_echo_type: 1,
+            mix_echo_len: 10,
+            ..Default::default()
+        };
+        let mut echo = Echo::of(&song, 44_100.0).unwrap();
+        let mut out = vec![0.0f32; 2 * 600];
+        out[0] = 1.0;
+        let dry = out.clone();
+        echo.apply(&mut out, 1, false);
+        assert_eq!(out, dry);
+        let mut next = vec![0.0f32; 2 * 600];
+        echo.apply(&mut next, 1, true);
+        assert_eq!(next[2 * (882 - 600)], 0.25, "the second repeat");
     }
 
     #[test]
@@ -3120,7 +3155,7 @@ pub(crate) mod tests {
         let mut echo = Echo::of(&song, 44_100.0).unwrap();
         let mut out = vec![0.0f32; 2 * 1000];
         out[0] = 1.0;
-        echo.apply(&mut out, 1);
+        echo.apply(&mut out, 1, true);
         assert_eq!(
             (out[882], out[883]),
             (0.0, 0.5),

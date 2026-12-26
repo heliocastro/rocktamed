@@ -1885,6 +1885,9 @@ impl Editor {
             self.transport.output = self.settings.audio_output.clone();
             self.transport.take_input = self.settings.take_input.clone();
             self.transport.monitor = self.settings.monitor;
+            self.transport
+                .dry
+                .store(self.settings.dry, std::sync::atomic::Ordering::Relaxed);
             if self.transport.missing() {
                 self.status =
                     "the audio output picked last time is not there: playing on the default".into();
@@ -2821,6 +2824,21 @@ impl Editor {
                         self.toggle(Play::Block);
                     }
                     ui.checkbox(&mut self.follow, "follow");
+                    let mut echo = !self.settings.dry;
+                    if ui
+                        .toggle_value(&mut echo, "echo")
+                        .on_hover_text(
+                            "the echo a mixing-mode song asks for in its header, as the original \
+                             plays it; off plays every song without. The song is not changed.",
+                        )
+                        .changed()
+                    {
+                        self.settings.dry = !echo;
+                        self.remember();
+                        self.transport
+                            .dry
+                            .store(!echo, std::sync::atomic::Ordering::Relaxed);
+                    }
                     self.output_picker(ui);
                     self.take_menu(ui);
                     let mut db = self.settings.output.unwrap_or(OUTPUT);

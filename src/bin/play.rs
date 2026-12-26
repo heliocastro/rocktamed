@@ -4,7 +4,9 @@
 
 //! Play a module through the default audio device.
 //!
-//!     cargo run --features audio --bin rocktamed-play -- song.med
+//!     cargo run --features audio --bin rocktamed-play -- song.med [--no-echo]
+//!
+//! `--no-echo` leaves out the echo a mixing-mode song asks for.
 //!
 //! The replay core renders interleaved stereo `f32` at whatever rate it is given, so this adapter
 //! only has to bridge three things the device chooses and the core does not: the sample format,
@@ -23,11 +25,14 @@ use rocktamed::{mmd::Module, replay::Player};
 const SCRATCH_FRAMES: usize = 8192;
 
 fn main() -> ExitCode {
-    let Some(path) = std::env::args().nth(1) else {
-        eprintln!("usage: rocktamed-play <module>");
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let echo = !args.iter().any(|a| a == "--no-echo");
+    args.retain(|a| a != "--no-echo");
+    let [path] = args.as_slice() else {
+        eprintln!("usage: rocktamed-play <module> [--no-echo]");
         return ExitCode::FAILURE;
     };
-    match play(&path) {
+    match play(path, echo) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{path}: {e}");
@@ -36,7 +41,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn play(path: &str) -> Result<(), Box<dyn std::error::Error>> {
+fn play(path: &str, echo: bool) -> Result<(), Box<dyn std::error::Error>> {
     let module = Module::parse(&std::fs::read(path)?)?;
 
     let device = cpal::default_host()
@@ -54,7 +59,8 @@ fn play(path: &str) -> Result<(), Box<dyn std::error::Error>> {
         config.sample_format()
     );
 
-    let player = Player::new(module, rate);
+    let mut player = Player::new(module, rate);
+    player.set_echo(echo);
     // Every format cpal can hand us, rather than only the one this machine happens to use.
     match config.sample_format() {
         cpal::SampleFormat::F32 => stream::<f32>(&device, config, player, channels),
