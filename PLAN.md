@@ -522,6 +522,8 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
 2. **The editor and the tools open and save it.** `rocktamed-render` and `rocktamed-play` read both.
    A new song is an `.rmed`. An opened `.med` is saved as a `.med`, as now, and *save as…* offers
    `.rmed` first. Track colours, SoundFonts, tones, devices and the take come from the sidecar on import.
+   The song's licence is picked from the SPDX list, which the editor carries, or is *Custom* with a
+   text. A track's name is typed in its header, 64 characters at most, and is *Track #n* without one.
 3. **Plugin state.** The component's and controller's bytes for each slot. `vst3-host` gives both in a
    wrapper of its own, which has to be taken off and put back; its `.vstpreset` functions do that, but
    only through a file, and restore as a preset where the specification asks for a project. Checked by saving, reopening and rendering the same samples. This is Phase 7
@@ -532,6 +534,14 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
 
 **Open, for the user to settle:** whether an opened `.med` should be saved as `.rmed` instead. Step 2
 says no, because a `.med` holds things that would be lost without a word (specification §9.2).
+
+**Found on the way, not followed up:** three modules (Aliens, Bumble, Cry) use the words at 68, 72 and 76
+of the MMD extension block, which our MMD specification calls reserved. At 68 is a pointer for each
+track to a list of tags, where tag 3 is a small number. At 72 is one for each group to the like, tags 1
+and 2 holding what look like an echo's type and length, some groups with a name such as *Echo + fREQ*.
+At 76 is a count that is 1 even in Bumble, whose tracks name groups up to 4. So tracks seem to be
+assigned to effect groups, each with an echo of its own, which the player ignores. To be settled
+against the original's code. If the track records turn out to hold a name, the importer should take it.
 
 ## MIDI 2.0 — step 1 of 3 done (2026-12-21)
 

@@ -158,7 +158,7 @@ where the text says otherwise.
 |---|---|---|---|
 | [`INFO`](#51-info--about-the-song) | 0 | no, copyable | Title, annotation, origin |
 | [`SONG`](#52-song--song-settings) | 0 | yes | Tempo, volume, mixer |
-| [`TRAK`](#53-trak--tracks) | 0 | yes | Volume, pan and colour of each track |
+| [`TRAK`](#53-trak--tracks) | 0 | yes | Volume, pan, colour and name of each track |
 | [`SEQS`](#54-seqs--play-order) | 0 | yes | Play sequences and sections |
 | [`PATT`](#55-patt--a-block) | block number, plus 1 | yes | One block's notes |
 | [`INST`](#56-inst--an-instrument) | slot, from 1 | yes | One instrument's settings |
@@ -186,6 +186,31 @@ Nothing here affects playback.
 | 3 | `text` | The program that wrote the file, with its version | |
 | 4 | `text` | The format the song was imported from: `MMD0`–`MMD3` | |
 | 5 | `u8[6]` | The imported song's `flags`, `flags2` and `flags3`, the last as a `u32`. A record only: a player MUST NOT read them | |
+| 6 | `list` | Licence, below | none stated |
+
+A licence:
+
+| Tag | Type | Name |
+|---|---|---|
+| 1 | `text` | Identifier: one from the SPDX License List, such as `CC0-1.0`, `CC-BY-4.0` or `GPL-3.0-or-later`, or `Custom`. **Always** |
+| 2 | `text` | The whole text of a `Custom` licence, and present only for one. Lines end with LF |
+
+5.1.1. A writer MUST NOT put a new identifier in a song unless it is `Custom` or is on the version of the
+SPDX list it knows, not marked there as deprecated, and spelled as there. It is one identifier: SPDX
+expressions, with `AND`, `OR` or `WITH`, are not used.
+
+5.1.2. A reader compares identifiers without regard to case. One it does not know may be from a later
+list, or be a mistake: it MUST show it as it is, say that it does not know it, and keep it.
+
+5.1.3. The text of a `Custom` licence MUST be in the song, and MUST NOT be empty or only white space. It is
+plain text: it has no control characters but LF and tab, and a reader MUST show it as it is, without
+taking markup or links from it. If it is missing, the reader MUST say so.
+
+5.1.4. A song without a licence states none, and a reader MUST NOT show it as free to use. A writer
+MUST NOT choose a licence for the user.
+
+5.1.5. The licence is the song's. It does not say that the samples, fonts or plugins in it may be given
+away.
 
 ### 5.2 `SONG` — song settings
 
@@ -230,10 +255,18 @@ A track:
 | 2 | `u8` | Volume | 0–64 | 64 |
 | 3 | `i8` | Pan, as MMD's `trackpans` | −16–16 | 0 |
 | 4 | `u8[3]` | Colour: red, green, blue, in sRGB | | none |
+| 5 | `text` | Name | 1–64 characters | none |
 
 5.3.1. A track without a colour has the default, which is the program's own background, and MUST NOT be
 written as that background's colour. A program that offers fewer colours SHOULD show the nearest, and
 MUST keep the one in the file until the user picks another.
+
+5.3.2. A name is one line: at most 64 Unicode code points, none of them a control character. A writer
+MUST NOT write a longer one, nor one that is empty or only white space. A reader MUST cut a longer one
+to 64, and treat an empty one as absent.
+
+5.3.3. A track without a name is shown as `Track #` and its number, from 0 as in tag 1: the first is
+`Track #0`. A writer MUST NOT write that text for a track the user has not named.
 
 ### 5.4 `SEQS` — play order
 
@@ -594,6 +627,8 @@ synthetic payloads. Text is converted from ISO 8859-1. The song MUST play the sa
 - A preset comes from the extension where the entry is long enough to have one, zero included.
 - MIDI values stay as they are, in 7 bits. The importer MUST NOT write MIDI 2.0 events for them: scaling
   is the player's work, and undoes exactly.
+- A song gets no licence, and its tracks no names. [MMD format](mmd-format.md) specifies no place for
+  either.
 
 9.2. What it does not: ARexx triggers, notation settings, line highlights, the editor's palette, the jump
 mask, the per-line command extensions, the player's saved position, and any song after the first in
@@ -637,6 +672,7 @@ Published documentation, not taken from OctaMED's binaries:
 - **M2-104-UM** v1.1.1, *Universal MIDI Packet (UMP) Format and MIDI 2.0 Protocol*, The MIDI Association
   and AMEI, 2023. Read for the messages, their layout, and the endpoint's name and identity.
 - **M2-115-U** v1.0.2, *MIDI 2.0 Bit Scaling and Resolution*. Read for the scaling.
+- **SPDX License List**, <https://spdx.org/licenses/>. Read for the identifiers, in the list of 2026-11-25.
 - **RFC 1951**, *DEFLATE Compressed Data Format Specification*.
 - **VST 3** state and preset files, as Steinberg's published documentation and `vst3-host` have them. Not
   yet checked by restoring a state from a file of this format.
