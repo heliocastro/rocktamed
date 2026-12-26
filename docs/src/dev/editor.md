@@ -47,6 +47,12 @@ there.
 | `Backspace` / `Delete` | clear the field, then step |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | undo, redo (`Ctrl+Y` also redoes) |
 | `Ctrl+S` | save |
+| `F12` | keep a picture of the window |
+
+**F12** works in both windows, with a menu open and while a name is typed. The picture is the
+window as it is at that moment, at the screen's own resolution, written to `Pictures/rocktamed` in
+the home folder as `<song>-001.png`, or the next number free; the status line says where. On a Mac
+keyboard whose top row is set to brightness and volume it is `fn`-F12.
 
 Deleting a note clears its instrument too. An instrument number with no note is legal MED — the
 replay keeps it for the next note on that track — but it is never what pressing delete on a note

@@ -43,6 +43,8 @@ mod transport;
 #[cfg(feature = "audio")]
 #[path = "edit/monitor.rs"]
 mod monitor;
+#[path = "edit/picture.rs"]
+mod picture;
 
 #[cfg(all(feature = "sf2", not(feature = "audio")))]
 compile_error!("the editor plays SoundFonts through the audio device: build with gui,audio,sf2");
@@ -2640,8 +2642,37 @@ impl eframe::App for Editor {
 }
 
 impl Editor {
+    /// F12 asks for a picture of the window as this frame draws it, whatever has the keyboard; it
+    /// comes back as an event a frame or so later, and is written then.
+    fn take_picture(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F12)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        }
+        let taken = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(std::sync::Arc::clone(image)),
+                _ => None,
+            })
+        });
+        let Some(image) = taken else { return };
+        let song = Path::new(&self.path)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .or_else(|| self.module.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "untitled".into());
+        self.status = match picture::dir()
+            .ok_or_else(|| "no home folder".to_string())
+            .and_then(|dir| picture::save(&dir, &song, &image))
+        {
+            Ok(path) => format!("picture: {}", path.display()),
+            Err(e) => format!("cannot keep the picture: {e}"),
+        };
+    }
+
     /// The whole window, apart from eframe, so a test can draw it into a picture.
     fn draw(&mut self, root: &mut egui::Ui) {
+        self.take_picture(root.ctx());
         // Take the keys before any widget claims them: the grid is the focus of this window, and
         // nothing else in it wants a bare keypress.
         let typing = root.ctx().egui_wants_keyboard_input();
