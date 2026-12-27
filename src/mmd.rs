@@ -11,6 +11,7 @@
 //! replay code; see `docs/02-mmd-format.md`. Phase 2 revalidates every field the replay actually
 //! reads.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Number of instrument slots in the song header. Fixed by the format.
@@ -601,6 +602,9 @@ pub struct Module {
     /// The MIDI dumps (SysEx) command `10` sends, from the extension block's `MMDDumpData`
     /// (+52). Read only: nothing in the editor makes them.
     pub midi_dumps: Vec<MidiDump>,
+    /// The names of the tracks that have one, by track, from the extension block's `trackinfo`
+    /// (+68, `MMD2` and up). Read only. See docs/src/re/30-effect-groups.md.
+    pub track_names: BTreeMap<usize, String>,
     pub annotation: Option<String>,
     /// The file exactly as it was read. Saving patches this rather than rebuilding it; see
     /// [`Module::save`].
@@ -622,6 +626,7 @@ impl Module {
             instrument_names: Vec::new(),
             midi_cmd3x: Vec::new(),
             midi_dumps: Vec::new(),
+            track_names: BTreeMap::new(),
             image: Vec::new(),
         }
     }
@@ -714,6 +719,12 @@ impl Module {
         let instrument_names = Self::parse_instrument_names(&c, expdata_at)?;
         let midi_cmd3x = Self::parse_cmd3x(&c, expdata_at)?;
         let midi_dumps = Self::parse_dumps(&c, expdata_at)?;
+        let track_names = match expdata_at {
+            Some(at) if format.has_sections() => {
+                Self::parse_track_names(&c, at, song.num_tracks as usize)
+            }
+            _ => BTreeMap::new(),
+        };
 
         Ok(Module {
             format,
@@ -726,6 +737,7 @@ impl Module {
             instrument_names,
             midi_cmd3x,
             midi_dumps,
+            track_names,
             image: data.to_vec(),
         })
     }
@@ -1130,6 +1142,40 @@ impl Module {
         let size = c.u16(W, at + 26)? as usize;
         (0..count)
             .map(|i| c.latin1("instrument name", table + i * size, size.min(40)))
+            .collect()
+    }
+
+    /// `MMD0exp` +68: a pointer for each track to a list of tags, a type and a value each, up to a
+    /// type of 0. Type 1 points at the name and 2 is its length. Nothing here is played, so a list
+    /// that leads out of the file is a track without a name rather than a file refused.
+    fn parse_track_names(c: &Cursor, at: usize, tracks: usize) -> BTreeMap<usize, String> {
+        const W: &str = "track info";
+        let name = |table: usize, track: usize| -> Result<Option<String>> {
+            let Some(mut tag) = c.ptr(W, table + track * 4)? else {
+                return Ok(None);
+            };
+            let (mut text, mut len) = (0, 0);
+            loop {
+                // The top three bits say how to treat a tag, not which it is.
+                match c.u32(W, tag)? & 0x1FFF_FFFF {
+                    0 => break,
+                    1 => text = c.u32(W, tag + 4)? as usize,
+                    2 => len = c.u32(W, tag + 4)? as usize,
+                    _ => {}
+                }
+                tag += 8;
+            }
+            if text == 0 {
+                return Ok(None);
+            }
+            c.latin1(W, text, len).map(Some)
+        };
+        let Ok(Some(table)) = c.ptr(W, at + 68) else {
+            return BTreeMap::new();
+        };
+        (0..tracks)
+            .filter_map(|track| Some((track, name(table, track).ok()??)))
+            .filter(|(_, name)| !name.is_empty())
             .collect()
     }
 
@@ -2192,6 +2238,26 @@ mod instrument_tests {
         raw[expdata + 10..expdata + 12].copy_from_slice(&18u16.to_be_bytes());
         raw[table + 6..table + 8].copy_from_slice(&preset.to_be_bytes());
         raw
+    }
+
+    /// Three tracks: one named, one with only an effect group, one whose list leads out of the file.
+    #[test]
+    fn a_track_name_is_read_from_its_tags() {
+        let mut raw = vec![0u8; 100];
+        let table = raw.len() as u32;
+        let lists = table + 12;
+        raw[68..72].copy_from_slice(&table.to_be_bytes());
+        let name = lists + 24 + 16;
+        let pointers = [lists, lists + 24, 0x00FF_FFFF];
+        let named = [0x8000_0001, name, 2, 5, 0, 0];
+        let grouped = [3u32, 2, 0, 0];
+        for word in [&pointers[..], &named, &grouped].concat() {
+            raw.extend(word.to_be_bytes());
+        }
+        raw.extend(b"B\xE4ss\0rest");
+        let names = Module::parse_track_names(&Cursor { data: &raw }, 0, 3);
+        assert_eq!(names, BTreeMap::from([(0, "B\u{e4}ss".to_string())]));
+        assert!(Module::parse_track_names(&Cursor { data: &raw[..60] }, 0, 3).is_empty());
     }
 
     #[test]

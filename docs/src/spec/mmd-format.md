@@ -327,8 +327,27 @@ The loop of the instrument header counts in words of two frames, for 16-bit samp
 | 56 | `ptr` | `mmdinfo` | |
 | 60 | `ptr` | `mmdrexx` | ARexx trigger data |
 | 64 | `ptr` | `mmdcmd3x` | MIDI command 3x settings |
-| 68 | `u32[3]` | Reserved | |
-| 80 | `u32` | `tag_end` | |
+| 68 | `ptr` | `trackinfo` | → a `ptr` for each track, to a tag list or 0. `MMD2` and up |
+| 72 | `ptr` | `effectinfo` | → a `ptr` for each effect group, to a tag list or 0 |
+| 76 | `u32[2]…` | | A tag list |
+
+A **tag list** is pairs of `u32`, a tag and its value, ended by a tag of 0. The low 29 bits are the tag.
+The others are flags: `0x80000000` the value is a file offset, `0x40000000` a reader MUST refuse a file
+whose tag it does not know, `0x20000000` it MUST warn. The tags depend on the list:
+
+| List | Tag | Value |
+|---|---|---|
+| +76 | 1 | Number of effect groups, group 0 included. 1 when absent |
+| track | 1, 2 | → the track's name, and its length with the zero. *From published source, not seen in a file* |
+| track | 3 | The track's effect group. 0 when absent |
+| group | 1 | Echo: 0 off, 1 normal, 2 cross. 0 when absent |
+| group | 2 | Echo length in milliseconds. 300 when absent |
+| group | 3 | Echo depth. 2 when absent |
+| group | 4 | Stereo separation, signed. 0 when absent |
+| group | 5, 6 | → the group's name, and its length with the zero |
+
+Group 0 repeats the song header's echo and separation. None of this is *Behavioural*: the original's
+player uses the header's for the whole song.
 
 The `*_entrsz` fields exist because these arrays grew between OctaMED releases. A reader MUST stride
 by the stored size and MUST ignore trailing bytes it does not recognise; that is how the format

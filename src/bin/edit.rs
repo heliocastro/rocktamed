@@ -2271,6 +2271,11 @@ impl Editor {
             self.colors[track] = Some(TRACK_COLORS[color as usize % TRACK_COLORS.len()].1);
         }
         self.track_names = sidecar.names;
+        for (&track, name) in &self.module.track_names {
+            if let Some(name) = rocktamed::rmed::short_name(name) {
+                self.track_names.entry(track).or_insert(name);
+            }
+        }
     }
 
     fn sidecar(&self) -> sidecar::Sidecar {

@@ -633,12 +633,12 @@ to §5.3.2. The song MUST play the same.
 - A preset comes from the extension where the entry is long enough to have one, zero included.
 - MIDI values stay as they are, in 7 bits. The importer MUST NOT write MIDI 2.0 events for them: scaling
   is the player's work, and undoes exactly.
-- A song gets no licence, and its tracks no names. [MMD format](mmd-format.md) specifies no place for
-  either.
+- A song gets no licence, for which [MMD format](mmd-format.md) specifies no place. A track gets the name
+  its `trackinfo` has, brought to §5.3.2.
 - `RMED` keeps the loop the song's own mode plays: the hardware players' and the mixer's can differ.
 
 9.2. What it does not: ARexx triggers, notation settings, line highlights, the editor's palette, the jump
-mask, the per-line command extensions, the player's saved position, and any song after the first in
+mask, the per-line command extensions, the player's saved position, the effect groups other than the song's own echo, and any song after the first in
 a multi-song file. None of them affects playback here. An importer SHOULD say when a file has more
 than one song.
 
