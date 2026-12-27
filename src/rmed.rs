@@ -203,13 +203,6 @@ fn relative(path: &Path, from: &Path) -> Option<String> {
     Some(up.chain(down).collect::<Vec<_>>().join("/"))
 }
 
-/// A take: a file outside the song, or its bytes inside, or both (§5.9).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct File {
-    pub location: Option<Location>,
-    pub data: Option<Arc<Vec<u8>>>,
-}
-
 /// A plugin and what it remembers (§5.8).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plugin {
@@ -274,7 +267,8 @@ pub enum Voice {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Take {
-    pub file: File,
+    /// None when only the offset is set and nothing is recorded yet.
+    pub location: Option<Location>,
     /// How many milliseconds earlier it is mixed in.
     pub offset: i32,
 }
@@ -546,11 +540,8 @@ pub fn write(module: &Module, extras: &Extras) -> Result<Vec<u8>> {
     }
     if let Some(take) = extras.take.as_ref().filter(|t| **t != Take::default()) {
         let mut list = List::default();
-        if let Some(l) = &take.file.location {
+        if let Some(l) = &take.location {
             list.list(1, |list| location(l, list));
-        }
-        if let Some(data) = &take.file.data {
-            list.u32(2, bulk.add(2, data));
         }
         list.put(3, &take.offset.to_le_bytes());
         chunks.push(chunk(b"TAKE", 0, 0, 0, &list.0));
@@ -1283,7 +1274,7 @@ pub fn read(data: &[u8]) -> Result<Rmed> {
         read_midi(midi, &file, &mut module, &mut warnings)?;
     }
     if let Some(take) = one(b"TAKE") {
-        match read_take(take, &file) {
+        match read_take(take) {
             Ok(take) => extras.take = Some(take),
             Err(e) => warnings.push(e.to_string()),
         }
@@ -1721,14 +1712,10 @@ fn read_midi(
     Ok(())
 }
 
-fn read_take(data: &[u8], file: &Chunks) -> Result<Take> {
-    let f = Fields::new("TAKE", data, &[1, 2, 3], &[])?;
-    let inside = f.u32(2)?.and_then(|id| file.content.get(&(*b"DATA", id)));
+fn read_take(data: &[u8]) -> Result<Take> {
+    let f = Fields::new("TAKE", data, &[1, 3], &[])?;
     Ok(Take {
-        file: File {
-            location: f.get(1).map(read_location).transpose()?,
-            data: inside.cloned().map(Arc::new),
-        },
+        location: f.get(1).map(read_location).transpose()?,
         offset: f.fixed(3)?.map_or(0, i32::from_le_bytes),
     })
 }
@@ -1884,7 +1871,7 @@ mod tests {
             ]
             .into(),
             take: Some(Take {
-                file: File::default(),
+                location: Some(place.clone()),
                 offset: -20,
             }),
             kept: Vec::new(),

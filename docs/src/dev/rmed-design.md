@@ -142,6 +142,7 @@ A song refers to its fonts, as it does to its plugins, and never holds one. Font
 songs, and giving away a song with a font in it is giving away the font, which its licence may not allow.
 Embedding one by a switch was specified first, and dropped on 2026-12-27 before it was released: it would have made
 a song file as large as its fonts. Giving a song away with its fonts is a bundle's work, which is planned (Phase 10).
+A recorded take is kept outside for the same reasons.
 
 The song has the file's name, two paths, its size and its CRC. The relative path survives
 moving a folder of songs with their fonts. The absolute one survives moving the song alone. The size
