@@ -61,7 +61,13 @@ pub fn load(bytes: &[u8], rate: u32) -> Result<Vec<f32>, String> {
 
 /// Add a take into a render, both stereo at `rate`, `offset_ms` earlier (negative: later).
 pub fn mix(out: &mut [f32], take: &[f32], rate: u32, offset_ms: i32) {
-    let shift = (offset_ms as i64 * rate as i64 / 1000) * 2;
+    mix_at(out, take, offset_ms as i64 * rate as i64 / 1000);
+}
+
+/// Add a take into a piece of a song that starts `frame` frames into the take, which may be before
+/// its start or past its end.
+pub fn mix_at(out: &mut [f32], take: &[f32], frame: i64) {
+    let shift = frame * 2;
     for (i, sample) in out.iter_mut().enumerate() {
         let at = i as i64 + shift;
         if let Some(t) = usize::try_from(at).ok().and_then(|at| take.get(at)) {
@@ -105,6 +111,21 @@ mod tests {
         let mut out = vec![0.0f32; 8];
         mix(&mut out, &take, 1000, -1);
         assert_eq!(out, [0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0], "1 ms later");
+    }
+
+    /// Mixed a piece at a time, as the editor plays it, a take is what it is mixed whole.
+    #[test]
+    fn a_take_in_pieces_is_the_take() {
+        let take: Vec<f32> = (0..40).map(|i| i as f32).collect();
+        for ms in [-3, 0, 4] {
+            let mut whole = vec![0.0; 60];
+            mix(&mut whole, &take, 1000, ms);
+            let mut pieces = vec![0.0; 60];
+            for (i, piece) in pieces.chunks_mut(14).enumerate() {
+                mix_at(piece, &take, i as i64 * 7 + ms as i64);
+            }
+            assert_eq!(pieces, whole, "{ms}");
+        }
     }
 
     #[test]

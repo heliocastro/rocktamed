@@ -335,7 +335,7 @@ what OctaMED would have played.
 — whose sound these songs may originally have been written against. A SoundFont of one is the
 user's to choose.
 
-### Phase 7 — the instrument window (in progress)
+### Phase 7 — the instrument window (done)
 
 Today instruments are managed from a list on the left of the tracker and a panel that grows a
 control per feature. It does not scale to four kinds of instrument. The tracker gets a second
@@ -422,8 +422,9 @@ result is handed over for testing before step 2 starts.
    build with only the first left MIDI device greyed out and the machine's devices (a Melodee
    FM-1 among them) apparently unlisted. The audio thread queues messages for a
    thread per port and never touches CoreMIDI or ALSA. Checked end to end on macOS through a
-   virtual port: the bytes arrive as sent. Not done: MIDI dumps (system exclusive) are not sent;
-   messages are not timestamped, so they lead the audio by the output latency.
+   virtual port: the bytes arrive as sent. *Since 2026-12-27* MIDI dumps go to every port in use, and
+   the song's messages are held until their audio is heard, by the latency the output reports; live
+   ones are not. Checked on virtual ports and by the clock, not against a device's sound.
 3b. **FM-1 SLOOP instrument (asked for 2026-11-21, before step 4).** The M-VAVE FM-1 running
    [SLOOP](https://github.com/isod89/sloop-fm1) (GPL-3.0) is a four-track groovebox whose editor
    protocol is SysEx over its USB-MIDI port, self-describing (`INFO`, `DESC`, `DUMP`, pushes). The
@@ -451,7 +452,8 @@ result is handed over for testing before step 2 starts.
      atomics and a rate-converting reader with a 20 ms cushion against clock drift (tests feed it
      buffer by buffer at 48 → 44.1 kHz). The FM-1's audio input ("Felucca", 2 ch at 48 kHz) opens
      and streams; not yet heard by ear.
-     Not done: the offset is set by hand, not measured; the editor does not play the take back;
+     The editor plays the take with a song played from its start (2026-12-27).
+     Not done: the offset is set by hand, not measured;
      the input's thread stops at 128 MiB of samples — a little over five minutes of stereo at 48 kHz — drops the rest and says so when the take ends.
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per
    MIDI channel" left over from Phase 6 step 4), the patch picker, and its window. Saving a
@@ -482,7 +484,7 @@ result is handed over for testing before step 2 starts.
      0; the layout from the Virus's published SysEx documentation) lowered a note's level from
      0.00319 to 0.00258 RMS; the same bytes without `F0`/`F7` changed nothing, so the framing
      stays. Queued in storage made once (64 dumps, 64 KiB a buffer); handing one to vst3-host
-     allocates, marked `ponytail:`. MIDI devices still do not send dumps.
+     allocates, marked `ponytail:`.
    - **state saved with the song** — in an `.rmed`: Phase 8 step 3, *done 2026-12-27*.
 
 **Plugin scan comes with it, not before.** Scanning (`--scan-vst3` run out of process, already
@@ -501,7 +503,7 @@ justify here. `rocktamed-play` still plays on the default.
 already was: the slot's sample before and after, beside the module's parts. Two slots never share
 a plugin instance: each gets its own, which costs memory and never steals a voice.
 
-### Phase 8 — RMED, a song format of our own (in progress: steps 1 to 4 in)
+### Phase 8 — RMED, a song format of our own (in progress: steps 1 to 5 in)
 
 Asked for on 2026-12-26: a new default format, `.rmed`, an evolution of `.med` that does not have to be
 readable by OctaMED. It holds in one file what now takes a module and a sidecar, and what neither has:
@@ -556,7 +558,7 @@ At 76 is a count that is 1 even in Bumble, whose tracks name groups up to 4. So 
 assigned to effect groups, each with an echo of its own, which the player ignores. To be settled
 against the original's code. If the track records turn out to hold a name, the importer should take it.
 
-### Phase 9 — live pads: playing a song block by block (planned)
+### Phase 9 — live pads: playing a song block by block (for the future, put off 2026-12-27)
 
 Asked for on 2026-12-27: a window of virtual pads, each assigned to a block. Pressing a pad plays its
 block round and round, and pressing another moves to that one, so a song is arranged live. A pad shows
@@ -587,7 +589,7 @@ described before step 2: whether a press takes effect at the end of the block, a
 once; what pressing the playing pad does; and whether several blocks may sound together, which needs a
 position in the song for each and a rule for the tracks it may take.
 
-### Phase 10 — bundles: a song with all it needs (planned, the last phase)
+### Phase 10 — bundles: a song with all it needs (for the future, the last phase)
 
 Asked for on 2026-12-27: a bundle to distribute, holding a set of files: songs, the SoundFonts they refer to, and
 whatever later kinds of file a song comes to need. It is what makes up for an `.rmed` only referring to its

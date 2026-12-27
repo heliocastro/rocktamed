@@ -272,6 +272,11 @@ pub struct Transport {
     /// and whether the next song played from its start records one.
     pub take_input: Option<String>,
     pub take_armed: bool,
+    /// The song's take, stereo at the output's rate, and how many milliseconds earlier to play it.
+    /// Heard with a song played from its start, unless muted or being recorded again.
+    pub take: Option<Arc<[f32]>>,
+    pub take_offset: i32,
+    pub take_muted: bool,
     /// The input stream while it records, and what it has: the samples as the device gives them,
     /// its channels and its rate.
     input: Option<Recording>,
@@ -512,7 +517,19 @@ impl Transport {
         let device = self.device().ok_or("no audio output device")?;
         let config = device.default_output_config()?;
         let channels = config.channels() as usize;
-        let mut player = Player::new(module, config.sample_rate());
+        let rate = config.sample_rate();
+        #[cfg(feature = "midi-output")]
+        let dumps: Arc<[Arc<[u8]>]> = {
+            let dumps = module.midi_dumps.iter();
+            dumps.map(|d| Arc::from(&d.data[..])).collect()
+        };
+        let from_the_start = song && block.is_none() && from == 0;
+        let take = self
+            .take
+            .clone()
+            .filter(|_| from_the_start && !self.take_muted && !self.take_armed);
+        let take_shift = self.take_offset as i64 * rate as i64 / 1000;
+        let mut player = Player::new(module, rate);
         match block {
             Some(block) => player.play_block(block),
             None => player.start_at(from),
@@ -568,6 +585,10 @@ impl Transport {
         player.set_font_slots(self.font_slots);
         #[cfg(feature = "midi-output")]
         let mut devices = self.devices.clone();
+        #[cfg(feature = "midi-output")]
+        for device in &mut devices {
+            device.dumps = Arc::clone(&dumps);
+        }
         #[cfg(feature = "vst3")]
         let mut plugin_pending: Vec<Pending> = (0..plugins.len()).map(|_| Pending::new()).collect();
         #[cfg(feature = "sf2")]
@@ -577,7 +598,18 @@ impl Transport {
 
         let stream = device.build_output_stream(
             config.into(),
-            move |out: &mut [f32], _| {
+            move |out: &mut [f32], _info: &cpal::OutputCallbackInfo| {
+                // When this buffer is heard, by the output's own reckoning.
+                #[cfg(feature = "midi-output")]
+                let clock = {
+                    let time = _info.timestamp();
+                    crate::midiout::Clock {
+                        frame: player.frames_rendered(),
+                        at: std::time::Instant::now()
+                            + time.playback.saturating_duration_since(time.callback),
+                        rate,
+                    }
+                };
                 player.set_silenced(silenced.load(Ordering::Relaxed));
                 player.set_echo(!dry.load(Ordering::Relaxed));
                 while let Some(key) = live.pop().or_else(|| screen.pop()) {
@@ -640,7 +672,18 @@ impl Transport {
                         plugin_pending: &mut plugin_pending,
                         _rig: std::marker::PhantomData,
                     };
+                    // What was played live just now goes out at once, and the song's own when its
+                    // audio is heard.
+                    #[cfg(feature = "midi-output")]
+                    rig.devices.iter_mut().for_each(|d| d.clock = None);
+                    player.flush(&mut rig);
+                    #[cfg(feature = "midi-output")]
+                    rig.devices.iter_mut().for_each(|d| d.clock = Some(clock));
+                    let at = player.frames_rendered() as i64 + take_shift;
                     rocktamed::midi::render(&mut player, stereo, &mut [&mut rig]);
+                    if let Some(take) = take.as_ref().filter(|_| !player.is_stopped()) {
+                        rocktamed::take::mix_at(stereo, take, at);
+                    }
                     if let Some((ring, reader)) = &mut monitor {
                         reader.add(ring, stereo, 1.0);
                     }
@@ -686,7 +729,7 @@ impl Transport {
 
         // A take records only a song played from its start, so it and the render share time
         // zero; started just before the output, so the two begin together.
-        if song && block.is_none() && from == 0 && self.take_armed {
+        if from_the_start && self.take_armed {
             self.record()?;
         }
         stream.play()?;
