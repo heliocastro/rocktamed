@@ -359,6 +359,29 @@ impl Note {
 }
 
 /// A pattern. `notes` is row-major: line 0's tracks first, then line 1's.
+/// A MIDI 2.0 message in a block (RMED §5.5.4): a packet's two words, with the group, the channel
+/// and the note left 0 for the player to fill in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Event {
+    pub line: u32,
+    pub track: u16,
+    /// How far into the line, in 65536ths of it.
+    pub position: u16,
+    pub words: [u32; 2],
+}
+
+impl Event {
+    /// The message's opcode, or `None` for a packet that is no MIDI 2.0 channel voice message.
+    pub fn opcode(&self) -> Option<u8> {
+        (self.words[0] >> 28 == 4).then_some((self.words[0] >> 20) as u8 & 0x0F)
+    }
+
+    /// Whether it gives the note of its cell a velocity.
+    pub fn is_velocity(&self) -> bool {
+        self.opcode() == Some(9) && self.position == 0
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Block {
     pub name: String,
@@ -368,15 +391,28 @@ pub struct Block {
     /// Command pages past the first: a command and its argument for every cell, laid out as
     /// `notes` is. They are read and played, and left as they are in the file by a save.
     pub pages: Vec<Vec<(u8, u8)>>,
-    /// MIDI 2.0 events, sixteen bytes each, as an RMED block has them. Kept with the block and
-    /// written back; nothing plays them yet, and MMD has no place for them.
-    pub events: Vec<[u8; 16]>,
+    /// MIDI 2.0 events, in order of line and then position. RMED has them; MMD has no place for them.
+    pub events: Vec<Event>,
     /// Where this block's structure starts in [`Module::image`]. `None` for a block that was
     /// made in the editor and has never been written, which [`Module::save`] appends.
     pub(crate) source: Option<usize>,
 }
 
 impl Block {
+    /// The events of one line, in the order they are sent, by their place in `events`.
+    pub fn events_of(&self, line: usize) -> std::ops::Range<usize> {
+        let from = self.events.partition_point(|e| (e.line as usize) < line);
+        let to = self.events.partition_point(|e| e.line as usize <= line);
+        from..to
+    }
+
+    /// Put an event where it belongs: after those at the same time.
+    pub fn insert_event(&mut self, event: Event) {
+        let at = (event.line, event.position);
+        let to = self.events.partition_point(|e| (e.line, e.position) <= at);
+        self.events.insert(to, event);
+    }
+
     /// An empty block of the given size, not backed by any file.
     pub fn new(tracks: u16, lines: u16) -> Block {
         Block {

@@ -533,8 +533,12 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
 4. **Finding a SoundFont that has moved** — *done 2026-12-27.* By name where fonts are kept, if size and checksum match, or
    named by the user. Embedding one, first part of this step, is dropped: a song refers to its fonts only, as to
    its plugins.
-5. **MIDI 2.0 events** in patterns: recorded from a keyboard, played to a device, a plugin or CLAP. What it
-   needed of MIDI 2.0, below, is in.
+5. **MIDI 2.0 events** in patterns — *done 2026-12-27.* The player sends each on its own frame, with the
+   channel and note of its track, and a cell's 16-bit velocity in place of the instrument's volume. The
+   editor records them (`src/bin/edit/record.rs`): the velocity always, the rest while the song plays and is followed.
+   A song without events plays as before. Tested on made-up messages, not with a keyboard, as
+   there is none here. Left: events cannot be edited one by one, a VST3 plugin gets their MIDI 1.0 translation, and
+   recorded times are to the tick and not corrected for the output's latency.
 
 6. **MOD, and the MED formats before OctaMED.** Asked for with step 1: every older format has to be
    readable. `src/protracker.rs` reads MOD, *done 2026-12-26*, checked only on songs its tests make:
@@ -673,7 +677,7 @@ through `midir` in MIDI 1.0 as before; so is every port on Linux and Windows.
   only* (§5.6.2 of the format) are honoured, but the editor does not set them yet.
 - *In:* 16-bit velocities, one note's bend and controllers, and 32-bit values cross to the audio thread
   whole. A device that takes MIDI 2.0 is sent them; plugins and MIDI 1.0 devices are sent the MIDI 1.0 that says
-  the same, and SoundFonts and samples play the 7-bit velocity. Recording into a block keeps 7 bits, until Phase 8 step 5.
+  the same, and SoundFonts and samples play the 7-bit velocity. Phase 8 step 5 records them.
 - *A port of our own*, *Rocktamed*, is up while the editor runs (macOS and Linux), for programs that
   only listen to inputs, such as Virtual FM-1.
 - *Dependency:* `coremidi` 0.9.2 (MIT), named directly because `midir` hides it. It was already
@@ -760,7 +764,7 @@ mixes them at zero gain rather than skipping them, so they stay in time.
 
 **Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
 instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; the plugin's state is saved with the song, as step 3 of Phase 8: a song format of our
-own, of which steps 1 to 4 are in. MIDI 2.0 is in; **Phase 8 step 5, its events in patterns, is the next piece of work**, and Phase 9, live pads, is planned after it. The list below is what was open before it.
+own, of which steps 1 to 5 are in. MIDI 2.0 is in, and so are its events in patterns, Phase 8 step 5, and Phase 9, live pads, is planned after it. The list below is what was open before it.
 
 Phases 3 and 5 are closed. Ranked.
 

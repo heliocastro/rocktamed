@@ -374,6 +374,13 @@ impl Transport {
             .collect()
     }
 
+    /// Where playback is, for another thread to ask.
+    #[cfg(feature = "midi-input")]
+    pub fn clock(&self) -> impl Fn() -> Option<Playhead> + Clone + Send + 'static {
+        let head = Arc::clone(&self.head);
+        move || unpack(head.load(Ordering::Relaxed))
+    }
+
     pub fn playhead(&self) -> Option<Playhead> {
         unpack(self.head.load(Ordering::Relaxed))
     }
@@ -839,6 +846,7 @@ fn pack(head: Playhead) -> u64 {
     (head.order as u64 & 0xFFFF) << 48
         | block << 32
         | (head.line as u64 & 0xFFFF) << 16
+        | (head.ticks as u64) << 8
         | head.tick as u64
 }
 
@@ -852,6 +860,7 @@ fn unpack(packed: u64) -> Option<Playhead> {
         block: (block != 0xFFFF).then_some(block),
         line: ((packed >> 16) & 0xFFFF) as usize,
         tick: (packed & 0xFF) as u8,
+        ticks: (packed >> 8 & 0xFF) as u8,
     })
 }
 
@@ -994,6 +1003,7 @@ mod tests {
             block: Some(23),
             line: 0x7F,
             tick: 5,
+            ticks: 6,
         };
         assert_eq!(unpack(pack(head)), Some(head));
     }
@@ -1005,6 +1015,7 @@ mod tests {
             block: None,
             line: 0,
             tick: 0,
+            ticks: 0,
         };
         assert_eq!(unpack(pack(head)), Some(head));
     }
@@ -1032,6 +1043,7 @@ mod tests {
             block: Some(0xFFFE),
             line: 0xFFFF,
             tick: 0xFF,
+            ticks: 0xFF,
         };
         assert_ne!(pack(extremes), IDLE);
         assert_eq!(unpack(IDLE), None);
