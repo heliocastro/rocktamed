@@ -35,7 +35,7 @@ what a reimplementation gets wrong, so that is where disassembly effort goes.
 
 ## Phases
 
-### Phase 1 — module format (in progress)
+### Phase 1 — module format (done)
 
 Parse MMD0/MMD1/MMD2/MMD3 into plain Rust data. This is pure data handling with no behavioural
 guesswork, so it comes first and gives every later phase something to load.
@@ -46,6 +46,10 @@ that the replay code actually reads.
 
 Deliverable: the `rocktamed::mmd` module, no dependencies, tests built on synthetic modules, and a
 normative [format specification](docs/src/spec/mmd-format.md).
+
+The last open part, *done 2026-12-27*: the extension block's words from +68 are the tracks' names and
+effect groups, each group with an echo of its own ([log](docs/src/re/30-effect-groups.md)). The original's
+player ignores the groups, so this one does; an import takes the names.
 
 ### Phase 2 — replay semantics from disassembly (done)
 
@@ -549,14 +553,6 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
 
 **Open, for the user to settle:** whether an opened `.med` should be saved as `.rmed` instead. Step 2
 says no, because a `.med` holds things that would be lost without a word (specification §9.2).
-
-**Found on the way, not followed up:** three modules (Aliens, Bumble, Cry) use the words at 68, 72 and 76
-of the MMD extension block, which our MMD specification calls reserved. At 68 is a pointer for each
-track to a list of tags, where tag 3 is a small number. At 72 is one for each group to the like, tags 1
-and 2 holding what look like an echo's type and length, some groups with a name such as *Echo + fREQ*.
-At 76 is a count that is 1 even in Bumble, whose tracks name groups up to 4. So tracks seem to be
-assigned to effect groups, each with an echo of its own, which the player ignores. To be settled
-against the original's code. If the track records turn out to hold a name, the importer should take it.
 
 ### Phase 9 — live pads: playing a song block by block (for the future, put off 2026-12-27)
 

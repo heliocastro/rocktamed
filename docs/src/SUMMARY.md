@@ -45,6 +45,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [27 — The mixer's gain](re/27-mixer-gain.md)
 - [28 — Commands `31`–`3F` and `10` on a MIDI track](re/28-midi-cmd3x.md)
 - [29 — Verified against the original](re/29-original-verification.md)
+- [30 — Track info and effect groups](re/30-effect-groups.md)
 
 # Project
 
