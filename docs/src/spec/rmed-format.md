@@ -545,17 +545,16 @@ A dump:
 | Tag | Type | Name | Default |
 |---|---|---|---|
 | 1 | `list` | Where the recording is, as a [location](#6-external-files) | |
-| 2 | `id` | The `DATA` chunk with the whole WAV file, if it is embedded | |
 | 3 | `i32` | How many milliseconds earlier it is mixed in | 0 |
 
-A take is external unless the user asks for it to be embedded. At least one of tags 1 and 2 MUST be
-present. When both are, the embedded one is played, and the location records where it came from.
+A recording itself is never embedded in a song, as a SoundFont is not (5.7.1). Without a location there is
+no recording yet, and the offset is for the one to come.
 
 ### 5.10 `DATA` and `END `
 
 `DATA` has no fields: its content is bytes, and what they are is said by the chunk that names it. An
-`id` that names a `DATA` chunk the file does not have is damage to the instrument, font, plugin, dump
-or take that named it, and to nothing else: a reader MUST report it and play the rest.
+`id` that names a `DATA` chunk the file does not have is damage to the instrument, plugin or dump
+that named it, and to nothing else: a reader MUST report it and play the rest.
 
 `END ` has one field.
 

@@ -506,7 +506,7 @@ a plugin instance: each gets its own, which costs memory and never steals a voic
 Asked for on 2026-12-26: a new default format, `.rmed`, an evolution of `.med` that does not have to be
 readable by OctaMED. It holds in one file what now takes a module and a sidecar, and what neither has:
 track colours, plugins with their state, SoundFonts with their patch and tone, MIDI devices, and MIDI
-2.0 data. It is compressed. SoundFonts and plugins stay outside the song, which only refers to them.
+2.0 data. It is compressed. SoundFonts, plugins and the recorded take stay outside the song, which only refers to them.
 
 The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reasons in
 [The design of RMED](docs/src/dev/rmed-design.md). The specification is a draft until step 5 is in.

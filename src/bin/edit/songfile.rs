@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use eframe::egui;
 use rocktamed::mmd::Format;
-use rocktamed::rmed::{self, Address, Extras, File, Location, Plugin, Take, Voice, CUSTOM};
+use rocktamed::rmed::{self, Address, Extras, Location, Plugin, Take, Voice, CUSTOM};
 
 use super::sidecar::Dest;
 use super::{title, write_file, Editor};
@@ -445,15 +445,11 @@ impl Editor {
             }
         }
         let wav = rocktamed::take::path(path);
-        let kept = self.extras.take.as_ref().map(|t| &t.file);
-        let file = if wav.is_file() {
-            let known = kept.and_then(|f| f.location.as_ref());
-            File {
-                location: Some(Location::of(&wav, &here, known)),
-                data: None,
-            }
+        let known = self.extras.take.as_ref().and_then(|t| t.location.as_ref());
+        let location = if wav.is_file() {
+            Some(Location::of(&wav, &here, known))
         } else {
-            kept.cloned().unwrap_or_default()
+            known.cloned()
         };
         Extras {
             track_names: self.track_names.clone(),
@@ -465,7 +461,7 @@ impl Editor {
                 .collect(),
             voices,
             take: Some(Take {
-                file,
+                location,
                 offset: self.take_offset,
             }),
             ..self.extras.clone()
