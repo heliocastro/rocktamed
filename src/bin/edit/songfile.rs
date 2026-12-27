@@ -6,11 +6,14 @@
 //! tones, colours and names, and how those become it again. A `.med` keeps them in its sidecar.
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use rocktamed::mmd::Format;
 use rocktamed::rmed::{self, Address, Extras, Location, Plugin, Take, Voice, CUSTOM};
+#[cfg(feature = "vst3")]
+use rocktamed::voices::{find_plugin, may_load, plugin_folders};
+use rocktamed::voices::{folder, font_folders};
 
 use super::sidecar::Dest;
 use super::{title, write_file, Editor};
@@ -22,85 +25,6 @@ pub fn is_rmed(path: &str) -> bool {
     Path::new(path)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("rmed"))
-}
-
-fn folder(path: &str) -> PathBuf {
-    let parent = Path::new(path).parent().unwrap_or(Path::new(""));
-    std::path::absolute(parent.join(".")).unwrap_or_else(|_| parent.to_path_buf())
-}
-
-/// The folders this system keeps VST3 plugins in, by Steinberg's published convention.
-fn plugin_folders() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
-    let found = if cfg!(target_os = "macos") {
-        let own = home.map(|h| h.join("Library/Audio/Plug-Ins/VST3"));
-        vec![Some("/Library/Audio/Plug-Ins/VST3".into()), own]
-    } else if cfg!(windows) {
-        vec![
-            var("CommonProgramFiles").map(|p| p.join("VST3")),
-            var("LOCALAPPDATA").map(|p| p.join(r"Programs\Common\VST3")),
-        ]
-    } else {
-        vec![
-            Some("/usr/lib/vst3".into()),
-            Some("/usr/local/lib/vst3".into()),
-            home.map(|h| h.join(".vst3")),
-        ]
-    };
-    found.into_iter().flatten().collect()
-}
-
-/// Where the plugin a song names is on this machine: where the song says, or wherever the scan or
-/// the plugin folders have it (RMED §5.8.3). Loading it checks the class ID.
-#[cfg(feature = "vst3")]
-fn find_plugin(
-    plugin: &Plugin,
-    found: &[rocktamed::vst3::Found],
-    folders: &[PathBuf],
-) -> Option<String> {
-    let class = plugin.class_id.as_deref();
-    let own = plugin.path.as_deref().filter(|p| Path::new(p).exists());
-    let other = |uid: &str| !uid.is_empty() && class.is_some_and(|c| !c.eq_ignore_ascii_case(uid));
-    let replaced = |path: &str| found.iter().any(|f| f.path == path && other(&f.uid));
-    if let Some(path) = own.filter(|p| !replaced(p)) {
-        return Some(path.into());
-    }
-    let same = found
-        .iter()
-        .find(|f| class.is_some_and(|c| c.eq_ignore_ascii_case(&f.uid)));
-    if let Some(found) = same.filter(|f| Path::new(&f.path).exists()) {
-        return Some(found.path.clone());
-    }
-    // The file name, whichever system's path it was: not a folder of the song's choosing.
-    let name = plugin.path.as_deref()?.rsplit(['/', '\\']).next()?;
-    if name.is_empty() || name == ".." {
-        return own.map(Into::into);
-    }
-    let moved = folders.iter().map(|f| f.join(name)).find(|p| p.exists());
-    moved
-        .map(|p| p.to_string_lossy().into_owned())
-        .or(own.map(Into::into))
-}
-
-/// The state a song has for a plugin, if any.
-#[cfg(feature = "vst3")]
-pub(super) fn state_of(plugin: &Plugin) -> Option<rocktamed::vst3::State> {
-    let (component, controller) = (plugin.component.as_ref(), plugin.controller.as_ref());
-    component.or(controller)?;
-    Some(rocktamed::vst3::State {
-        component: component.map(|c| c.to_vec()).unwrap_or_default(),
-        controller: controller.map(|c| c.to_vec()),
-    })
-}
-
-/// Whether a plugin a song names may be loaded without being asked for: a song comes from anyone,
-/// and a plugin is a program (RMED §7.2). `known` are those this machine's own scan found.
-fn may_load(path: &str, known: &[String]) -> bool {
-    let path = Path::new(path);
-    let plain = !path.components().any(|c| c == Component::ParentDir);
-    known.iter().any(|k| Path::new(k) == path)
-        || plain && plugin_folders().iter().any(|f| path.starts_with(f))
 }
 
 #[cfg(feature = "vst3")]
@@ -196,21 +120,6 @@ impl Editor {
             }
         }
     }
-}
-
-/// Where fonts are kept: the folders the last ones came from, and the system's.
-fn font_folders(recent: &[String]) -> Vec<PathBuf> {
-    let recent = recent.iter().filter_map(|p| Path::new(p).parent());
-    let mut folders: Vec<PathBuf> = recent.map(Path::to_path_buf).collect();
-    if cfg!(target_os = "macos") {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        folders.extend(home.map(|h| h.join("Library/Audio/Sounds/Banks")));
-        folders.push("/Library/Audio/Sounds/Banks".into());
-    } else if cfg!(unix) {
-        folders.push("/usr/share/soundfonts".into());
-        folders.push("/usr/share/sounds/sf2".into());
-    }
-    folders
 }
 
 #[cfg(feature = "sf2")]
@@ -1000,6 +909,7 @@ mod tests {
         assert_eq!(read.extras.voices, extras.voices);
     }
 
+    #[cfg(feature = "vst3")]
     #[test]
     fn a_song_cannot_have_a_plugin_loaded_from_anywhere() {
         let inside = plugin_folders()[0].join("Synth.vst3");

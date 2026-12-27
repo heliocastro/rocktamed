@@ -15,7 +15,8 @@
 //! behind the optional `flac` feature. `--loop` plays the song round again at its end, as the
 //! original player does, which is what a render compared against a recording of it wants. A take
 //! recorded in the editor beside the song (`song.med.take.wav`) is mixed in unless `--no-take`. `--sf2`
-//! plays the song's MIDI instruments with a SoundFont, `--vst3` with a VST3 instrument plugin and `--clap` with a CLAP one.
+//! plays the song's MIDI instruments with a SoundFont, `--vst3` with a VST3 instrument plugin and `--clap` with a CLAP one. Without any of
+//! them, an `.rmed` plays through the fonts and plugins it names.
 
 use std::process::ExitCode;
 
@@ -76,6 +77,24 @@ fn main() -> ExitCode {
     let offset = None;
     let take = (!no_take).then_some(offset);
 
+    // What the song says its instruments play through, unless told of something else.
+    #[cfg(feature = "rmed")]
+    let mut own = {
+        let named = font.is_some() || plugin.is_some() || clap.is_some();
+        let midi = output.to_ascii_lowercase().ends_with(".mid");
+        let extras = if named || midi {
+            Default::default()
+        } else {
+            song.extras
+        };
+        let here = rocktamed::voices::folder(input);
+        let own = rocktamed::voices::load(&extras, &song.module, &here, RATE);
+        for warning in &own.warnings {
+            eprintln!("{input}: {warning}");
+        }
+        own
+    };
+
     let mut player = Player::new(song.module, RATE);
     player.set_looping(looping);
     let mut samples = vec![0.0f32; (RATE as f32 * seconds) as usize * 2];
@@ -106,7 +125,20 @@ fn main() -> ExitCode {
             Err(e) => Err(format!("{font}: {e}")),
         }
     } else {
-        player.render(&mut samples);
+        #[cfg(feature = "rmed")]
+        let own = {
+            player.set_font_slots(own.font_slots);
+            let mut own: Vec<_> = own.voices.iter_mut().map(|v| &mut **v as _).collect();
+            if !own.is_empty() {
+                midi::render(&mut player, &mut samples, &mut own);
+            }
+            !own.is_empty()
+        };
+        #[cfg(not(feature = "rmed"))]
+        let own = false;
+        if !own {
+            player.render(&mut samples);
+        }
         encode(output, &with_take(input, take, samples))
     };
     let encoded = match encoded {

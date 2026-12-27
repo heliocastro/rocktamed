@@ -425,7 +425,9 @@ track 3 Bass
 A font's path is absolute. The first form of `sf2` lines, with no program, is no longer read.
 A bare `vst3 06`, from before each slot had a plugin of its own, plays the plugin picked last.
 
-Offline, the renderer still plays a song's MIDI instruments through one font, by channel:
+`rocktamed-render` plays an `.rmed` through the fonts and plugins it names, found as the editor finds them but
+without its scan's list, and says what is missing and what a device would have played. Of a `.med` it does
+not read the sidecar. Told of a font or a plugin, it plays all MIDI instruments through that one, by channel:
 
 ```
 cargo run --release --features sf2 --bin rocktamed-render -- song.med out.wav 60 --sf2 font.sf2

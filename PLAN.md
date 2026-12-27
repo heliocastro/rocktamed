@@ -534,7 +534,8 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
    project state, to a plugin with the same class ID. Checked with `examples/statetest.rs` on three plugins: every parameter comes
    back. The same samples were asked for here and are not to be had from a synth whose oscillators run
    freely: setting the parameters by hand 21 ms later changes more samples than the round trip does. This is Phase 7 step 4's *state saved with the song*, and replaces it.
-   Left: `rocktamed-render` still plays the one plugin `--vst3` names, not the song's own.
+   `rocktamed-render` plays an `.rmed` through its own fonts and plugins (`src/voices.rs`, 2026-12-27), unless
+   `--sf2`, `--vst3` or `--clap` names another. Checked on Osirus: the same levels either way.
 4. **Finding a SoundFont that has moved** — *done 2026-12-27.* By name where fonts are kept, if size and checksum match, or
    named by the user. Embedding one, first part of this step, is dropped: a song refers to its fonts only, as to
    its plugins.
