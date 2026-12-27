@@ -39,7 +39,7 @@ Rules any agent (or human) working in this repository must follow.
 | File dialog in the editor | `rfd` | MIT |
 | SoundFont playback (optional) | `oxisynth` (with its `oxisynth-reverb`, `oxisynth-chorus` and `soundfont`) | LGPL-2.1 (`soundfont`: MIT) |
 | SF3 Ogg Vorbis samples (with `oxisynth`) | `lewton`, `ogg` | MIT/Apache-2.0, BSD-3-Clause |
-| CLAP hosting (optional) | `clack-host` | MIT/Apache-2.0 |
+| CLAP hosting (optional) | `clack-host`, `clack-extensions` | MIT/Apache-2.0 |
 | MIDI input and output (optional) | `midir` | MIT |
 | MIDI 2.0 ports on macOS (with `midir`, optional) | `coremidi` | MIT |
 | Compression in `.rmed` songs (optional) | `miniz_oxide` (with `adler2`) | MIT/Zlib/Apache-2.0 (`adler2`: 0BSD/MIT/Apache-2.0) |

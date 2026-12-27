@@ -313,8 +313,8 @@ of it.
    `clack-host`** (0.2) — *done in its first form.* `clap::Synth` is a `MidiSink` shaped like the
    VST3 one and plays a song's MIDI instruments in `rocktamed-render --clap synth.clap`: it loads
    the first plugin of the file, sends the messages as CLAP MIDI events at their sample offsets
-   and adds the output to the mix. **Unverified:** no CLAP plugin was installed where this was
-   built, so it compiles and is not yet heard. Still to do: a plugin picker and scan, the editor,
+   and adds the output to the mix. Osirus, a CLAP synth, played a song's slots turned into MIDI
+   instruments (2026-12-27): it sounds, by its level; nobody has listened. Still to do: a plugin picker and scan, the editor,
    and a plugin's window and state. `Synth` is `Send` by an `unsafe impl` (the instance is only
    held); deactivate it on the main thread if a plugin objects. **VST2 is out of scope for
    good:** its SDK has not been licensable since 2018.
@@ -533,8 +533,8 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
 4. **Finding a SoundFont that has moved** — *done 2026-12-27.* By name where fonts are kept, if size and checksum match, or
    named by the user. Embedding one, first part of this step, is dropped: a song refers to its fonts only, as to
    its plugins.
-5. **MIDI 2.0 events** in patterns: recorded from a keyboard, played to a device, a plugin or CLAP. Needs
-   step 3 of MIDI 2.0, below; step 2 is in.
+5. **MIDI 2.0 events** in patterns: recorded from a keyboard, played to a device, a plugin or CLAP. What it
+   needed of MIDI 2.0, below, is in.
 
 6. **MOD, and the MED formats before OctaMED.** Asked for with step 1: every older format has to be
    readable. `src/protracker.rs` reads MOD, *done 2026-12-26*, checked only on songs its tests make:
@@ -609,7 +609,7 @@ and vendor.
 holds several songs; how the licence of each font is shown to whoever makes the bundle and whoever
 gets it; and which other kinds of file come first.
 
-## MIDI 2.0 — steps 1 and 2 of 3 done (2026-12-27)
+## MIDI 2.0 — done (2026-12-27)
 
 **Priority since 2026-12-26: MIDI 2.0 comes first.** Where a device takes it, it is what is sent, and
 MIDI 1.0 is the translation for one that does not. RMED is laid out for it (Phase 8): 14-bit banks,
@@ -680,6 +680,13 @@ through `midir` in MIDI 1.0 as before; so is every port on Linux and Windows.
   built.
 - *Tested on virtual ports only*, of both protocols, end to end: no MIDI 2.0 device is at hand. A note's
   attribute (Pitch 7.9, say) is dropped.
+
+**Step 3, CLAP — done (2026-12-27).** `clap::Synth` asks the plugin's first note port what it takes, through
+`clack-extensions` 0.2 (MIT/Apache-2.0, `clack-host`'s companion, whose safe wrapper of that extension saves
+writing the FFI), and sends the first of these it has: MIDI 2.0, MIDI 1.0, CLAP's own notes. The last was silent
+before. A plugin that says nothing gets MIDI 1.0. Checked with a throwaway plugin that logs its events: for each of the
+three, a song's 93 messages arrived as expected, and in MIDI 2.0 a live note's 16-bit velocity and its bend. The editor
+does not host CLAP yet, so only `rocktamed-render` gains from it.
 
 ## Documentation
 
@@ -753,7 +760,7 @@ mixes them at zero gain rather than skipping them, so they stay in time.
 
 **Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
 instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; the plugin's state is saved with the song, as step 3 of Phase 8: a song format of our
-own, of which steps 1 to 4 are in. Step 2 of MIDI 2.0, input and output, is in; **its step 3, CLAP's events, and then Phase 8 step 5 come next**, and Phase 9, live pads, is planned after it. The list below is what was open before it.
+own, of which steps 1 to 4 are in. MIDI 2.0 is in; **Phase 8 step 5, its events in patterns, is the next piece of work**, and Phase 9, live pads, is planned after it. The list below is what was open before it.
 
 Phases 3 and 5 are closed. Ranked.
 
