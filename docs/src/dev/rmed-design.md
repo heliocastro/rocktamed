@@ -154,6 +154,14 @@ How well a whole font compresses has not been measured: the test fonts are not o
 The song keeps both exactly as written. `vst3-host` hands them over in an envelope of its own; storing
 that would tie every song to one library.
 
+**Checked on three plugins.** `examples/statetest.rs` moves a dozen parameters, passes the state through an
+`.rmed`, and gives it to a new instance (2026-12-27). On JE8086, Osirus and Abyss Drums Lite every parameter came
+back; on an untouched instance 12 to 18 differed. The two synths do not give the same
+samples, and that is the moment, not the state: their oscillators run freely. The restored sound is off by 0.026 RMS on JE8086
+(level 0.083) and 0.009 on Osirus (0.032), and the same parameters set by hand 21 ms later by 0.115 and 0.033. Abyss Drums Lite was silent on the notes played, so only its parameters were compared. None of the three gives a controller state,
+so that half has only been checked with made-up bytes. A JUCE plugin takes its state in on the main thread's event
+loop: without one running, the parameters do not follow.
+
 **What finds the plugin.** Its class ID, which is the same on every system, where a path is not. The path
 is a hint. The name and vendor are there so that a missing plugin can be asked for by name.
 

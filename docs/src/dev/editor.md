@@ -145,7 +145,16 @@ and *save as…* takes a copy of it along.
 Opening an `.rmed` says on the status line what is missing or damaged: a SoundFont that is not where it
 was, or is another one than the song was made with; a sample whose checksum is wrong. A plugin is
 loaded only from the system's plugin folders or if this machine's own scan found it, because a song from
-someone else could name any program. Its state is not saved yet, but one already in the file is kept.
+someone else could name any program. It is looked for where the song says, then by its class ID in the last scan's list, then by its
+file name in the plugin folders. A list from before 2026-12-27 has no class IDs until *rescan*. A plugin that is not
+installed is named, its slot stays silent, and the song keeps all it had for it.
+
+**Plugins' sounds** are saved in an `.rmed`: the state of each slot's instance as it is at that moment, shaped in its window or
+picked as a patch, and given back when the song is opened. An instance that goes because its slot got
+another plugin, or because the audio device's rate changed, is remembered too, so an undo brings its sound back. A sound
+changed since the last save counts as an unsaved edit when another song is opened, but is not in the undo history. If
+a plugin refuses its saved state, the status line says so and the song keeps that state until the sound is
+changed. A `.med` has no place for any of this, and saving one says so.
 
 The rest of this section is about a `.med`.
 
@@ -502,8 +511,7 @@ without the plugin, and its messages wait for the next buffer, so a note-off is 
 never missing. Timing comes from the player's own frame count, so a skipped buffer does not put
 the plugin out of time.
 
-Not yet: saving the patch picked, or the sound shaped in the plugin's window, with the song, and
-running plugins in a separate process so one that crashes cannot take the editor down. The same playback works offline:
+The patch picked and the sound shaped in the plugin's window are saved with an `.rmed` song (*Saving*, above). Not yet: running plugins in a separate process so one that crashes cannot take the editor down. The same playback works offline:
 
 ```
 cargo run --release --features vst3 --bin rocktamed-render -- song.med out.wav 60 --vst3 "/Library/Audio/Plug-Ins/VST3/Mini V3.vst3"
