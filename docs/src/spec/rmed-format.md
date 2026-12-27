@@ -280,11 +280,14 @@ A play sequence:
 
 | Tag | Type | Name |
 |---|---|---|
-| 1 | `text` | Name |
+| 1 | `text` | Name, 1–64 characters |
 | 2 | `u16[]` | Block numbers, in order, from 0 |
 
 5.4.1. The song plays the sequences the sections name, skipping a number that names none. If that gives
 no block at all, it plays sequence 0.
+
+5.4.2. A sequence's name follows §5.3.2. One without a name is shown as `Sequence #` and its number, the
+first being `Sequence #0`, and a writer MUST NOT write that text for it.
 
 ### 5.5 `PATT` — a block
 
@@ -292,7 +295,7 @@ The chunk's `id` is the block's number plus 1. Block numbers MUST run from 0 wit
 
 | Tag | Type | Name | Range |
 |---|---|---|---|
-| 1 | `text` | Name | |
+| 1 | `text` | Name | 1–64 characters |
 | 2 | `u16` | Tracks. **Always** | 1– |
 | 3 | `u32` | Lines, the real count. **Always** | 1– |
 | 4 | `u8[tracks × lines × 4]` | Cells | |
@@ -351,6 +354,12 @@ A player MUST ignore an event with any other opcode, with another message type, 
 A velocity given this way takes the place of the instrument's volume, and is scaled by the track's
 volume and the master volume as that is. A cell without one has the velocity the
 [Replay command set](replay-commands.md) gives it.
+
+5.5.5. A block's name follows §5.3.2. One without a name is shown as `Block #` and its number, the first
+being `Block #0`, and a writer MUST NOT write that text for it.
+
+5.5.6. Two blocks MAY have the same name. A name is for display: whatever refers to a block MUST do so by
+its number.
 
 ### 5.6 `INST` — an instrument
 
@@ -621,7 +630,8 @@ be given another.
 
 9.1. What an importer carries over: every field the tables above give an MMD name to, the blocks with their
 names and command pages, the sequences and sections, and the instruments with their names, samples and
-synthetic payloads. Text is converted from ISO 8859-1. The song MUST play the same.
+synthetic payloads. Text is converted from ISO 8859-1, and the name of a block or a sequence is brought
+to §5.3.2. The song MUST play the same.
 
 - `MMD0` and `MMD1` have one unnamed sequence and no sections, and give one sequence.
 - An MMD loop comes from the instrument header, in words of two frames, or from the extension, in

@@ -13,7 +13,9 @@ cargo run --features gui,audio --bin rocktamed -- song.med
 The module is optional: without one the editor starts a new song. Names are edited where they are shown: the song's at the top of the left panel, the play
 sequences' and the annotation in the sections under it, a block's beside its number, and an
 instrument's in the instrument window. `MMD0` has nowhere to keep a block name, and `MMD0` and
-`MMD1` none for a sequence name, so those fields are not shown there. The toolbar has *new*,
+`MMD1` none for a sequence name, so those fields are shown there only once the song is saved as an
+`.rmed`. A block's name is one line of up to 64 characters, and *Block #3* until it has one; the block
+list shows it, and the play order when the pointer is on an entry. The toolbar has *new*,
 *open…*, *recent* (the last five songs opened or saved) and *save as…*. A new song has no file
 until it is saved, so its first *save* asks where to put it. Opening or starting a song keeps the
 loaded plugin and the MIDI input, and with unsaved edits it asks once, on the status line, before

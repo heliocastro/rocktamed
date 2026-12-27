@@ -30,8 +30,8 @@ const MAX_CONTENT: usize = 2 << 30;
 /// the most cells all its blocks may come to.
 const MAX_TRACKS: usize = 64;
 const MAX_CELLS: usize = 1 << 26;
-/// The longest a track's name may be, in characters (§5.3.2).
-pub const TRACK_NAME: usize = 64;
+/// The longest the name of a track, a block or a play sequence may be, in characters (§5.3.2).
+pub const NAME: usize = 64;
 /// The identifier of a licence whose text is in the song (§5.1).
 pub const CUSTOM: &str = "Custom";
 
@@ -286,13 +286,13 @@ pub struct Rmed {
     pub warnings: Vec<String>,
 }
 
-/// A track's name as it may be written: one line, no longer than [`TRACK_NAME`], and none at all
-/// for one of white space (§5.3.2).
-pub fn track_name(text: &str) -> Option<String> {
+/// The name of a track, a block or a play sequence as it may be written: one line, no longer than
+/// [`NAME`], and none at all for one of white space (§5.3.2).
+pub fn short_name(text: &str) -> Option<String> {
     let name: String = text
         .chars()
         .filter(|c| !c.is_control())
-        .take(TRACK_NAME)
+        .take(NAME)
         .collect();
     (!name.trim().is_empty()).then_some(name)
 }
@@ -646,7 +646,7 @@ fn tracks(module: &Module, extras: &Extras) -> List {
         if let Some(color) = extras.colors.get(&track) {
             entry.put(4, color);
         }
-        if let Some(name) = extras.track_names.get(&track).and_then(|n| track_name(n)) {
+        if let Some(name) = extras.track_names.get(&track).and_then(|n| short_name(n)) {
             entry.text(5, &name);
         }
         if !entry.0.is_empty() {
@@ -662,7 +662,8 @@ fn sequences(module: &Module) -> List {
     let mut list = List::default();
     for seq in &module.song.sequences {
         list.list(1, |l| {
-            l.text(1, &seq.name).u16s(2, &seq.blocks);
+            l.text(1, &short_name(&seq.name).unwrap_or_default())
+                .u16s(2, &seq.blocks);
         });
     }
     if !module.song.sections.is_empty() {
@@ -689,7 +690,7 @@ fn pattern(block: &Block) -> Result<List> {
         return Err(Error::TooBig(format!("a block of {tracks} tracks")));
     }
     let mut list = List::default();
-    list.text(1, &block.name)
+    list.text(1, &short_name(&block.name).unwrap_or_default())
         .u16(2, tracks as u16)
         .u32(3, lines as u32);
     if block.notes.iter().any(|n| !n.is_empty()) {
@@ -1369,7 +1370,7 @@ fn read_tracks(data: &[u8], module: &mut Module, extras: &mut Extras) -> Result<
         if let Some(color) = f.fixed::<3>(4)? {
             extras.colors.insert(track, color);
         }
-        if let Some(name) = f.text(5)?.and_then(|n| track_name(&n)) {
+        if let Some(name) = f.text(5)?.and_then(|n| short_name(&n)) {
             extras.track_names.insert(track, name);
         }
     }
@@ -1381,7 +1382,7 @@ fn read_sequences(data: &[u8], module: &mut Module) -> Result<()> {
     for seq in f.all(1) {
         let f = Fields::new("a play sequence", seq, &[1, 2], &[])?;
         module.song.sequences.push(PlaySeq {
-            name: f.text(1)?.unwrap_or_default(),
+            name: f.text(1)?.and_then(|n| short_name(&n)).unwrap_or_default(),
             blocks: f.u16s(2),
         });
     }
@@ -1408,7 +1409,7 @@ fn read_pattern(id: u32, data: &[u8], cells: &mut usize) -> Result<Block> {
         return Err(Error::TooBig("the blocks".into()));
     }
     let mut block = Block::new(tracks as u16, lines as u16);
-    block.name = f.text(1)?.unwrap_or_default();
+    block.name = f.text(1)?.and_then(|n| short_name(&n)).unwrap_or_default();
     let at = |cell: usize, size: usize, byte: usize| {
         ((cell % tracks) * size + byte) * lines + cell / tracks
     };
@@ -2042,10 +2043,18 @@ mod tests {
     }
 
     #[test]
-    fn track_names_are_one_short_line() {
-        assert_eq!(track_name("Bass\n\t1").as_deref(), Some("Bass1"));
-        assert_eq!(track_name(&"é".repeat(80)).unwrap().chars().count(), 64);
-        assert_eq!(track_name("  "), None);
+    fn names_are_one_short_line() {
+        let mut module = Module::new_song().unwrap();
+        module.blocks[0].name = "Verse\n".to_string() + &"é".repeat(80);
+        module.song.sequences[0].name = " \t".into();
+        let file = write(&module, &Extras::default()).unwrap();
+        let back = read(&file).unwrap().module;
+        assert_eq!(back.blocks[0].name, "Verse".to_string() + &"é".repeat(59));
+        assert_eq!(back.song.sequences[0].name, "");
+
+        assert_eq!(short_name("Bass\n\t1").as_deref(), Some("Bass1"));
+        assert_eq!(short_name(&"é".repeat(80)).unwrap().chars().count(), 64);
+        assert_eq!(short_name("  "), None);
     }
 
     #[test]
