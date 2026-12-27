@@ -16,6 +16,7 @@ use std::sync::Arc;
 use midir::{MidiInput, MidiInputConnection};
 use rocktamed::ump::Packet;
 
+use crate::midiout::OWN;
 use crate::transport::Live;
 
 /// An open input. Dropped, it closes.
@@ -68,6 +69,9 @@ impl Keyboard {
                     .ports()
                     .iter()
                     .filter_map(|p| input.port_name(p).ok())
+                    // Not our own, which would play what it is played. ALSA puts the client's
+                    // name in front.
+                    .filter(|n| n != OWN && !n.starts_with(&format!("{OWN}:")))
                     .collect()
             })
             .unwrap_or_default();

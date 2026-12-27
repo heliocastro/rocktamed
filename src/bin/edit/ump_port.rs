@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use coremidi::{
     Client, Destination, Destinations, Endpoint, EventBuffer, OutputPort, Properties, Protocol,
+    VirtualSource,
 };
 #[cfg(feature = "midi-input")]
 use coremidi::{InputPortWithContext, Sources};
@@ -34,9 +35,14 @@ fn takes_midi2(endpoint: &Endpoint) -> bool {
         .is_ok_and(|id| Protocol::from(id) == Protocol::Midi20)
 }
 
+/// Where packets go: to a destination there is, or out of a source of our own.
+enum Target {
+    Destination(OutputPort, Destination),
+    Source(VirtualSource),
+}
+
 pub struct Output {
-    port: OutputPort,
-    destination: Destination,
+    target: Target,
     /// One per group.
     upgrades: [Upgrade; 16],
 }
@@ -48,25 +54,39 @@ pub fn open(name: &str) -> Option<Output> {
         .find(|d| d.display_name().as_deref() == Some(name))
         .filter(|d| takes_midi2(d))?;
     Some(Output {
-        port: client()?.output_port("rocktamed-out").ok()?,
-        destination,
+        target: Target::Destination(client()?.output_port("rocktamed-out").ok()?, destination),
+        upgrades: Default::default(),
+    })
+}
+
+/// A new source called `name`, for other programs to listen to. It speaks MIDI 2.0, and CoreMIDI
+/// translates for a program that listens in MIDI 1.0.
+pub fn publish(name: &str) -> Option<Output> {
+    /// What other programs know the port by from one run to the next, "ROCK". A second Rocktamed
+    /// cannot have it too, and keeps the one the system gave.
+    const ID: i32 = 0x524F_434B;
+    let source = client()?.virtual_source(name).ok()?;
+    let _ = source.set_property_integer("uniqueID", ID);
+    source
+        .set_property_integer("protocol", i32::from(Protocol::Midi20))
+        .ok()?;
+    Some(Output {
+        target: Target::Source(source),
         upgrades: Default::default(),
     })
 }
 
 impl Output {
     pub fn send(&mut self, message: &Message) {
-        let Output {
-            port,
-            destination,
-            upgrades,
-        } = self;
+        let Output { target, upgrades } = self;
+        let target = &*target;
         let group = message.route.group & 0x0F;
         let send = |protocol, words: &[u32]| {
-            let _ = port.send(
-                destination,
-                EventBuffer::new(protocol).with_packet(0, words),
-            );
+            let events = EventBuffer::new(protocol).with_packet(0, words);
+            let _ = match target {
+                Target::Destination(port, destination) => port.send(destination, events),
+                Target::Source(source) => source.received(events),
+            };
         };
         // MIDI 1.0 asked for: its own bytes, in the packet type UMP has for them.
         let old = |bytes: &[u8]| {

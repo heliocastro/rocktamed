@@ -674,6 +674,8 @@ through `midir` in MIDI 1.0 as before; so is every port on Linux and Windows.
 - *In:* 16-bit velocities, one note's bend and controllers, and 32-bit values cross to the audio thread
   whole. A device that takes MIDI 2.0 is sent them; plugins and MIDI 1.0 devices are sent the MIDI 1.0 that says
   the same, and SoundFonts and samples play the 7-bit velocity. Recording into a block keeps 7 bits, until Phase 8 step 5.
+- *A port of our own*, *Rocktamed*, is up while the editor runs (macOS and Linux), for programs that
+  only listen to inputs, such as Virtual FM-1.
 - *Dependency:* `coremidi` 0.9.2 (MIT), named directly because `midir` hides it. It was already
   built.
 - *Tested on virtual ports only*, of both protocols, end to end: no MIDI 2.0 device is at hand. A note's

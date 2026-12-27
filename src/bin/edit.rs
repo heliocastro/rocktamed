@@ -211,6 +211,9 @@ fn main() -> eframe::Result {
             #[cfg(not(feature = "midi-input"))]
             let _ = cc;
             editor.restore(settings::path());
+            // Up from the start, for other programs to find.
+            #[cfg(all(feature = "midi-output", unix))]
+            editor.port(midiout::OWN);
             Ok(Box::new(editor))
         }),
     )

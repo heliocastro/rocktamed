@@ -24,6 +24,10 @@ use rocktamed::ump::{as_midi1, Packet};
 /// Messages a port's queue holds between the audio thread and the port's thread.
 const QUEUE: usize = 1024;
 
+/// The port Rocktamed itself puts up, for programs that listen to one and have none of their own.
+/// Windows has no such ports.
+pub const OWN: &str = "Rocktamed";
+
 /// Where on a port a message goes, besides its channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Route {
@@ -95,6 +99,10 @@ pub struct Port {
 
 impl Port {
     pub fn open(name: &str) -> Result<Self, String> {
+        #[cfg(unix)]
+        if name == OWN {
+            return Self::publish(name);
+        }
         #[cfg(target_os = "macos")]
         if let Some(output) = crate::ump_port::open(name) {
             return Ok(Self::run(Wire::Midi2(Box::new(output)), true));
@@ -108,6 +116,22 @@ impl Port {
         let connection = output
             .connect(&port, "rocktamed-out")
             .map_err(|e| e.to_string())?;
+        Ok(Self::run(Wire::Midi1(connection), false))
+    }
+
+    /// Put up a port called `name`. It is there until the last sender is dropped.
+    #[cfg(target_os = "macos")]
+    fn publish(name: &str) -> Result<Self, String> {
+        crate::ump_port::publish(name)
+            .map(|output| Self::run(Wire::Midi2(Box::new(output)), true))
+            .ok_or_else(|| "CoreMIDI refused it".into())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn publish(name: &str) -> Result<Self, String> {
+        use midir::os::unix::VirtualOutput;
+        let output = MidiOutput::new(OWN).map_err(|e| e.to_string())?;
+        let connection = output.create_virtual(name).map_err(|e| e.to_string())?;
         Ok(Self::run(Wire::Midi1(connection), false))
     }
 
@@ -264,6 +288,62 @@ mod tests {
                 })
             })
             .expect("the virtual port is listed")
+    }
+
+    /// A port of our own, heard by a program that listens in MIDI 1.0 and, on macOS, by one that
+    /// listens in MIDI 2.0.
+    #[cfg(unix)]
+    #[test]
+    fn a_port_of_our_own_is_heard_in_either_protocol() {
+        let name = format!("rocktamed-test-own-{}", std::process::id());
+        let port = Port::publish(&name).unwrap();
+        let (got, received) = std::sync::mpsc::channel();
+        let _listening = (0..50)
+            .find_map(|_| {
+                let input = midir::MidiInput::new("rocktamed-test").unwrap();
+                let found = input
+                    .ports()
+                    .into_iter()
+                    .find(|p| input.port_name(p).is_ok_and(|n| n.contains(&name)));
+                let Some(found) = found else {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    return None;
+                };
+                let got = got.clone();
+                let heard = move |_, message: &[u8], _: &mut ()| {
+                    let _ = got.send(message.to_vec());
+                };
+                input.connect(&found, "in", heard, ()).ok()
+            })
+            .expect("the port is listed");
+        #[cfg(all(target_os = "macos", feature = "midi-input"))]
+        let (_input, packets) = {
+            let (got, packets) = std::sync::mpsc::channel();
+            let input = crate::ump_port::listen(&name, move |packet| {
+                let _ = got.send(packet.pair());
+            });
+            (input.expect("it speaks MIDI 2.0"), packets)
+        };
+        port.patch(Route::default(), 1, Some(3), 9);
+        port.send(Route::default(), &[0x91, 64, 100]);
+        // A driver may join messages; the bytes are what counts.
+        let mut bytes = Vec::new();
+        while bytes.len() < 11 {
+            match received.recv_timeout(std::time::Duration::from_secs(2)) {
+                Ok(message) => bytes.extend(message),
+                Err(_) => break,
+            }
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(bytes, [0xB1, 0, 3, 0xB1, 32, 0, 0xC1, 9, 0x91, 64, 100]);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(bytes, [0xB1, 0, 3, 0xC1, 9, 0x91, 64, 100]);
+        #[cfg(all(target_os = "macos", feature = "midi-input"))]
+        {
+            let wait = std::time::Duration::from_secs(2);
+            assert_eq!(packets.recv_timeout(wait), Ok([0x40C1_0001, 0x0900_0300]));
+            assert_eq!(packets.recv_timeout(wait), Ok([0x4091_4000, 0xC924_0000]));
+        }
     }
 
     /// The same end to end with a virtual destination that takes MIDI 2.0: MIDI 2.0 packets
