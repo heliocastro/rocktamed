@@ -21,6 +21,13 @@ pub trait MidiSink {
     /// output frames from the start of playback.
     fn event(&mut self, frame: u64, message: &[u8]);
 
+    /// A message a MIDI 2.0 keyboard sent, whole, for a sink that takes MIDI 2.0. Any other is
+    /// given the MIDI 1.0 messages that say the same, which is the default. The song's own stream
+    /// never comes this way: it is MIDI 1.0.
+    fn packet(&mut self, frame: u64, packet: &crate::ump::Packet) {
+        crate::ump::as_midi1(packet, |message| self.event(frame, message));
+    }
+
     /// A note for instrument `slot` (0-based), which plays through a SoundFont of its own rather
     /// than MIDI (see [`crate::replay::Player::set_font_slots`]). Not part of the MIDI stream:
     /// a sink that is a cable ignores it, which is the default.
@@ -64,6 +71,11 @@ pub fn render(player: &mut crate::replay::Player, out: &mut [f32], voices: &mut 
         fn event(&mut self, frame: u64, message: &[u8]) {
             for voice in self.0.iter_mut() {
                 voice.event(frame, message);
+            }
+        }
+        fn packet(&mut self, frame: u64, packet: &crate::ump::Packet) {
+            for voice in self.0.iter_mut() {
+                voice.packet(frame, packet);
             }
         }
         fn slot_event(&mut self, frame: u64, slot: u8, message: &[u8]) {

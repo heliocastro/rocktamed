@@ -11,17 +11,66 @@
 //! message rather than make the audio thread wait. Messages go out as the player makes them,
 //! which is ahead of the audio of the same piece by the output's latency; midir has no timestamps
 //! to schedule them with.
+//!
+//! A port that takes MIDI 2.0 is sent MIDI 2.0, put together from the player's MIDI 1.0 by
+//! [`rocktamed::ump::Upgrade`]; any other is sent MIDI 1.0. Only macOS tells the two apart here.
 
 use std::sync::mpsc::{sync_channel, SyncSender};
 
 use midir::MidiOutput;
 use rocktamed::midi::{MidiSink, Voice};
+use rocktamed::ump::{as_midi1, Packet};
 
 /// Messages a port's queue holds between the audio thread and the port's thread.
 const QUEUE: usize = 1024;
 
-/// One channel message: its bytes and how many of them there are.
-pub type Message = ([u8; 3], u8);
+/// Where on a port a message goes, besides its channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Route {
+    /// 0 to 15. MIDI 1.0 has none.
+    pub group: u8,
+    /// MIDI 1.0 even where MIDI 2.0 is taken.
+    pub midi1: bool,
+}
+
+/// One channel message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Message {
+    pub route: Route,
+    pub body: Body,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Body {
+    /// MIDI 1.0: its bytes and how many of them there are.
+    Bytes([u8; 3], u8),
+    /// MIDI 2.0, from a keyboard that speaks it.
+    Packet([u32; 2]),
+}
+
+/// The way out of an open port.
+enum Wire {
+    Midi1(midir::MidiOutputConnection),
+    #[cfg(target_os = "macos")]
+    Midi2(Box<crate::ump_port::Output>),
+}
+
+impl Wire {
+    fn send(&mut self, message: &Message) {
+        match self {
+            Wire::Midi1(connection) => match message.body {
+                Body::Bytes(bytes, len) => {
+                    let _ = connection.send(&bytes[..len as usize]);
+                }
+                Body::Packet(words) => as_midi1(&Packet::voice(words), |bytes| {
+                    let _ = connection.send(bytes);
+                }),
+            },
+            #[cfg(target_os = "macos")]
+            Wire::Midi2(output) => output.send(message),
+        }
+    }
+}
 
 /// The output ports there are now. Devices come and go, so the picker asks again when opened.
 pub fn ports() -> Vec<String> {
@@ -40,27 +89,36 @@ pub fn ports() -> Vec<String> {
 /// sender ends the thread and closes the port.
 pub struct Port {
     queue: SyncSender<Message>,
+    /// Whether it takes MIDI 2.0.
+    pub midi2: bool,
 }
 
 impl Port {
     pub fn open(name: &str) -> Result<Self, String> {
+        #[cfg(target_os = "macos")]
+        if let Some(output) = crate::ump_port::open(name) {
+            return Ok(Self::run(Wire::Midi2(Box::new(output)), true));
+        }
         let output = MidiOutput::new("rocktamed").map_err(|e| e.to_string())?;
         let port = output
             .ports()
             .into_iter()
             .find(|p| output.port_name(p).is_ok_and(|n| n == name))
             .ok_or_else(|| format!("{name} is not there"))?;
-        let mut connection = output
+        let connection = output
             .connect(&port, "rocktamed-out")
             .map_err(|e| e.to_string())?;
+        Ok(Self::run(Wire::Midi1(connection), false))
+    }
+
+    fn run(mut wire: Wire, midi2: bool) -> Self {
         let (queue, messages) = sync_channel::<Message>(QUEUE);
         std::thread::spawn(move || {
-            for (bytes, len) in messages {
-                let _ = connection.send(&bytes[..len as usize]);
+            for message in messages {
+                wire.send(&message);
             }
-            connection.close();
         });
-        Ok(Port { queue })
+        Port { queue, midi2 }
     }
 
     /// What the audio thread is given to queue messages with.
@@ -69,26 +127,29 @@ impl Port {
     }
 
     /// Send a message now, from the editor rather than the player: a patch picked, or silence.
-    pub fn send(&self, message: &[u8]) {
-        queue(&self.queue, message);
+    pub fn send(&self, route: Route, message: &[u8]) {
+        queue(&self.queue, route, message);
     }
 
     /// The bank select and program change that put `channel` (0-15) on a patch: the bank only
     /// when one is set, since MED sends none and most devices keep their own.
-    pub fn patch(&self, channel: u8, bank: Option<u8>, program: u8) {
+    pub fn patch(&self, route: Route, channel: u8, bank: Option<u8>, program: u8) {
         if let Some(bank) = bank {
-            self.send(&[0xB0 | channel, 0, bank & 0x7F]);
+            self.send(route, &[0xB0 | channel, 0, bank & 0x7F]);
         }
-        self.send(&[0xC0 | channel, program & 0x7F]);
+        self.send(route, &[0xC0 | channel, program & 0x7F]);
     }
 }
 
 /// A message into a queue, dropped if the queue is full or its thread is gone.
-fn queue(queue: &SyncSender<Message>, message: &[u8]) {
+fn queue(queue: &SyncSender<Message>, route: Route, message: &[u8]) {
     let mut bytes = [0u8; 3];
     let len = message.len().min(3);
     bytes[..len].copy_from_slice(&message[..len]);
-    let _ = queue.try_send((bytes, len as u8));
+    let _ = queue.try_send(Message {
+        route,
+        body: Body::Bytes(bytes, len as u8),
+    });
 }
 
 /// What the audio thread holds for one port: the channels routed to it, the bank each takes its
@@ -97,6 +158,7 @@ fn queue(queue: &SyncSender<Message>, message: &[u8]) {
 pub struct Device {
     pub channels: u16,
     pub banks: [Option<u8>; 16],
+    pub routes: [Route; 16],
     pub queue: SyncSender<Message>,
 }
 
@@ -106,8 +168,9 @@ impl Device {
     /// what it no longer runs.
     pub fn silence(&self) {
         for channel in (0..16u8).filter(|c| self.channels >> c & 1 != 0) {
-            queue(&self.queue, &[0xB0 | channel, 123, 0]);
-            queue(&self.queue, &[0xB0 | channel, 120, 0]);
+            let route = self.routes[channel as usize];
+            queue(&self.queue, route, &[0xB0 | channel, 123, 0]);
+            queue(&self.queue, route, &[0xB0 | channel, 120, 0]);
         }
     }
 }
@@ -123,12 +186,30 @@ impl MidiSink for Device {
             return;
         }
         let channel = status & 0x0F;
+        let route = self.routes[channel as usize];
         if status & 0xF0 == 0xC0 {
             if let Some(bank) = self.banks[channel as usize] {
-                queue(&self.queue, &[0xB0 | channel, 0, bank & 0x7F]);
+                queue(&self.queue, route, &[0xB0 | channel, 0, bank & 0x7F]);
             }
         }
-        queue(&self.queue, message);
+        queue(&self.queue, route, message);
+    }
+
+    fn packet(&mut self, _frame: u64, packet: &Packet) {
+        let [mut first, mut second] = packet.pair();
+        let channel = (first >> 16) as usize & 0x0F;
+        if self.channels >> channel & 1 == 0 {
+            return;
+        }
+        // A program without a bank takes the instrument's, as one from the song does.
+        if let (0xC, 0, Some(bank)) = (first >> 20 & 0x0F, first & 1, self.banks[channel]) {
+            first |= 1;
+            second = second & 0xFF00_0000 | (bank as u32 & 0x7F) << 8;
+        }
+        let _ = self.queue.try_send(Message {
+            route: self.routes[channel],
+            body: Body::Packet([first, second]),
+        });
     }
 }
 
@@ -151,6 +232,7 @@ mod tests {
         let mut device = Device {
             channels: 1 << 2,
             banks,
+            routes: Default::default(),
             queue,
         };
         device.event(0, &[0x92, 60, 100]);
@@ -159,13 +241,90 @@ mod tests {
         device.event(0, &[0xF0, 1, 2]);
         let got: Vec<Vec<u8>> = sent
             .try_iter()
-            .map(|(b, n): Message| b[..n as usize].to_vec())
+            .map(|message: Message| match message.body {
+                Body::Bytes(b, n) => b[..n as usize].to_vec(),
+                Body::Packet(words) => panic!("{words:08X?}"),
+            })
             .collect();
         assert_eq!(
             got,
             [vec![0x92, 60, 100], vec![0xB2, 0, 5], vec![0xC2, 7]],
             "channel 3's note, then bank 5 and program 7; not channel 4, not a system message"
         );
+    }
+
+    /// Open a port just made: the system takes a moment to list it.
+    #[cfg(unix)]
+    fn open(name: &str) -> Port {
+        (0..50)
+            .find_map(|_| {
+                Port::open(name).ok().or_else(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    None
+                })
+            })
+            .expect("the virtual port is listed")
+    }
+
+    /// The same end to end with a virtual destination that takes MIDI 2.0: MIDI 2.0 packets
+    /// arrive, on the group asked for, the bank in the program change; and what is to go as
+    /// MIDI 1.0 has no more in it than MIDI 1.0 says.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_midi_2_port_is_sent_midi_2() {
+        let name = format!("rocktamed-test-ump-{}", std::process::id());
+        let (got, received) = std::sync::mpsc::channel();
+        let client = coremidi::Client::new("rocktamed-test").unwrap();
+        let _listening = client
+            .virtual_destination_with_protocol(&name, coremidi::Protocol::Midi20, move |list| {
+                for event in list.iter() {
+                    for packet in rocktamed::ump::packets(event.data()) {
+                        let _ = got.send(packet.pair());
+                    }
+                }
+            })
+            .unwrap();
+        let port = open(&name);
+        assert!(port.midi2);
+        let route = Route {
+            group: 2,
+            midi1: false,
+        };
+        port.patch(route, 1, Some(3), 9);
+        port.send(route, &[0x91, 64, 100]);
+        let mut routes = [route; 16];
+        routes[4].midi1 = true;
+        let mut device = Device {
+            channels: 1 << 1 | 1 << 4,
+            banks: [None; 16],
+            routes,
+            queue: port.queue(),
+        };
+        let bend = 0x9000_1234;
+        device.packet(0, &Packet::voice([0x4091_4000, 0x1234_0000]));
+        device.packet(0, &Packet::voice([0x4061_4000, bend]));
+        device.packet(0, &Packet::voice([0x4062_4000, bend])); // not one of its channels
+        device.packet(0, &Packet::voice([0x40E4_0000, bend]));
+        let mut packets = Vec::new();
+        while let Ok(packet) = received.recv_timeout(std::time::Duration::from_secs(2)) {
+            packets.push(packet);
+            if packets.len() == 5 {
+                break;
+            }
+        }
+        assert_eq!(
+            packets[..4],
+            [
+                [0x42C1_0001, 0x0900_0300],
+                [0x4291_4000, 0xC924_0000],
+                [0x4291_4000, 0x1234_0000],
+                [0x4261_4000, bend],
+            ],
+            "{packets:08X?}"
+        );
+        assert_eq!(packets[4][0], 0x42E4_0000);
+        assert_eq!(packets[4][1] >> 18, bend >> 18);
+        assert_ne!(packets[4][1], bend, "14 bits of it went");
     }
 
     /// End to end through the system's MIDI: a virtual input stands for the device, and what the
@@ -186,20 +345,15 @@ mod tests {
                 (),
             )
             .unwrap();
-        // The system takes a moment to list a new port.
-        let port = (0..50)
-            .find_map(|_| {
-                Port::open(&name).ok().or_else(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                    None
-                })
-            })
-            .expect("the virtual port is listed");
-        port.patch(1, Some(3), 9);
-        port.send(&[0x91, 64, 90]);
+        let port = open(&name);
+        assert!(!port.midi2);
+        let route = Route::default();
+        port.patch(route, 1, Some(3), 9);
+        port.send(route, &[0x91, 64, 90]);
         Device {
             channels: 1 << 1,
             banks: [None; 16],
+            routes: Default::default(),
             queue: port.queue(),
         }
         .silence();

@@ -4,22 +4,31 @@
 
 //! MIDI input: a keyboard that plays the current instrument.
 //!
-//! midir calls back on a thread of its own for every message. The callback turns note-ons and
-//! note-offs, on any channel, into [`Live`] notes for the audio thread and ignores everything
-//! else. It never touches the editor: the keys that went down also go on a channel the editor
+//! A keyboard that speaks MIDI 2.0 is listened to in MIDI 2.0 (on macOS), any other in MIDI 1.0,
+//! through midir. Either calls back on a thread of its own for every message. The callback turns
+//! note-ons and note-offs, on any channel, into [`Live`] notes for the audio thread, passes on
+//! what else a channel sends, and ignores system messages. It never touches the editor: the keys that went down also go on a channel the editor
 //! reads each frame, to record them into the block, and the callback only asks for that frame.
 
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
 use midir::{MidiInput, MidiInputConnection};
+use rocktamed::ump::Packet;
 
 use crate::transport::Live;
+
+/// An open input. Dropped, it closes.
+enum Connection {
+    Midi1(#[allow(dead_code)] MidiInputConnection<()>),
+    #[cfg(target_os = "macos")]
+    Midi2(#[allow(dead_code)] crate::ump_port::Input),
+}
 
 #[derive(Default)]
 pub struct Keyboard {
     ports: Vec<String>,
-    connection: Option<(String, MidiInputConnection<()>)>,
+    connection: Option<(String, Connection)>,
     /// Keys that went down, for the editor, and how to wake it to read them.
     keys: Option<Receiver<(u8, u8)>>,
     wake: Option<eframe::egui::Context>,
@@ -46,6 +55,11 @@ impl Keyboard {
         self.connection.as_ref().map(|(name, _)| name.as_str())
     }
 
+    /// Whether the connected keyboard speaks MIDI 2.0.
+    pub fn midi2(&self) -> bool {
+        !matches!(self.connection, None | Some((_, Connection::Midi1(_))))
+    }
+
     /// List the inputs there are now. Devices come and go, so the picker asks again when opened.
     pub fn refresh(&mut self) {
         self.ports = MidiInput::new("rocktamed")
@@ -61,39 +75,54 @@ impl Keyboard {
 
     pub fn connect(&mut self, name: &str, live: Arc<Live>) -> Result<(), String> {
         self.disconnect();
+        let (send, keys) = channel();
+        let wake = self.wake.clone();
+        let pressed = move |key| {
+            // A closed receiver is an editor that went away; nothing to do.
+            let _ = send.send(key);
+            if let Some(ctx) = &wake {
+                ctx.request_repaint();
+            }
+        };
+        #[cfg(target_os = "macos")]
+        {
+            let (live, pressed) = (Arc::clone(&live), pressed.clone());
+            let input = crate::ump_port::listen(name, move |packet| {
+                if let Some(key) = handle_packet(&packet, &live) {
+                    pressed(key);
+                }
+            });
+            if let Some(input) = input {
+                self.connection = Some((name.to_string(), Connection::Midi2(input)));
+                self.keys = Some(keys);
+                return Ok(());
+            }
+        }
         let input = MidiInput::new("rocktamed").map_err(|e| e.to_string())?;
         let port = input
             .ports()
             .into_iter()
             .find(|p| input.port_name(p).is_ok_and(|n| n == name))
             .ok_or_else(|| format!("{name} is gone"))?;
-        let (send, keys) = channel();
-        let wake = self.wake.clone();
         let connection = input
             .connect(
                 &port,
                 "rocktamed-in",
                 move |_, message, _| {
                     if let Some(key) = handle(message, &live) {
-                        // A closed receiver is an editor that went away; nothing to do.
-                        let _ = send.send(key);
-                        if let Some(ctx) = &wake {
-                            ctx.request_repaint();
-                        }
+                        pressed(key);
                     }
                 },
                 (),
             )
             .map_err(|e| e.to_string())?;
-        self.connection = Some((name.to_string(), connection));
+        self.connection = Some((name.to_string(), Connection::Midi1(connection)));
         self.keys = Some(keys);
         Ok(())
     }
 
     pub fn disconnect(&mut self) {
-        if let Some((_, connection)) = self.connection.take() {
-            connection.close();
-        }
+        self.connection = None;
     }
 }
 
@@ -120,9 +149,89 @@ fn handle(message: &[u8], live: &Live) -> Option<(u8, u8)> {
     }
 }
 
+/// The same for a packet from a MIDI 2.0 keyboard. A velocity of zero is a note-on there, as soft
+/// as they come.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn handle_packet(packet: &Packet, live: &Live) -> Option<(u8, u8)> {
+    if packet.kind() != 4 {
+        return None;
+    }
+    let words = packet.pair();
+    let [_, status, key, _] = words[0].to_be_bytes();
+    let (key, fine) = (key & 0x7F, ((words[1] >> 16) as u16).max(1));
+    match status & 0xF0 {
+        0x90 => {
+            let velocity = ((fine >> 9) as u8).max(1);
+            live.note_on_fine(key, velocity, fine);
+            Some((key, velocity))
+        }
+        0x80 => {
+            live.note_off_fine(key, fine);
+            None
+        }
+        _ => {
+            live.packet(words);
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A virtual source that speaks MIDI 2.0 stands for the keyboard: its 16-bit velocity and one
+    /// note's bend get through whole. One that speaks MIDI 1.0 is heard as it always was.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_keyboard_is_heard_in_the_protocol_it_speaks() {
+        use coremidi::{EventBuffer, PacketBuffer, Protocol};
+        let client = coremidi::Client::new("rocktamed-test").unwrap();
+        for midi2 in [true, false] {
+            let name = format!("rocktamed-test-keys-{midi2}-{}", std::process::id());
+            let source = client.virtual_source(&name).unwrap();
+            if midi2 {
+                source.set_property_integer("protocol", 2).unwrap();
+            }
+            let live = Arc::new(Live::default());
+            let mut keyboard = Keyboard::default();
+            // The system takes a moment to list a new port, and to know what it speaks.
+            for _ in 0..50 {
+                if keyboard.connect(&name, Arc::clone(&live)).is_ok() && keyboard.midi2() == midi2 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(keyboard.connected(), Some(name.as_str()));
+            assert_eq!(keyboard.midi2(), midi2);
+            let bend = [0x4060_4000, 0x9000_1234];
+            if midi2 {
+                for words in [[0x4090_4000, 0x1234_0000], bend] {
+                    let events = EventBuffer::new(Protocol::Midi20).with_packet(0, &words);
+                    source.received(&events).unwrap();
+                }
+            } else {
+                source
+                    .received(&PacketBuffer::new(0, &[0x90, 64, 9]))
+                    .unwrap();
+            }
+            let next = || {
+                (0..100).find_map(|_| {
+                    live.pop().or_else(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        None
+                    })
+                })
+            };
+            let key = next().expect("the note gets through");
+            let fine = if midi2 { 0x1234 } else { 0 };
+            assert_eq!((key.key, key.velocity, key.fine), (64, 9, fine));
+            if midi2 {
+                assert_eq!(next().and_then(|k| k.packet), Some(bend));
+            }
+            assert_eq!(keyboard.keys(), [(64, 9)]);
+        }
+    }
 
     #[test]
     fn note_ons_and_offs_on_any_channel_become_live_notes() {

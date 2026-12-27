@@ -21,6 +21,14 @@ oxisynth = { version = "0.1", features = ["sf3"], optional = true }
 rfd = { version = "0.17.2", optional = true }
 vst3-host = { version = "0.9.0", default-features = false, optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+coremidi = { version = "0.9.2", optional = true }
+
+# coremidi gives a virtual destination's callback a reference to nothing, of no size, which a
+# debug build's null check aborts on. Only the tests make one.
+[profile.dev.package.coremidi]
+debug-assertions = false
+
 [features]
 # Audio output is optional: the replay core, its tests and the offline renderer need no device
 # and no dependency. See PLAN.md, Phase 4.
@@ -47,8 +55,9 @@ snapshot = ["gui", "audio", "sf2", "midi-output", "dep:egui_kittest"]
 # but not reach a device on the same machine surprised the first person to look for one.
 midi-input = ["dep:midir", "midi-output"]
 # MIDI instruments played by a device on a MIDI output port, through midir (MIT), as the MIDI
-# keyboard comes in. See PLAN.md, Phase 7.
-midi-output = ["audio", "dep:midir"]
+# keyboard comes in. See PLAN.md, Phase 7. On macOS, ports that take MIDI 2.0 are reached through
+# coremidi (MIT), which midir brings anyway. See PLAN.md, MIDI 2.0.
+midi-output = ["audio", "dep:midir", "dep:coremidi"]
 # VST3 instruments for MIDI slots, with vst3-host (MIT), which keeps VST3's COM behind a safe
 # API. See PLAN.md, Phase 6.
 vst3 = ["dep:vst3-host"]

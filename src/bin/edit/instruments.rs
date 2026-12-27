@@ -1233,11 +1233,22 @@ impl Editor {
             self.set_dest(slot, Some(Dest::Device { port: name, bank }));
             return;
         }
-        if !port.is_empty() && self.port(port).is_none() {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!("{port} is not there: plug it in, or pick another"),
-            );
+        let route = self.midi_route(slot);
+        if !port.is_empty() {
+            match self.port(port).map(|p| p.midi2) {
+                None => {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!("{port} is not there: plug it in, or pick another"),
+                    );
+                }
+                Some(true) if !route.midi1 => {
+                    ui.weak(format!("MIDI 2.0, group {}", route.group + 1));
+                }
+                Some(_) => {
+                    ui.weak("MIDI 1.0");
+                }
+            }
         }
         let mut selected = bank.is_some();
         let mut value = bank.unwrap_or(0);
@@ -1278,7 +1289,7 @@ impl Editor {
         {
             let bank = selected.then_some(value);
             if let Some(device) = self.port(port) {
-                device.patch(channel - 1, bank, (preset - 1) as u8);
+                device.patch(route, channel - 1, bank, (preset - 1) as u8);
             }
         }
         ui.label(

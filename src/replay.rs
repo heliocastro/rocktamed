@@ -25,6 +25,8 @@ pub const JAM_VOICES: usize = 8;
 
 /// The length that marks a queued MIDI message as a dump, by number, rather than bytes.
 const DUMP: u8 = 0xFF;
+/// And one that is a MIDI 2.0 packet: its two words, big-endian.
+const PACKET: u8 = 0xFE;
 
 /// Semitones a live note on a MIDI instrument is raised by, on top of MED's own numbering, which
 /// sends a note as its number less one (C-3 as key 24). With the editor's C-3 on key 48, this
@@ -630,6 +632,11 @@ enum Advance {
     Stop,
 }
 
+/// A packet's two words as an [`Outbox`] keeps them.
+fn pair([first, second]: [u32; 2]) -> [u8; 8] {
+    ((first as u64) << 32 | second as u64).to_be_bytes()
+}
+
 /// A fixed-capacity FIFO of messages, for the audio thread to fill without allocating.
 struct Outbox<T: Copy + Default> {
     items: [T; OUTBOX],
@@ -738,7 +745,7 @@ pub struct Player {
     bends: [u16; 16],
     controllers: [u8; 16],
     /// MIDI messages made during the current flush, handed to the sink at its end.
-    midi_out: Outbox<(u64, [u8; 3], u8)>,
+    midi_out: Outbox<(u64, [u8; 8], u8)>,
     /// Slots played by a SoundFont of their own, one bit each (slot 0 is bit 0), and the notes
     /// made for them during the current flush: frame, slot, message.
     font_slots: u64,
@@ -746,7 +753,7 @@ pub struct Player {
     /// Note-ons made during the current tick. `Player_midi` queues them at `0x158(a6)` and sends
     /// them only after every track has been triggered (`0x1440`), so a tick's releases and program
     /// changes all reach the wire before any of its notes.
-    midi_queue: Outbox<(u64, [u8; 3], u8)>,
+    midi_queue: Outbox<(u64, [u8; 8], u8)>,
     /// Output frames rendered so far, and the frame the tick being run belongs to.
     frames_done: u64,
     now: u64,
@@ -1213,6 +1220,13 @@ impl Player {
     /// so the bottom of a keyboard is its lowest note rather than silence. A MIDI instrument plays
     /// it an octave up (see [`JAM_MIDI_LIFT`]), and drops only a key past MIDI's 0-127.
     pub fn jam_on(&mut self, key: u8, note: i16, slot: u8, velocity: u8) {
+        self.jam_on_fine(key, note, slot, velocity, 0);
+    }
+
+    /// [`Player::jam_on`] from a MIDI 2.0 keyboard: `fine` is the velocity in 16 bits, 0 when
+    /// there is none. A MIDI instrument sends it on, scaled as the 7-bit one is; the others play
+    /// the 7-bit one.
+    pub fn jam_on_fine(&mut self, key: u8, note: i16, slot: u8, velocity: u8, fine: u16) {
         if slot == 0 {
             return;
         }
@@ -1243,6 +1257,15 @@ impl Player {
             self.channels[voice].instrument = slot;
             self.channels[voice].volume = volume;
             self.midi_note_on(voice, slot, instrument, note + JAM_MIDI_LIFT + transposes);
+            let sent = self.midi_queue.len;
+            if fine != 0 && sent != 0 {
+                let (_, bytes, _) = self.midi_queue.items[sent - 1];
+                let scale =
+                    instrument.volume.min(MAX_VOLUME) as u64 * self.volume_scale(voice) as u64;
+                let fine = (fine as u64 * scale / (64 * 256)).clamp(1, 0xFFFF) as u32;
+                let first = u32::from_be_bytes([0x40, bytes[0], bytes[1], 0]);
+                Self::say_finer(&mut self.midi_queue, [first, fine << 16]);
+            }
             // Straight out, rather than at the end of a tick that a stopped song never ends.
             self.midi_out.append(&mut self.midi_queue);
             return;
@@ -1319,21 +1342,85 @@ impl Player {
     }
 
     pub fn jam_off(&mut self, key: u8) {
+        self.jam_off_fine(key, 0);
+    }
+
+    /// [`Player::jam_off`] with the 16-bit velocity a MIDI 2.0 keyboard let the key go at, 0 when
+    /// there is none.
+    pub fn jam_off_fine(&mut self, key: u8, release: u16) {
         let Some(index) = self.jam_keys.iter().position(|k| *k == Some(key)) else {
             return;
         };
         self.jam_keys[index] = None;
         let voice = self.song_tracks + index;
         self.now = self.frames_done;
+        let sent = self.midi_out.len;
         self.midi_release(voice);
+        if release != 0 && self.midi_out.len > sent {
+            let (_, bytes, _) = self.midi_out.items[sent];
+            let first = u32::from_be_bytes([0x40, 0x80 | bytes[0] & 0x0F, bytes[1], 0]);
+            Self::say_finer(&mut self.midi_out, [first, (release as u32) << 16]);
+        }
         self.channels[voice].playing = false;
     }
 
+    /// Anything a MIDI 2.0 keyboard sends but notes, for instrument `slot` (1-based), as
+    /// [`Player::jam_message`] does for MIDI 1.0: on the instrument's channel, and for a message
+    /// about one key, on the note that key plays. Without such a note it is dropped.
+    pub fn jam_packet(&mut self, slot: u8, words: [u32; 2]) {
+        let Some(slot) = (slot as usize).checked_sub(1) else {
+            return;
+        };
+        let instrument = self.instrument(slot).unwrap_or_default();
+        if !instrument.is_midi() {
+            return;
+        }
+        let [_, status, mut key, last] = words[0].to_be_bytes();
+        let raw = self.midi_bytes.get(slot).copied();
+        let raw = raw.unwrap_or(instrument.midi_channel);
+        let mut channel = (raw & 0x1F).saturating_sub(1) & 0x0F;
+        match status & 0xF0 {
+            // Per-note controllers, bend and management, and poly pressure.
+            0x00 | 0x10 | 0x60 | 0xF0 | 0xA0 => {
+                let Some(index) = self.jam_keys.iter().position(|k| *k == Some(key)) else {
+                    return;
+                };
+                let voice = &self.channels[self.song_tracks + index];
+                if voice.midi_held == 0 || voice.midi_held & 0x80 != 0 {
+                    return;
+                }
+                (key, channel) = (voice.midi_held, voice.midi_channel);
+            }
+            0xC0 => {
+                let preset = (words[1] >> 24) as u16 + 1;
+                self.programs[channel as usize] = preset;
+                if let Some(p) = self.presets.get_mut(slot) {
+                    *p = preset;
+                }
+            }
+            0xE0 => self.bends[channel as usize] = (words[1] >> 18) as u16,
+            0x20..=0x50 | 0xB0 | 0xD0 => {}
+            _ => return,
+        }
+        self.now = self.frames_done;
+        let first = u32::from_be_bytes([0x40, status & 0xF0 | channel, key, last]);
+        self.midi_out
+            .push((self.now, pair([first, words[1]]), PACKET));
+    }
+
     fn send_midi(&mut self, message: &[u8]) {
-        let mut bytes = [0u8; 3];
+        let mut bytes = [0u8; 8];
         let len = message.len().min(3);
         bytes[..len].copy_from_slice(&message[..len]);
         self.midi_out.push((self.now, bytes, len as u8));
+    }
+
+    /// The packet that says in MIDI 2.0 what the last message of `out` does, in its place.
+    fn say_finer(out: &mut Outbox<(u64, [u8; 8], u8)>, words: [u32; 2]) {
+        if let Some((_, bytes, len)) = out.items[..out.len].last_mut() {
+            *bytes = pair(words);
+            *len = PACKET;
+        }
     }
 
     /// Release the MIDI note a track holds, as a note-on with velocity zero — which is what
@@ -1392,7 +1479,7 @@ impl Player {
             held = 0xFF;
         } else {
             self.midi_queue
-                .push((self.now, [0x90 | channel, key, velocity], 3));
+                .push((self.now, [0x90 | channel, key, velocity, 0, 0, 0, 0, 0], 3));
         }
         let ch = &mut self.channels[track];
         ch.midi_held = held;
@@ -1933,7 +2020,8 @@ impl Player {
             0x10 if tick0 => {
                 if (arg as usize) < self.module.midi_dumps.len() {
                     let [high, low] = (arg as u16).to_be_bytes();
-                    self.midi_out.push((self.now, [high, low, 0], DUMP));
+                    self.midi_out
+                        .push((self.now, [high, low, 0, 0, 0, 0, 0, 0], DUMP));
                 }
             }
             0x31..=0x3F if tick0 => self.midi_cmd3x(ch, note.command - 0x31, arg),
@@ -2552,6 +2640,10 @@ impl Player {
                 if let Some(dump) = self.module.midi_dumps.get(index) {
                     sink.event(frame, &dump.data);
                 }
+            } else if len == PACKET {
+                let [a, b] = [0, 4].map(|at| [0, 1, 2, 3].map(|i| bytes[at + i]));
+                let words = [u32::from_be_bytes(a), u32::from_be_bytes(b)];
+                sink.packet(frame, &crate::ump::Packet::voice(words));
             } else {
                 sink.event(frame, &bytes[..len as usize]);
             }
@@ -3820,6 +3912,41 @@ pub(crate) mod tests {
         );
     }
 
+    /// A MIDI 2.0 keyboard's note goes out with its 16-bit velocity, scaled by the volume, and
+    /// what it says of one key goes to the note that key plays.
+    #[test]
+    fn a_midi_2_keyboards_messages_go_out_whole() {
+        #[derive(Default)]
+        struct Packets(Vec<[u32; 2]>);
+        impl MidiSink for Packets {
+            fn event(&mut self, _: u64, _: &[u8]) {}
+            fn packet(&mut self, _: u64, packet: &crate::ump::Packet) {
+                self.0.push(packet.pair());
+            }
+        }
+        let mut p = Player::new(midi_module(), 44_100);
+        p.stop();
+        let mut out = vec![0.0f32; 2 * 512];
+        p.jam_on_fine(60, 37, 1, 9, 0x1234); // the instrument is at full volume
+        p.jam_packet(1, [0x4060_3C00, 0x9000_1234]); // that key's bend
+        p.jam_packet(1, [0x4060_3D00, 0x9000_1234]); // a key not down
+        p.jam_packet(1, [0x40E0_0000, 0x8000_0001]);
+        p.jam_off_fine(60, 0x4321);
+        let mut got = Packets::default();
+        p.render_midi(&mut out, &mut got);
+        assert_eq!(
+            got.0,
+            [
+                [0x4092_3000, 0x1234_0000],
+                [0x4062_3000, 0x9000_1234],
+                [0x40E2_0000, 0x8000_0001],
+                [0x4082_3000, 0x4321_0000],
+            ],
+            "{:08X?}",
+            got.0
+        );
+    }
+
     /// The MIDI module with line 1 of track 0 holding only a command, on the note line 0 left
     /// held, and lines 2 and 3 the same.
     fn with_commands(commands: [(u8, u8); 3]) -> Module {
@@ -4110,7 +4237,11 @@ pub(crate) mod tests {
         // Sent as seven-bit halves, low first.
         send(&mut p, 0x03, 0x00);
         let (_, bytes, _) = p.midi_out[0];
-        assert_eq!(bytes, [0xE2, 0x00, 0x40], "03 00 is the centre, 0x80 << 6");
+        assert_eq!(
+            bytes[..3],
+            [0xE2, 0x00, 0x40],
+            "03 00 is the centre, 0x80 << 6"
+        );
     }
 
     /// An extension entry long enough to carry a long preset replaces the header's preset, even

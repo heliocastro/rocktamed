@@ -323,6 +323,10 @@ slot uses. What is on the other end of the channel is picked in the instrument w
   patch** sends the bank and program at once, so the patch can be heard before a note asks for
   it; the song itself sends the program before the instrument's first note, as OctaMED does.
 
+  A port that takes MIDI 2.0 is sent MIDI 2.0, and any other MIDI 1.0; the window says which, and
+  the group. macOS only: elsewhere every port is MIDI 1.0. The song's values are scaled up, and
+  the bank goes inside the program change.
+
   Several MIDI instruments on one port share it: it is opened once, and carries every channel
   routed to it. The audio thread never calls into CoreMIDI or ALSA: it queues each message for a
   thread of the port's own, and a full queue drops a message rather than make the audio wait.
@@ -553,6 +557,12 @@ the font, not the mapping.
 For a MIDI instrument, the velocity sent is worked out from the scaled volume by the same
 arithmetic as for a note in the song, so a SoundFont plays the key the way the song would. The
 keyboard is read on every MIDI channel.
+
+A keyboard that speaks MIDI 2.0 is read in it, on macOS, and the toolbar says which protocol the
+input speaks. Its 16-bit velocity, and the bend and controllers of a single note, reach a device
+that takes MIDI 2.0 whole. Plugins and MIDI 1.0 devices get the MIDI 1.0 messages that say the
+same, without what MIDI 1.0 cannot say, such as one note's bend. SoundFonts and samples play the
+velocity in 7 bits, and that is what is recorded into a block.
 
 Live notes get voices of their own: eight past the song's tracks (`replay::JAM_VOICES`), so
 playing along never cuts off a note of the song. With the song stopped, the audio stream stays

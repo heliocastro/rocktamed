@@ -2710,6 +2710,7 @@ name = "rocktamed"
 version = "0.0.0"
 dependencies = [
  "clack-host",
+ "coremidi",
  "cpal",
  "eframe",
  "egui_kittest",
