@@ -33,14 +33,13 @@ pub fn song(data: &[u8]) -> Result<Loaded, String> {
     let (module, warnings) = if data.starts_with(b"MMD") {
         (Module::parse(data).map_err(|e| e.to_string())?, Vec::new())
     } else if matches!(data, [b'M', b'E', b'D', 0..=4, ..]) {
-        return Err(format!(
-            "a MED module from before OctaMED (MED{}), which there is no reader for yet",
-            data[3]
-        ));
+        crate::med::read(data, data[3])?
     } else if let Some(read) = crate::protracker::read(data) {
         read
     } else {
-        return Err("not a song in a format this reads: RMED, MMD0 to MMD3, or MOD".into());
+        return Err(
+            "not a song in a format this reads: RMED, MMD0 to MMD3, MED2 to MED4, or MOD".into(),
+        );
     };
     Ok(Loaded {
         module,

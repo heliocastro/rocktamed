@@ -183,7 +183,7 @@ Nothing here affects playback.
 | 1 | `text` | Title | |
 | 2 | `text` | Annotation. Lines end with LF | |
 | 3 | `text` | The program that wrote the file, with its version | |
-| 4 | `text` | The format the song was imported from: `MMD0`–`MMD3` or `MOD` | |
+| 4 | `text` | The format the song was imported from: `MMD0`–`MMD3`, `MED2`–`MED4` or `MOD` | |
 | 5 | `u8[6]` | The imported song's `flags`, `flags2` and `flags3`, the last as a `u32`. A record only: a player MUST NOT read them | |
 | 6 | `list` | Licence, below | none stated |
 

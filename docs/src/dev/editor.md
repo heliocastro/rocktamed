@@ -123,9 +123,15 @@ block.
 
 ## Songs it opens
 
-RMED, `MMD0` to `MMD3`, and MOD: ProTracker's `M.K.` and its relatives of up to 64 channels, and the
+RMED, `MMD0` to `MMD3`, `MED2` to `MED4`, and MOD: ProTracker's `M.K.` and its relatives of up to 64 channels, and the
 fifteen-instrument songs of the first Soundtrackers. What a file is, is read from its first bytes and
-not from its name. The MED formats from before OctaMED (`MED2` to `MED4`) are recognised and refused.
+not from its name.
+
+`MED2` to `MED4` are what MED 1.12, 2.00 and 2.10 to 3.x wrote. The layouts come from published source,
+[libxmp](https://github.com/libxmp/libxmp)'s loaders, and not from MED itself. Read from libxmp's six test modules, all
+336 tracks and 22 samples are the ones libxmp reads (2026-12-27); how they sound was not compared with MED.
+A song saved without its samples, as every `MED2` is, opens without them and names the files they were. Left out,
+and said, are the hold and decay of a `MED4`, and commands MED 2.00 is not known to have.
 
 A MOD becomes an ordinary song: each effect is replaced by the MED command that does the same. Left out
 are glissando, the vibrato and tremolo waveforms and the inverted loop, and a tempo above 240 plays at 240. No

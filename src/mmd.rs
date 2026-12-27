@@ -33,6 +33,9 @@ pub enum Format {
     Rmed,
     /// Converted from a MOD ([`crate::protracker`]), without an image either.
     Mod,
+    /// Converted from MED's own files before MMD, `MED2` to `MED4` ([`crate::med`]): this is the
+    /// number, and there is no image.
+    Med(u8),
 }
 
 impl Format {
@@ -534,6 +537,11 @@ impl Sample {
         Ok(c.bytes(W, at + 6, end.max(length))?.to_vec())
     }
 
+    /// One from its header on, by itself.
+    pub(crate) fn whole(data: &[u8]) -> Option<Self> {
+        Self::parse(&Cursor { data }, 0).ok()
+    }
+
     fn parse(c: &Cursor, at: usize) -> Result<Self> {
         const W: &str = "instrument header";
         let length = c.u32(W, at)? as usize;
@@ -956,7 +964,7 @@ impl Module {
     /// Names — song, blocks, play sequences, instruments — and the annotation are written too. Those are read, not written. Samples are written only when new or replaced,
     /// and only plain 8- and 16-bit ones.
     pub fn save(&self) -> Result<Vec<u8>> {
-        if matches!(self.format, Format::Rmed | Format::Mod) {
+        if matches!(self.format, Format::Rmed | Format::Mod | Format::Med(_)) {
             return Err(Error::Unsupported {
                 what: "a song that did not come from a .med as one",
             });
