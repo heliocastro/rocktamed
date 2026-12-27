@@ -18,6 +18,13 @@ pub struct Loaded {
 }
 
 pub fn song(data: &[u8]) -> Result<Loaded, String> {
+    let unpacked;
+    let data = if crate::powerpacker::is_packed(data) {
+        unpacked = crate::powerpacker::unpack(data).ok_or("a damaged PowerPacker file")?;
+        &unpacked
+    } else {
+        data
+    };
     if data.starts_with(b"\x89RMED") {
         #[cfg(feature = "rmed")]
         return crate::rmed::read(data)

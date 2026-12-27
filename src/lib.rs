@@ -18,6 +18,7 @@ pub mod midi;
 pub mod mmd;
 #[cfg(feature = "plugins")]
 pub mod plugin;
+pub mod powerpacker;
 pub mod protracker;
 pub mod replay;
 #[cfg(feature = "rmed")]
