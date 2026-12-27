@@ -396,6 +396,9 @@ struct Editor {
     /// A take recorded before the song had a file: written beside it on its first save.
     #[cfg(feature = "audio")]
     unsaved_take: Option<(Vec<f32>, u32)>,
+    /// The file, its time and the rate the take in the transport was read at.
+    #[cfg(feature = "audio")]
+    take_key: Option<(std::path::PathBuf, std::time::SystemTime, u32)>,
     /// What is playing is one block, looped, rather than the song.
     block_only: bool,
     /// Where in the play order the song starts: where it was last stopped, or the entry picked
@@ -457,6 +460,8 @@ impl Editor {
             take_offset: 0,
             #[cfg(feature = "audio")]
             unsaved_take: None,
+            #[cfg(feature = "audio")]
+            take_key: None,
             block_only: false,
             from: 0,
             sequence_seen: None,
@@ -581,6 +586,9 @@ impl Editor {
                                 banks: [None; 16],
                                 routes: Default::default(),
                                 queue,
+                                // Both are the transport's to give when it starts.
+                                dumps: std::sync::Arc::from([]),
+                                clock: None,
                             },
                         ));
                         devices.len() - 1
@@ -652,6 +660,30 @@ impl Editor {
         }
     }
 
+    /// Give the transport the song's take to play, if it has one beside it: read again only when it
+    /// or the output's rate has changed.
+    #[cfg(feature = "audio")]
+    fn load_take(&mut self) {
+        let path = rocktamed::take::path(&self.path);
+        let time = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let key = time
+            .filter(|_| !self.path.is_empty())
+            .zip(self.transport.device_rate())
+            .map(|(time, rate)| (path, time, rate));
+        if key != self.take_key {
+            self.transport.take = None;
+            if let Some((path, _, rate)) = &key {
+                let read = std::fs::read(path).map_err(|e| e.to_string());
+                match read.and_then(|bytes| rocktamed::take::load(&bytes, *rate)) {
+                    Ok(take) => self.transport.take = Some(take.into()),
+                    Err(e) => self.status = format!("cannot play the take: {e}"),
+                }
+            }
+            self.take_key = key;
+        }
+        self.transport.take_offset = self.take_offset;
+    }
+
     /// The take menu, for the toolbar: the input to record from, arming it, and the offset the
     /// take is mixed in at. The inputs are read again each time it is opened.
     #[cfg(feature = "audio")]
@@ -675,6 +707,7 @@ impl Editor {
         ui.menu_button(label, |ui| {
             ui.label("Record an input while the song plays from its start; it is kept beside the song as a take, and rocktamed-render mixes it in.");
             ui.checkbox(&mut armed, "armed: the next play from the start records");
+            ui.checkbox(&mut self.transport.take_muted, "mute: play the song without its take");
             ui.checkbox(&mut monitor, "monitor: hear this input with the song")
                 .on_hover_text("the input played through the output, playing or not: an FM-1 heard with the song");
             ui.separator();
@@ -1659,6 +1692,7 @@ impl Editor {
             self.from = 0;
         }
         self.route();
+        self.load_take();
         let started = match play {
             Play::Block => self
                 .transport

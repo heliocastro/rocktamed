@@ -2667,9 +2667,10 @@ impl Player {
         }
     }
 
-    /// Hand everything the outboxes hold to `sink` and empty them. A dump's bytes stay in the
+    /// Hand everything the outboxes hold to `sink` and empty them: rendering does, and a caller can
+    /// before it, to have live notes ahead of the song's. A dump's bytes stay in the
     /// module and only its frame and number travel through the box.
-    fn flush(&mut self, sink: &mut dyn MidiSink) {
+    pub fn flush(&mut self, sink: &mut dyn MidiSink) {
         for &(frame, bytes, len) in &self.midi_out.items[..self.midi_out.len] {
             if len == DUMP {
                 let index = u16::from_be_bytes([bytes[0], bytes[1]]) as usize;

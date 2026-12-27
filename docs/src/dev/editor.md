@@ -335,11 +335,12 @@ slot uses. What is on the other end of the channel is picked in the instrument w
   Several MIDI instruments on one port share it: it is opened once, and carries every channel
   routed to it. The audio thread never calls into CoreMIDI or ALSA: it queues each message for a
   thread of the port's own, and a full queue drops a message rather than make the audio wait.
-  Messages leave as the player makes them, ahead of the audio of the same buffer by the output's
-  latency, since midir has no timestamps to schedule them with. When playback stops, every routed
+  The player is ahead of what is heard by the output's latency, so each message of the song carries
+  the time its audio is due, and the port's thread holds it until then. A key played live goes out
+  at once. When playback stops, every routed
   channel gets all notes off and all sound off, since the device keeps sounding what the player
-  no longer plays. A MIDI dump (`10` in the song) is not sent yet: it is system exclusive, and the
-  queue carries three-byte messages.
+  no longer plays. A MIDI dump (`10` in the song) goes to every port in use, since
+  it is for no channel.
 
 The preset is a number from 1 to 128, one more than the program change sent, written where the
 player reads it, so it plays and saves as set. That place is the extension block's long preset
@@ -423,6 +424,9 @@ UMC404HD's inputs 1 and 2). While it is on, the stream stays open with nothing p
 the instrument window's keys, and the switch is remembered. It goes through the output's level and
 limiter with the song. macOS asks for microphone permission the first time a program records;
 until it is given, an input reads as silence.
+
+A song with a take plays with it, before the level and the limiter, when it is played from its start; **mute** in
+the menu leaves it out. It is not heard while another is being recorded over it.
 
 `rocktamed-render` mixes the take into what it writes — resampled to the render's rate when the
 input ran at another — unless given `--no-take`. A recording lags the song by the way out and back

@@ -80,6 +80,11 @@ impl Packet {
         Self::two(words[0], words[1])
     }
 
+    /// The words it has.
+    pub fn data(&self) -> &[u32] {
+        &self.words[..self.len as usize]
+    }
+
     /// The first two words, which is all of a channel voice message.
     pub fn pair(&self) -> [u32; 2] {
         [self.words[0], self.words[1]]
@@ -246,6 +251,63 @@ pub fn to_midi1(packet: &Packet, out: &mut Vec<u8>) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+/// The MIDI 1.0 messages in a run of bytes, such as a dump, each whole with its status byte:
+/// running status is filled in, and bytes that belong to no message are left out.
+pub fn messages(bytes: &[u8], mut out: impl FnMut(&[u8])) {
+    let (mut at, mut running) = (0, 0u8);
+    while let Some(&first) = bytes.get(at) {
+        if first == 0xF0 {
+            running = 0;
+            let body = &bytes[at + 1..];
+            // Up to its end, or to whatever other status cuts it short; clocks may come between.
+            let len = body.iter().position(|b| (0x80..0xF8).contains(b));
+            let len = len.unwrap_or(body.len());
+            let ended = body.get(len) == Some(&0xF7);
+            if ended {
+                out(&bytes[at..at + len + 2]);
+            }
+            at += len + 1 + ended as usize;
+            continue;
+        }
+        let status = if first >= 0x80 {
+            at += 1;
+            first
+        } else {
+            running
+        };
+        let data = match status {
+            0xF1 | 0xF3 | 0xC0..=0xDF => 1,
+            0x80..=0xEF | 0xF2 => 2,
+            0xF4.. => 0,
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        match status {
+            0xF8.. => {}
+            0xF0.. => running = 0,
+            _ => running = status,
+        }
+        let Some(rest) = bytes
+            .get(at..at + data)
+            .filter(|r| r.iter().all(|b| *b < 0x80))
+        else {
+            // Cut short: on from the next status byte.
+            running = 0;
+            let next = bytes[at..].iter().position(|b| *b >= 0x80);
+            at = next.map_or(bytes.len(), |n| at + n);
+            continue;
+        };
+        if status != 0xF7 {
+            let mut message = [status, 0, 0];
+            message[1..=data].copy_from_slice(rest);
+            out(&message[..=data]);
+        }
+        at += data;
     }
 }
 
@@ -599,6 +661,32 @@ mod tests {
                 [0xB1, 38, 80]
             ]
         );
+    }
+
+    #[test]
+    fn a_dump_is_cut_where_its_messages_end() {
+        let cut = |bytes: &[u8]| {
+            let mut out = Vec::new();
+            messages(bytes, |m| out.push(m.to_vec()));
+            out
+        };
+        assert_eq!(
+            cut(&[0xF0, 1, 2, 0xF7, 0x90, 60, 1, 61, 2, 0xC1, 5, 6, 0xF8]),
+            [
+                vec![0xF0, 1, 2, 0xF7],
+                vec![0x90, 60, 1],
+                vec![0x90, 61, 2],
+                vec![0xC1, 5],
+                vec![0xC1, 6],
+                vec![0xF8]
+            ]
+        );
+        assert_eq!(
+            cut(&[7, 0xF0, 1, 0x90, 60, 0xB0, 7, 9, 0xF7]),
+            [[0xB0, 7, 9]],
+            "strays and what is cut short"
+        );
+        assert_eq!(cut(&[0xF0, 1, 2]), [[0u8; 0]; 0]);
     }
 
     #[test]

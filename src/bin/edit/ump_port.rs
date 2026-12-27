@@ -16,7 +16,7 @@ use coremidi::{
 use coremidi::{InputPortWithContext, Sources};
 #[cfg(feature = "midi-input")]
 use rocktamed::ump::packets;
-use rocktamed::ump::{as_midi1, Packet, Upgrade};
+use rocktamed::ump::{as_midi1, messages, Packet, Upgrade};
 
 use crate::midiout::{Body, Message};
 
@@ -94,8 +94,8 @@ impl Output {
             let word = u32::from_be_bytes([0x20 | group, at(0), at(1), at(2)]);
             send(Protocol::Midi10, &[word]);
         };
-        match (message.body, message.route.midi1) {
-            (Body::Bytes(bytes, len), true) => match bytes[..len as usize] {
+        match (&message.body, message.route.midi1) {
+            (Body::Bytes(bytes, len), true) => match bytes[..*len as usize] {
                 // Two programs under one status byte.
                 [status, first, second] if status & 0xF0 == 0xC0 => {
                     old(&[status, first]);
@@ -104,15 +104,26 @@ impl Output {
                 ref bytes => old(bytes),
             },
             (Body::Bytes(bytes, len), false) => {
-                upgrades[group as usize].send(group, &bytes[..len as usize], |packet| {
-                    send(Protocol::Midi20, &packet.pair());
+                upgrades[group as usize].send(group, &bytes[..*len as usize], |packet| {
+                    send(Protocol::Midi20, packet.data());
                 });
             }
-            (Body::Packet(words), true) => as_midi1(&Packet::voice(words), old),
+            (Body::Packet(words), true) => as_midi1(&Packet::voice(*words), old),
             (Body::Packet([first, second]), false) => {
                 let first = first & 0xF0FF_FFFF | (group as u32) << 24;
-                send(Protocol::Midi20, &[first, second]);
+                send(Protocol::Midi20, &[first, *second]);
             }
+            // System exclusive is the same in either protocol.
+            (Body::Dump(data), midi1) => messages(data, |bytes| {
+                if midi1 && bytes[0] < 0xF0 {
+                    old(bytes);
+                } else {
+                    upgrades[group as usize].send(group, bytes, |packet| {
+                        send(Protocol::Midi20, packet.data());
+                    });
+                }
+            }),
+            (Body::Forget, _) => {}
         }
     }
 }

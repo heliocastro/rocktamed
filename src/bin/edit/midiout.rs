@@ -8,18 +8,21 @@
 //! The audio thread renders the player and, through a [`Device`], drops each message the player
 //! sends on a routed channel into a bounded queue; a thread per open [`Port`] takes them off and
 //! sends them. So the audio thread never calls into CoreMIDI or ALSA, and a full queue drops a
-//! message rather than make the audio thread wait. Messages go out as the player makes them,
-//! which is ahead of the audio of the same piece by the output's latency; midir has no timestamps
-//! to schedule them with.
+//! message rather than make the audio thread wait. The player is ahead of what is heard by the
+//! output's latency, so a song's message carries the time its audio is due and the port's thread
+//! holds it until then. A live note goes out at once.
 //!
 //! A port that takes MIDI 2.0 is sent MIDI 2.0, put together from the player's MIDI 1.0 by
 //! [`rocktamed::ump::Upgrade`]; any other is sent MIDI 1.0. Only macOS tells the two apart here.
 
-use std::sync::mpsc::{sync_channel, SyncSender};
+use std::collections::VecDeque;
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use midir::MidiOutput;
 use rocktamed::midi::{MidiSink, Voice};
-use rocktamed::ump::{as_midi1, Packet};
+use rocktamed::ump::{as_midi1, messages, Packet};
 
 /// Messages a port's queue holds between the audio thread and the port's thread.
 const QUEUE: usize = 1024;
@@ -37,19 +40,24 @@ pub struct Route {
     pub midi1: bool,
 }
 
-/// One channel message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One message, and when to send it: at once without a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     pub route: Route,
     pub body: Body,
+    pub due: Option<Instant>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
     /// MIDI 1.0: its bytes and how many of them there are.
     Bytes([u8; 3], u8),
     /// MIDI 2.0, from a keyboard that speaks it.
     Packet([u32; 2]),
+    /// One of the song's MIDI dumps, whole.
+    Dump(Arc<[u8]>),
+    /// Forget what is waiting to be sent: playback stopped.
+    Forget,
 }
 
 /// The way out of an open port.
@@ -62,13 +70,17 @@ enum Wire {
 impl Wire {
     fn send(&mut self, message: &Message) {
         match self {
-            Wire::Midi1(connection) => match message.body {
+            Wire::Midi1(connection) => match &message.body {
                 Body::Bytes(bytes, len) => {
-                    let _ = connection.send(&bytes[..len as usize]);
+                    let _ = connection.send(&bytes[..*len as usize]);
                 }
-                Body::Packet(words) => as_midi1(&Packet::voice(words), |bytes| {
+                Body::Packet(words) => as_midi1(&Packet::voice(*words), |bytes| {
                     let _ = connection.send(bytes);
                 }),
+                Body::Dump(data) => messages(data, |bytes| {
+                    let _ = connection.send(bytes);
+                }),
+                Body::Forget => {}
             },
             #[cfg(target_os = "macos")]
             Wire::Midi2(output) => output.send(message),
@@ -138,9 +150,7 @@ impl Port {
     fn run(mut wire: Wire, midi2: bool) -> Self {
         let (queue, messages) = sync_channel::<Message>(QUEUE);
         std::thread::spawn(move || {
-            for message in messages {
-                wire.send(&message);
-            }
+            deliver(messages, |message| wire.send(message));
         });
         Port { queue, midi2 }
     }
@@ -152,7 +162,7 @@ impl Port {
 
     /// Send a message now, from the editor rather than the player: a patch picked, or silence.
     pub fn send(&self, route: Route, message: &[u8]) {
-        queue(&self.queue, route, message);
+        queue(&self.queue, route, None, message);
     }
 
     /// The bank select and program change that put `channel` (0-15) on a patch: the bank only
@@ -165,14 +175,44 @@ impl Port {
     }
 }
 
+/// Send each message when it is due, until the last sender is gone. Those with a time come in
+/// order of it; those without go ahead of any that wait.
+fn deliver(messages: Receiver<Message>, mut send: impl FnMut(&Message)) {
+    let mut waiting: VecDeque<(Instant, Message)> = VecDeque::new();
+    loop {
+        let next = match waiting.front() {
+            None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some((due, _)) => match due.saturating_duration_since(Instant::now()) {
+                Duration::ZERO => {
+                    if let Some((_, message)) = waiting.pop_front() {
+                        send(&message);
+                    }
+                    continue;
+                }
+                wait => messages.recv_timeout(wait),
+            },
+        };
+        match next {
+            Ok(message) if message.body == Body::Forget => waiting.clear(),
+            Ok(message) => match message.due {
+                Some(due) => waiting.push_back((due, message)),
+                None => send(&message),
+            },
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
 /// A message into a queue, dropped if the queue is full or its thread is gone.
-fn queue(queue: &SyncSender<Message>, route: Route, message: &[u8]) {
+fn queue(queue: &SyncSender<Message>, route: Route, due: Option<Instant>, message: &[u8]) {
     let mut bytes = [0u8; 3];
     let len = message.len().min(3);
     bytes[..len].copy_from_slice(&message[..len]);
     let _ = queue.try_send(Message {
         route,
         body: Body::Bytes(bytes, len as u8),
+        due,
     });
 }
 
@@ -184,25 +224,59 @@ pub struct Device {
     pub banks: [Option<u8>; 16],
     pub routes: [Route; 16],
     pub queue: SyncSender<Message>,
+    /// The song's MIDI dumps, for any of them to be sent without copying it.
+    pub dumps: Arc<[Arc<[u8]>]>,
+    /// When the song's frames are heard; without it, messages go at once.
+    pub clock: Option<Clock>,
+}
+
+/// A frame of the player's, the moment it is heard, and the frames in a second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clock {
+    pub frame: u64,
+    pub at: Instant,
+    pub rate: u32,
 }
 
 impl Device {
+    fn due(&self, frame: u64) -> Option<Instant> {
+        self.clock.map(|c| {
+            let after = frame.saturating_sub(c.frame) as f64 / c.rate.max(1) as f64;
+            c.at + Duration::from_secs_f64(after)
+        })
+    }
+
     /// Every note off and every sound off on its channels, from the editor when playback stops:
     /// a device keeps sounding what the player no longer plays, and the player cannot release
     /// what it no longer runs.
     pub fn silence(&self) {
+        // Waited for, unlike the rest: a note sent after the silence would never end.
+        let _ = self.queue.send(Message {
+            route: Route::default(),
+            body: Body::Forget,
+            due: None,
+        });
         for channel in (0..16u8).filter(|c| self.channels >> c & 1 != 0) {
             let route = self.routes[channel as usize];
-            queue(&self.queue, route, &[0xB0 | channel, 123, 0]);
-            queue(&self.queue, route, &[0xB0 | channel, 120, 0]);
+            queue(&self.queue, route, None, &[0xB0 | channel, 123, 0]);
+            queue(&self.queue, route, None, &[0xB0 | channel, 120, 0]);
         }
     }
 }
 
 impl MidiSink for Device {
-    fn event(&mut self, _frame: u64, message: &[u8]) {
-        // Channel messages only: a MIDI dump (system exclusive) does not fit the queue's three
-        // bytes, and is not sent.
+    fn event(&mut self, frame: u64, message: &[u8]) {
+        let due = self.due(frame);
+        // A dump is for no channel, so every device in use gets it.
+        if let Some(dump) = self.dumps.iter().find(|d| d[..] == *message) {
+            let channel = self.channels.trailing_zeros() as usize & 0x0F;
+            let _ = self.queue.try_send(Message {
+                route: self.routes[channel],
+                body: Body::Dump(Arc::clone(dump)),
+                due,
+            });
+            return;
+        }
         let Some(&status) = message.first() else {
             return;
         };
@@ -213,13 +287,13 @@ impl MidiSink for Device {
         let route = self.routes[channel as usize];
         if status & 0xF0 == 0xC0 {
             if let Some(bank) = self.banks[channel as usize] {
-                queue(&self.queue, route, &[0xB0 | channel, 0, bank & 0x7F]);
+                queue(&self.queue, route, due, &[0xB0 | channel, 0, bank & 0x7F]);
             }
         }
-        queue(&self.queue, route, message);
+        queue(&self.queue, route, due, message);
     }
 
-    fn packet(&mut self, _frame: u64, packet: &Packet) {
+    fn packet(&mut self, frame: u64, packet: &Packet) {
         let [mut first, mut second] = packet.pair();
         let channel = (first >> 16) as usize & 0x0F;
         if self.channels >> channel & 1 == 0 {
@@ -233,6 +307,7 @@ impl MidiSink for Device {
         let _ = self.queue.try_send(Message {
             route: self.routes[channel],
             body: Body::Packet([first, second]),
+            due: self.due(frame),
         });
     }
 }
@@ -258,6 +333,8 @@ mod tests {
             banks,
             routes: Default::default(),
             queue,
+            dumps: Arc::from([]),
+            clock: None,
         };
         device.event(0, &[0x92, 60, 100]);
         device.event(0, &[0x93, 60, 100]);
@@ -267,7 +344,7 @@ mod tests {
             .try_iter()
             .map(|message: Message| match message.body {
                 Body::Bytes(b, n) => b[..n as usize].to_vec(),
-                Body::Packet(words) => panic!("{words:08X?}"),
+                other => panic!("{other:?}"),
             })
             .collect();
         assert_eq!(
@@ -275,6 +352,75 @@ mod tests {
             [vec![0x92, 60, 100], vec![0xB2, 0, 5], vec![0xC2, 7]],
             "channel 3's note, then bank 5 and program 7; not channel 4, not a system message"
         );
+    }
+
+    fn note(key: u8, due: Option<Instant>) -> Message {
+        Message {
+            route: Route::default(),
+            body: Body::Bytes([0x90, key, 1], 3),
+            due,
+        }
+    }
+
+    /// A song's messages wait for their time, a live one does not, and a stop drops those waiting.
+    #[test]
+    fn a_message_is_sent_when_it_is_due() {
+        let (queue, messages) = sync_channel(16);
+        let start = Instant::now();
+        let after = move |ms| Some(start + Duration::from_millis(ms));
+        for (key, due) in [(1, after(60)), (2, after(120)), (3, None)] {
+            queue.send(note(key, due)).unwrap();
+        }
+        let mut sent = Vec::new();
+        let ticking = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            queue.send(note(4, after(100_000))).unwrap();
+            let forget = Message {
+                body: Body::Forget,
+                ..note(0, None)
+            };
+            queue.send(forget).unwrap();
+            queue.send(note(5, None)).unwrap();
+        });
+        deliver(messages, |message| {
+            sent.push((message.body.clone(), start.elapsed()));
+        });
+        ticking.join().unwrap();
+        let keys: Vec<_> = sent.iter().map(|(body, _)| body.clone()).collect();
+        assert_eq!(keys, [3, 1, 2, 5].map(|key| note(key, None).body));
+        for ((_, at), due) in sent[1..3].iter().zip([60, 120]) {
+            let due = Duration::from_millis(due);
+            assert!(*at >= due, "{at:?} for {due:?}");
+        }
+    }
+
+    /// A message's time is its frame's, and a dump goes whole.
+    #[test]
+    fn a_device_times_its_messages_and_sends_dumps() {
+        let (queue, sent) = sync_channel(16);
+        let at = Instant::now();
+        let dump: Arc<[u8]> = Arc::from([0xF0, 1, 2, 3, 0xF7]);
+        let mut device = Device {
+            channels: 1 << 2,
+            banks: [None; 16],
+            routes: Default::default(),
+            queue,
+            dumps: Arc::from([Arc::clone(&dump)]),
+            clock: Some(Clock {
+                frame: 1000,
+                at,
+                rate: 48_000,
+            }),
+        };
+        device.event(1000, &[0x92, 60, 1]);
+        device.event(5800, &dump);
+        device.clock = None;
+        device.event(9000, &[0x92, 60, 1]);
+        let got: Vec<Message> = sent.try_iter().collect();
+        assert_eq!(got[0].due, Some(at));
+        assert_eq!(got[1].due, Some(at + Duration::from_millis(100)));
+        assert_eq!(got[1].body, Body::Dump(dump));
+        assert_eq!(got[2].due, None);
     }
 
     /// Open a port just made: the system takes a moment to list it.
@@ -379,16 +525,20 @@ mod tests {
             banks: [None; 16],
             routes,
             queue: port.queue(),
+            dumps: Arc::from([]),
+            clock: None,
         };
         let bend = 0x9000_1234;
         device.packet(0, &Packet::voice([0x4091_4000, 0x1234_0000]));
         device.packet(0, &Packet::voice([0x4061_4000, bend]));
         device.packet(0, &Packet::voice([0x4062_4000, bend])); // not one of its channels
         device.packet(0, &Packet::voice([0x40E4_0000, bend]));
+        device.dumps = Arc::from([Arc::from([0xF0, 1, 2, 3, 4, 5, 6, 7, 0xF7])]);
+        device.event(0, &[0xF0, 1, 2, 3, 4, 5, 6, 7, 0xF7]);
         let mut packets = Vec::new();
         while let Ok(packet) = received.recv_timeout(std::time::Duration::from_secs(2)) {
             packets.push(packet);
-            if packets.len() == 5 {
+            if packets.len() == 7 {
                 break;
             }
         }
@@ -405,6 +555,8 @@ mod tests {
         assert_eq!(packets[4][0], 0x42E4_0000);
         assert_eq!(packets[4][1] >> 18, bend >> 18);
         assert_ne!(packets[4][1], bend, "14 bits of it went");
+        // The dump, six bytes to a packet.
+        assert_eq!(packets[5..], [[0x3216_0102, 0x0304_0506], [0x3231_0700, 0]]);
     }
 
     /// End to end through the system's MIDI: a virtual input stands for the device, and what the
@@ -435,6 +587,8 @@ mod tests {
             banks: [None; 16],
             routes: Default::default(),
             queue: port.queue(),
+            dumps: Arc::from([]),
+            clock: None,
         }
         .silence();
         let mut messages = Vec::new();
