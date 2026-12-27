@@ -548,6 +548,38 @@ At 76 is a count that is 1 even in Bumble, whose tracks name groups up to 4. So 
 assigned to effect groups, each with an echo of its own, which the player ignores. To be settled
 against the original's code. If the track records turn out to hold a name, the importer should take it.
 
+### Phase 9 — live pads: playing a song block by block (planned)
+
+Asked for on 2026-12-27: a window of virtual pads, each assigned to a block. Pressing a pad plays its
+block round and round, and pressing another moves to that one, so a song is arranged live. A pad shows
+its block's name.
+
+What is there already: `Player::play_block` loops one block, and the editor's *▶ block* uses it. But
+`Transport::play_block` starts the audio stream again, which cuts the echo and every sounding note, so it
+cannot change blocks in a performance. Keys cross to the audio thread through a lock-free ring, which can
+carry a pad as well.
+
+**Steps, each shippable and checked on its own:**
+
+1. **Block names** — *done 2026-12-27.* They were in the MMD and RMED formats and the editor already. Now the
+   specification says what a name may be and what an unnamed block is called (§5.5.5), the reader and
+   writer hold to it, and blocks of an `MMD0` song can be named once it is saved as `.rmed`.
+2. **Changing block while playing.** The player is told which block comes next and moves to it when the
+   current one ends, on the exact sample, with the tempo, the echo and the instruments' state left
+   alone. Checked by rendering: blocks A then B by pads give the samples of a song whose order is A, B.
+3. **The pads window.** A grid of pads, each with its block's name and number, and marks for the one
+   playing and the one waiting. A pad is assigned from the block list. Pressing works with the pointer
+   and from the computer keyboard.
+4. **Pads in the song.** Which block each pad has, in a chunk of its own, not *required* and *copyable*,
+   by block number. It is specified with this step, once step 3 has shown what a pad needs.
+5. **Pads from a MIDI controller,** with its notes assigned to pads by pressing them.
+
+**Open, for the user to settle before step 2:** whether a press takes effect at the end of the block
+(proposed), at the next beat, or at once; what pressing the playing pad does (proposed: stop at the end
+of the block); and whether several blocks should ever sound together. The player has one position in the
+song, so the steps above play one block at a time; layering needs a position for each block and a rule for
+which tracks it may take, and would be a step of its own.
+
 ## MIDI 2.0 — step 1 of 3 done (2026-12-21)
 
 **Priority since 2026-12-26: MIDI 2.0 comes first.** Where a device takes it, it is what is sent, and
@@ -661,6 +693,7 @@ module under Xvfb and the tests pass, but for two that open a MIDI port and need
 - [ ] Phase 6 — external instruments (in progress: steps 1–5 in; CLAP unheard)
 - [ ] Phase 7 — instrument window (in progress: steps 1–3 in, step 4 partly in)
 - [ ] Phase 8 — RMED, a song format of our own (in progress: steps 1 and 2 in)
+- [ ] Phase 9 — live pads (planned; block names in)
 
 ## Where to pick up
 
@@ -672,7 +705,7 @@ mixes them at zero gain rather than skipping them, so they stay in time.
 
 **Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
 instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; saving the plugin's state with the song is next, and is now step 3 of Phase 8: a song format of our
-own, of which steps 1 and 2 are in. **Phase 8 step 3 is the next piece of work.** The list below is what was open before it.
+own, of which steps 1 and 2 are in. **Phase 8 step 3 is the next piece of work**, and Phase 9, live pads, is planned after it. The list below is what was open before it.
 
 Phases 3 and 5 are closed. Ranked.
 

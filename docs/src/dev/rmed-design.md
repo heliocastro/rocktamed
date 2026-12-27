@@ -90,6 +90,10 @@ licence wrong. `Custom` is ours, not SPDX's, and has its text with it because no
 what it means. The copyright line is there because a licence such as CC-BY asks for credit, and that needs
 a name. No licence is not a free licence, so the program says when there is none.
 
+**One rule for names.** Tracks, blocks and play sequences are all named by one line of up to 64
+characters, so that a name fits a track head, a list, or a pad. No block name found in the test songs
+is longer than 41. Blocks are referred to by number, never by name: names repeat and change.
+
 **Track names out of the way of numbers.** An unnamed track has nothing in the file, and *Track #3* is
 made when it is shown. Were it written, moving the track would leave it with the wrong number.
 

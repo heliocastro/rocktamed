@@ -198,7 +198,7 @@ impl Sidecar {
                 Some("track") => {
                     if let Some(Ok(track)) = words.next().map(str::parse::<usize>) {
                         let name = words.collect::<Vec<_>>().join(" ");
-                        if let Some(name) = rocktamed::rmed::track_name(&name) {
+                        if let Some(name) = rocktamed::rmed::short_name(&name) {
                             if track < 64 {
                                 out.names.insert(track, name);
                             }
@@ -252,7 +252,7 @@ impl Sidecar {
             out += &format!("color {track} {color}\n");
         }
         for (track, name) in &self.names {
-            if let Some(name) = rocktamed::rmed::track_name(name) {
+            if let Some(name) = rocktamed::rmed::short_name(name) {
                 out += &format!("track {track} {name}\n");
             }
         }

@@ -2458,7 +2458,7 @@ fn name_field(
     let field = egui::TextEdit::singleline(&mut name)
         .id_salt(("track name", track))
         .hint_text(format!("Track #{track}"))
-        .char_limit(rocktamed::rmed::TRACK_NAME)
+        .char_limit(rocktamed::rmed::NAME)
         .background_color(egui::Color32::TRANSPARENT)
         .desired_width(width);
     let response = ui.add(field);
@@ -2843,17 +2843,23 @@ impl Editor {
                         song.sections.len()
                     ));
 
-                    if self.module.format != rocktamed::mmd::Format::Mmd0
-                        && self.module.format != rocktamed::mmd::Format::Mmd1
+                    let rmed = songfile::is_rmed(&self.path);
+                    if rmed
+                        || !matches!(
+                            self.module.format,
+                            rocktamed::mmd::Format::Mmd0 | rocktamed::mmd::Format::Mmd1
+                        )
                     {
+                        // An MMD sequence has 32 bytes for its name, the last of them a zero.
+                        let longest = if rmed { rocktamed::rmed::NAME } else { 31 };
                         ui.collapsing("Play sequences", |ui| {
                             for i in 0..self.module.song.sequences.len() {
                                 let mut name = self.module.song.sequences[i].name.clone();
                                 let changed = ui
                                     .add(
                                         egui::TextEdit::singleline(&mut name)
-                                            .hint_text(format!("sequence {i}"))
-                                            .char_limit(31)
+                                            .hint_text(format!("Sequence #{i}"))
+                                            .char_limit(longest)
                                             .desired_width(f32::INFINITY),
                                     )
                                     .changed();
@@ -3143,15 +3149,18 @@ impl Editor {
             ui.horizontal(|ui| {
                 ui.heading(format!("Block {:02}", self.block));
                 // MMD0 has nowhere to keep a block's name.
-                if self.module.format != rocktamed::mmd::Format::Mmd0
+                if (songfile::is_rmed(&self.path)
+                    || self.module.format != rocktamed::mmd::Format::Mmd0)
                     && ui
                         .add(
                             egui::TextEdit::singleline(&mut name)
-                                .hint_text("block name")
+                                .hint_text(format!("Block #{}", self.block))
+                                .char_limit(rocktamed::rmed::NAME)
                                 .desired_width(160.0),
                         )
                         .changed()
                 {
+                    name.retain(|c| !c.is_control());
                     rename = Some(name.clone());
                 }
                 ui.label(format!("{tracks} tracks ×"));
