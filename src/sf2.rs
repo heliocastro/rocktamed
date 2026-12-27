@@ -9,8 +9,8 @@
 //! renders the font in pieces cut at each message's frame and adds that onto the player's own
 //! mix, so a note starts where the player sent it, whatever the buffer size — to OxiSynth's
 //! 64-frame block, as in FluidSynth: up to 1.5 ms late at 44.1 kHz. It plays
-//! either the MIDI stream, every channel of it, or one instrument slot's own notes
-//! ([`Synth::for_slot`]).
+//! the MIDI stream, all of it or one channel ([`Synth::for_channel`]), or one instrument slot's own
+//! notes ([`Synth::for_slot`]).
 //!
 //! MED sends programs but no bank select, so every program lands in bank 0 — except on MIDI
 //! channel 10, the drum kit (bank 128) as in General MIDI. [`Synth::set_bank`] picks another bank
@@ -265,6 +265,41 @@ pub fn tiny_font(program: u16) -> Vec<u8> {
 
 pub use crate::tone::{curve, tuning, Tone, TEMPERAMENTS};
 
+/// What of a song a [`Synth`] plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hears {
+    /// The MIDI stream, every channel of it.
+    Stream,
+    /// The MIDI stream's messages on this channel, 0-15.
+    Channel(u8),
+    /// The notes of this instrument slot (0-based), which are no part of the stream.
+    Slot(u8),
+}
+
+impl Hears {
+    /// Whether a message of the MIDI stream is for it.
+    pub fn event(self, message: &[u8]) -> bool {
+        match self {
+            Hears::Stream => true,
+            Hears::Channel(channel) => crate::midi::on(1 << (channel & 0x0F), message),
+            Hears::Slot(_) => false,
+        }
+    }
+
+    /// Whether a note of `slot` is.
+    pub fn slot(self, slot: u8) -> bool {
+        self == Hears::Slot(slot)
+    }
+
+    /// The channel its patch and tone are set on: a slot's notes come on the first.
+    fn channel(self) -> u8 {
+        match self {
+            Hears::Channel(channel) => channel & 0x0F,
+            _ => 0,
+        }
+    }
+}
+
 pub struct Synth {
     synth: oxisynth::Synth,
     font: SoundFontId,
@@ -273,9 +308,11 @@ pub struct Synth {
     banks: [Option<u8>; 16],
     /// Frames rendered so far: where the next buffer starts, in the player's frame count.
     frame: u64,
-    /// The instrument slot this font plays, when it is one slot's own; none plays the MIDI
-    /// stream, every channel of it.
-    slot: Option<u8>,
+    hears: Hears,
+    /// The bank and program picked for it, and the tone: put back when it starts again, as a
+    /// song's own messages may have moved them.
+    patch: Option<(u8, u8)>,
+    tone: Option<Tone>,
     /// The velocity curve, see [`curve`].
     curve: i8,
 }
@@ -297,7 +334,9 @@ impl Synth {
             events: Vec::with_capacity(EVENTS),
             banks: [None; 16],
             frame: 0,
-            slot: None,
+            hears: Hears::Stream,
+            patch: None,
+            tone: None,
             curve: 0,
         })
     }
@@ -306,26 +345,70 @@ impl Synth {
     /// [`crate::replay::Player::set_font_slots`]) and none of the MIDI stream, on channel 0.
     pub fn for_slot(font: &SoundFont, rate: u32, slot: u8) -> Result<Self, String> {
         let mut synth = Self::new(font, rate)?;
-        synth.slot = Some(slot);
+        synth.hears = Hears::Slot(slot);
         Ok(synth)
     }
 
-    /// Play the patch at `bank` and `program`, on a slot's own synth.
+    /// A synth that is what a MIDI instrument plays through: it takes the stream's messages on
+    /// `channel` (0-15), as a device there would.
+    pub fn for_channel(font: &SoundFont, rate: u32, channel: u8) -> Result<Self, String> {
+        let mut synth = Self::new(font, rate)?;
+        synth.hears = Hears::Channel(channel & 0x0F);
+        Ok(synth)
+    }
+
+    /// What it plays.
+    pub fn hears(&self) -> Hears {
+        self.hears
+    }
+
+    /// Play something else, with the patch and tone it has.
+    pub fn set_hears(&mut self, hears: Hears) {
+        if self.hears != hears {
+            self.hears = hears;
+            self.quiet();
+            self.restore();
+        }
+    }
+
+    /// Play the patch at `bank` and `program`, on a slot's or a channel's own synth. The one it
+    /// already has is not set again, so a program the song sent since stays.
     pub fn set_patch(&mut self, bank: u8, program: u8) {
+        if self.patch != Some((bank, program)) {
+            self.patch = Some((bank, program));
+            self.program(program);
+        }
+    }
+
+    /// Select `program` from the bank of the patch. One the font does not have changes nothing.
+    fn program(&mut self, program: u8) {
+        let bank = self.patch.map_or(0, |(bank, _)| bank);
+        let channel = self.hears.channel();
         let _ = self
             .synth
-            .select_program(0, self.font, bank as u32, program & 0x7F);
+            .select_program(channel, self.font, bank as u32, program & 0x7F);
+    }
+
+    fn restore(&mut self) {
+        if let Some((_, program)) = self.patch {
+            self.program(program);
+        }
+        if let Some(tone) = self.tone {
+            self.set_tone(tone);
+        }
     }
 
     /// Play with `tone`: gain, tuning and temperament, velocity curve, reverb and chorus. On a
-    /// slot's own synth, whose notes all come on channel 0. The reverb and chorus are the synth's,
+    /// slot's or a channel's own synth, whose notes all come on one channel. The reverb and chorus are the synth's,
     /// so a slot's own synth has its own.
     pub fn set_tone(&mut self, tone: Tone) {
+        self.tone = Some(tone);
+        let channel = self.hears.channel();
         self.synth
             .set_gain(UNITY * 10f32.powf(tone.gain as f32 / 20.0));
         let _ = self
             .synth
-            .set_tuning(0, Some(Tuning::new_key_tuning(tuning(&tone))));
+            .set_tuning(channel, Some(Tuning::new_key_tuning(tuning(&tone))));
         self.curve = tone.curve;
         let percent = |v: u8| v.min(100) as f32 / 100.0;
         self.synth.set_reverb_params(&oxisynth::ReverbParams {
@@ -343,7 +426,7 @@ impl Synth {
         self.synth.set_chorus_params(&chorus);
         for (ctrl, on) in [(91, tone.reverb), (93, tone.chorus)] {
             let _ = self.synth.send_event(MidiEvent::ControlChange {
-                channel: 0,
+                channel,
                 ctrl,
                 value: if on { 127 } else { 0 },
             });
@@ -352,10 +435,21 @@ impl Synth {
 
     /// Silence it before a new player starts on it, and count frames from zero again.
     pub fn reset(&mut self) {
-        self.events.clear();
         self.frame = 0;
+        self.quiet();
+        self.restore();
+    }
+
+    fn quiet(&mut self) {
+        self.events.clear();
         for channel in 0..16 {
             let _ = self.synth.send_event(MidiEvent::AllSoundOff { channel });
+            // Its bends and controllers too, or the last song's would bend this one.
+            let _ = self.synth.send_event(MidiEvent::ControlChange {
+                channel,
+                ctrl: 121,
+                value: 0,
+            });
         }
     }
 
@@ -411,6 +505,7 @@ impl Synth {
                 ctrl: data(0),
                 value: data(1),
             },
+            0xC0 if self.hears != Hears::Stream => return self.program(data(0)),
             0xC0 => {
                 if let Some(bank) = self.banks[channel as usize] {
                     let _ = self.synth.send_event(MidiEvent::ControlChange {
@@ -456,7 +551,8 @@ impl Voice for Synth {
 }
 
 impl Synth {
-    fn keep(&mut self, frame: u64, message: &[u8]) {
+    /// Take a message known to be for it, whatever way it came.
+    pub fn keep(&mut self, frame: u64, message: &[u8]) {
         if self.events.len() < EVENTS {
             let mut bytes = [0u8; 3];
             let len = message.len().min(3);
@@ -468,13 +564,13 @@ impl Synth {
 
 impl MidiSink for Synth {
     fn event(&mut self, frame: u64, message: &[u8]) {
-        if self.slot.is_none() {
+        if self.hears.event(message) {
             self.keep(frame, message);
         }
     }
 
     fn slot_event(&mut self, frame: u64, slot: u8, message: &[u8]) {
-        if self.slot == Some(slot) {
+        if self.hears.slot(slot) {
             self.keep(frame, message);
         }
     }
@@ -646,6 +742,63 @@ mod tests {
         // Not quite zero: OxiSynth's reverb and chorus leave a residue around 1e-6.
         assert!(peak(1, true, 4) < 1e-5, "slot 1's font does not");
         assert!(peak(0, false, 4) < 1e-5, "nor the MIDI stream");
+    }
+
+    /// A MIDI instrument's font plays its channel, at the keys and with the patch it has: a program
+    /// the font has not leaves that, and starting again undoes what the song's messages did.
+    #[test]
+    fn a_channel_font_plays_its_channel_only() {
+        let rate = 44_100;
+        let start = |channel: u8| {
+            let mut synth = Synth::for_channel(&loaded(4), rate, channel).unwrap();
+            synth.set_tone(Tone::default());
+            synth.set_patch(0, 4);
+            synth
+        };
+        let play = |synth: &mut Synth, module: Module| {
+            let mut player = Player::new(module, rate);
+            let mut out = vec![0.0f32; 20_000 * 2];
+            crate::midi::render(&mut player, &mut out, &mut [synth]);
+            out
+        };
+        let peak = |out: &[f32]| out.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        // The module's instrument is on channel 3.
+        let first = play(&mut start(2), song());
+        assert!(peak(&first) > 1e-3, "channel 3's font plays it");
+        assert!(peak(&play(&mut start(3), song())) < 1e-5, "4's does not");
+
+        let mut other = song();
+        other.song.instruments[0].midi_preset = 100;
+        if let Some(ext) = other.instrument_ext.get_mut(0) {
+            ext.long_midi_preset = None;
+        }
+        let mut synth = start(2);
+        assert!(peak(&play(&mut synth, other)) > 1e-3, "no program 99");
+
+        // Moved to another channel, the patch and tone go with it.
+        let mut moved = start(9);
+        moved.set_hears(Hears::Channel(2));
+        assert!(peak(&play(&mut moved, song())) > 1e-3);
+
+        let crossings = |synth: &mut Synth| {
+            synth.reset();
+            synth.event(0, &[0x92, 60, 127]);
+            let mut out = vec![0.0f32; 512 * 2];
+            let mut all = Vec::new();
+            for _ in 0..40 {
+                out.fill(0.0);
+                synth.play(&mut out);
+                all.extend(out.iter().step_by(2).copied());
+            }
+            all.windows(2)
+                .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+                .count()
+        };
+        let mut synth = start(2);
+        let straight = crossings(&mut synth);
+        synth.event(0, &[0xE2, 0, 0]);
+        synth.play(&mut [0.0; 128]);
+        assert_eq!(crossings(&mut synth), straight, "the bend is gone");
     }
 
     /// The note sounds from the frame the player sent it, or up to 64 frames later — OxiSynth, as

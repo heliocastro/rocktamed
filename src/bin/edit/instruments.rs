@@ -724,6 +724,7 @@ impl Editor {
                                 Some(Dest::Plugin(_)) => "plug",
                                 Some(Dest::Device { .. }) => "dev",
                                 Some(Dest::Sloop { .. }) => "fm1",
+                                Some(Dest::Font { .. }) => "sf2",
                                 _ => "midi",
                             };
                             format!("{via} {:>2}", settings.midi_channel)
@@ -834,6 +835,12 @@ impl Editor {
                 let _ = (bank, program);
                 ui.label(format!("{path}: built without sf2, so it plays nothing"));
             }
+            return;
+        }
+        // Its panel has these.
+        let on_font = matches!(self.dests.get(&slot), Some(Dest::Font { .. }));
+        if settings.is_midi() && on_font && cfg!(feature = "sf2") {
+            self.midi_instrument(ui, slot, settings);
             return;
         }
         ui.horizontal(|ui| {
@@ -1100,7 +1107,7 @@ impl Editor {
 
         let kind = match self.dests.get(&slot) {
             Some(Dest::Plugin(_)) => Kind::Plugin,
-            Some(Dest::Device { .. }) => Kind::Device,
+            Some(Dest::Device { .. } | Dest::Font { .. }) => Kind::Device,
             Some(Dest::Sloop { .. }) => Kind::Sloop,
             _ => Kind::Nothing,
         };
@@ -1112,9 +1119,12 @@ impl Editor {
                 ui.selectable_value(&mut picked, Kind::Plugin, "plugin")
                     .on_disabled_hover_text("built without vst3 and clap");
             });
+            ui.add_enabled_ui(cfg!(any(feature = "midi-output", feature = "sf2")), |ui| {
+                ui.selectable_value(&mut picked, Kind::Device, "MIDI output")
+                    .on_hover_text("a device, or a SoundFont of the song's")
+                    .on_disabled_hover_text("built without midi-output and sf2");
+            });
             ui.add_enabled_ui(cfg!(feature = "midi-output"), |ui| {
-                ui.selectable_value(&mut picked, Kind::Device, "MIDI device")
-                    .on_disabled_hover_text("built without midi-output");
                 ui.selectable_value(&mut picked, Kind::Sloop, "FM-1 SLOOP")
                     .on_disabled_hover_text("built without midi-output");
             });
@@ -1173,7 +1183,26 @@ impl Editor {
                     track + 1
                 ));
             }
+            Some(Dest::Font {
+                path,
+                bank,
+                program,
+            }) => {
+                #[cfg(feature = "sf2")]
+                if !self.midi_output(ui, slot, "", Some(&path)) {
+                    self.soundfont_panel(ui, slot, settings, &path, bank, program);
+                }
+                #[cfg(not(feature = "sf2"))]
+                {
+                    let _ = (bank, program);
+                    ui.label(format!("{path}: built without sf2, so it plays nothing"));
+                }
+            }
             Some(Dest::Device { port, bank }) => {
+                #[cfg(any(feature = "midi-output", feature = "sf2"))]
+                if self.midi_output(ui, slot, &port, None) {
+                    return;
+                }
                 #[cfg(feature = "midi-output")]
                 self.device_panel(ui, slot, channel, &port, bank);
                 #[cfg(not(feature = "midi-output"))]
@@ -1196,7 +1225,112 @@ impl Editor {
         }
     }
 
-    /// A MIDI instrument played by a device: the output port, the bank selected before each
+    /// The SoundFonts in the song, by path, each once: every one is a MIDI output of its own,
+    /// inside the editor, with sixteen channels.
+    #[cfg(feature = "sf2")]
+    pub(super) fn song_fonts(&self) -> Vec<String> {
+        let paths = self.dests.values().filter_map(|dest| match dest {
+            Dest::Font { path, .. } => Some(path.clone()),
+            _ => None,
+        });
+        let paths: std::collections::BTreeSet<String> = paths.collect();
+        paths.into_iter().collect()
+    }
+
+    /// The output a MIDI instrument is sent to: the song's SoundFonts, then this machine's ports.
+    /// It is on `port`, or on `font`. True when another was picked.
+    #[cfg(any(feature = "midi-output", feature = "sf2"))]
+    fn midi_output(
+        &mut self,
+        ui: &mut egui::Ui,
+        slot: usize,
+        port: &str,
+        font: Option<&str>,
+    ) -> bool {
+        let file_name = |path: &str| {
+            std::path::Path::new(path)
+                .file_name()
+                .map_or(path.to_string(), |n| n.to_string_lossy().into_owned())
+        };
+        let shown = match font {
+            Some(path) => format!("SoundFont: {}", file_name(path)),
+            None if port.is_empty() => "pick an output".into(),
+            None => port.to_string(),
+        };
+        #[cfg(feature = "midi-output")]
+        let mut picked = None;
+        // A font of the song's, or one to be asked for.
+        #[cfg(feature = "sf2")]
+        let mut picked_font: Option<Option<String>> = None;
+        ui.horizontal(|ui| {
+            ui.label("output");
+            egui::ComboBox::from_id_salt("midi output")
+                .width(260.0)
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    #[cfg(feature = "sf2")]
+                    {
+                        for path in self.song_fonts() {
+                            let on = font == Some(path.as_str());
+                            let name = format!("SoundFont: {}", file_name(&path));
+                            let label = ui.selectable_label(on, name).on_hover_text(&path);
+                            if label.clicked() && !on {
+                                picked_font = Some(Some(path));
+                            }
+                        }
+                        if ui.selectable_label(false, "add a SoundFont…").clicked() {
+                            picked_font = Some(None);
+                        }
+                    }
+                    #[cfg(all(feature = "sf2", feature = "midi-output"))]
+                    ui.separator();
+                    #[cfg(feature = "midi-output")]
+                    {
+                        // Listed as the menu opens: devices come and go.
+                        let own = super::midiout::OWN;
+                        if cfg!(unix)
+                            && ui
+                                .selectable_label(own == port, "Rocktamed, for other programs")
+                                .on_hover_text(
+                                    "a port of our own, for a program that listens to one",
+                                )
+                                .clicked()
+                        {
+                            picked = Some(own.to_string());
+                        }
+                        let ports = super::midiout::ports();
+                        if ports.is_empty() {
+                            ui.label("no MIDI outputs on this machine");
+                        }
+                        for name in ports {
+                            if ui.selectable_label(name == port, &name).clicked() {
+                                picked = Some(name);
+                            }
+                        }
+                    }
+                });
+        });
+        #[cfg(feature = "midi-output")]
+        if let Some(port) = picked {
+            let bank = match self.dests.get(&slot) {
+                Some(Dest::Device { bank, .. }) => *bank,
+                _ => None,
+            };
+            self.set_dest(slot, Some(Dest::Device { port, bank }));
+            return true;
+        }
+        #[cfg(feature = "sf2")]
+        if let Some(font) = picked_font {
+            match font {
+                Some(path) => self.use_font(slot, path, false),
+                None => self.pick_font(slot, false),
+            }
+            return true;
+        }
+        false
+    }
+
+    /// A MIDI instrument played by a device: the bank selected before each
     /// program change, the preset, and a button that sends the patch to the device now, so it can
     /// be heard before a note asks for it.
     #[cfg(feature = "midi-output")]
@@ -1208,38 +1342,6 @@ impl Editor {
         port: &str,
         bank: Option<u8>,
     ) {
-        let mut picked = None;
-        ui.horizontal(|ui| {
-            ui.label("output");
-            egui::ComboBox::from_id_salt("midi output")
-                .width(260.0)
-                .selected_text(if port.is_empty() { "pick a port" } else { port })
-                .show_ui(ui, |ui| {
-                    // Listed as the menu opens: devices come and go.
-                    let own = super::midiout::OWN;
-                    if cfg!(unix)
-                        && ui
-                            .selectable_label(own == port, "Rocktamed, for other programs")
-                            .on_hover_text("a port of our own, for a program that listens to one")
-                            .clicked()
-                    {
-                        picked = Some(own.to_string());
-                    }
-                    let ports = super::midiout::ports();
-                    if ports.is_empty() {
-                        ui.label("no MIDI outputs on this machine");
-                    }
-                    for name in ports {
-                        if ui.selectable_label(name == port, &name).clicked() {
-                            picked = Some(name);
-                        }
-                    }
-                });
-        });
-        if let Some(name) = picked {
-            self.set_dest(slot, Some(Dest::Device { port: name, bank }));
-            return;
-        }
         let route = self.midi_route(slot);
         if !port.is_empty() {
             match self.port(port).map(|p| p.midi2) {
@@ -1324,8 +1426,15 @@ impl Editor {
 
     /// [`Editor::pick_font`] for a font already chosen, from the dialog or the recent list.
     #[cfg(feature = "sf2")]
-    fn use_font(&mut self, slot: usize, path: String, fresh: bool) {
-        let Some(first) = self.font(&path).and_then(|f| f.presets.first().cloned()) else {
+    pub(super) fn use_font(&mut self, slot: usize, path: String, fresh: bool) {
+        // A MIDI instrument keeps the program it sends, if the font has it.
+        let instrument = self.module.song.instruments.get(slot);
+        let midi = !fresh && instrument.is_some_and(|i| i.is_midi());
+        let sent = self.preset(slot).checked_sub(1).filter(|_| midi);
+        let Some(first) = self.font(&path).and_then(|f| {
+            let same = f.presets.iter().find(|p| Some(p.program as u16) == sent);
+            same.or(f.presets.first()).cloned()
+        }) else {
             return;
         };
         self.settings.font_opened(&path);
@@ -1347,6 +1456,9 @@ impl Editor {
                 program: first.program,
             },
         );
+        if midi {
+            self.put_preset(slot, first.program as u16 + 1);
+        }
         self.record(before, None);
     }
 
@@ -1591,9 +1703,11 @@ impl Editor {
                             .on_hover_text("silence every note now")
                             .clicked();
                         ui.label(
-                        egui::RichText::new(
-                            "Not a MIDI instrument: its notes go to its own font, on no channel.",
-                        )
+                        egui::RichText::new(if settings.is_midi() {
+                            "A MIDI instrument: the font plays its channel."
+                        } else {
+                            "Not a MIDI instrument: its notes go to its own font, on no channel."
+                        })
                         .weak(),
                     );
                     });
@@ -1602,14 +1716,21 @@ impl Editor {
         });
 
         if let Some((bank, program)) = picked {
-            self.set_dest(
+            let before = self.parts();
+            let path = path.to_string();
+            self.dests.insert(
                 slot,
-                Some(Dest::Font {
-                    path: path.to_string(),
+                Dest::Font {
+                    path,
                     bank,
                     program,
-                }),
+                },
             );
+            // The song sends a MIDI instrument's program, so it has to be the patch picked.
+            if settings.is_midi() {
+                self.put_preset(slot, program as u16 + 1);
+            }
+            self.record(before, None);
         }
         if transpose != settings.transpose {
             self.set_instrument(slot, "transpose", |i| i.transpose = transpose);

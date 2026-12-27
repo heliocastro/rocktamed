@@ -558,6 +558,10 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
    files is in the repository. `src/powerpacker.rs` unpacks songs kept in PowerPacker's `PP20`, *done
    2026-12-27*, from its published descriptions and with no dependency; four real songs packed with it open.
 
+   Songs written for a synth on a cable: each SoundFont in the song is a MIDI port inside the editor, which
+   its MIDI instruments can be sent to, *done 2026-12-27*. Left: the MIDI stream has channels and not
+   ports, so instruments sharing a channel on two outputs are heard by both.
+
 **Settled by the user on 2026-12-27:** older formats are opened and never written. Every save is an `.rmed`.
 `Module::save` stays in the library, for the examples that make test songs for the original's player.
 

@@ -315,7 +315,7 @@ where a cell has *n* bytes, is at
 5.5.3. An absent tag 4 is an empty block. A length other than the one given is malformed.
 
 5.5.4. **MIDI 2.0 events** hold what a cell has no room for: a 16-bit velocity, a release, the bend of a
-single note. They play on instruments of the MIDI and plugin kinds, and a player MUST pass over them on
+single note. They play on instruments of the MIDI and plugin kinds, and on a SoundFont played as a MIDI port (§5.6.3), and a player MUST pass over them on
 any other. Each is 16 bytes:
 
 | Offset | Type | Name | Meaning |
@@ -451,8 +451,15 @@ A device:
 | 49 | `u16` | Bank | 0–128 | 0 |
 | 50 | `u8` | Program | 0–127 | 0 |
 | 51 | `list` | Tone, below | | the defaults |
+| 52 | `bool` | The font is played as a MIDI port | | false |
 
 Any number of instruments MAY name the same font, each with a patch and a tone of its own.
+
+With tag 52 the instrument is a MIDI one, and tags 32, 35, 37 and 40 of §5.6.2 apply to it: the font takes the
+messages on its channel, at the keys a MIDI device would be sent. Instruments that name one font and one
+channel are one part of it, with the patch and tone of the first until another's program is sent. A program
+the font does not have changes nothing. Without tag 52 the instrument has no channel, and the font plays
+that instrument's notes alone.
 
 | Tag | Type | Tone | Range | Default |
 |---|---|---|---|---|

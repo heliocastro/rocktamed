@@ -224,6 +224,19 @@ note-off, and when playing stops. OxiSynth, like FluidSynth, takes events at the
 sent on. MED has no such instrument: in the module the slot is empty, and OctaMED plays the song
 without it.
 
+### A SoundFont as a MIDI output
+
+Every SoundFont in the song is also a MIDI port of its own, inside the editor: it is in the *output* list
+of every MIDI instrument that plays through a *MIDI output*, before this machine's ports, and *add a SoundFont…*
+there brings in another. No other program sees these ports. A MIDI instrument put on one stays a MIDI instrument.
+It keeps its channel, its hold and decay, its controllers and bends, and OctaMED's own keys (C-3 is key 24), so
+a song written for a synth on a cable plays at the pitch it was written at. The patch picked in the panel is
+also the preset the song sends. Two instruments on one channel of one font are one part of it, as on
+a device, with the first one's tone.
+
+The player's MIDI stream has channels and not ports, so two instruments on the same channel of *different*
+outputs are heard by both. The instrument window warns of it.
+
 ### The panel
 
 Laid out after [Polyphone](https://github.com/davy7125/polyphone)'s plugin (credited in the

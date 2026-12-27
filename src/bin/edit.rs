@@ -489,18 +489,29 @@ impl Editor {
     fn route(&mut self) {
         #[cfg(feature = "sf2")]
         {
-            let wanted: Vec<(usize, String, u8, u8)> = self
-                .dests
-                .iter()
-                .filter_map(|(slot, dest)| match dest {
-                    sidecar::Dest::Font {
-                        path,
-                        bank,
-                        program,
-                    } => Some((*slot, path.clone(), *bank, *program)),
-                    _ => None,
-                })
-                .collect();
+            // A MIDI instrument's font plays its channel, as a device would, and two on one channel
+            // of one font are one part of it.
+            let mut wanted: Vec<(usize, String, u8, u8, Option<u8>)> = Vec::new();
+            for (slot, dest) in &self.dests {
+                let sidecar::Dest::Font {
+                    path,
+                    bank,
+                    program,
+                } = dest
+                else {
+                    continue;
+                };
+                let channel = self.module.song.instruments.get(*slot);
+                let channel = channel
+                    .map(|i| i.midi_channel)
+                    .filter(|c| (1..=16).contains(c));
+                let taken = |(_, p, .., c): &(usize, String, u8, u8, Option<u8>)| {
+                    p == path && *c == channel
+                };
+                if channel.is_none() || !wanted.iter().any(taken) {
+                    wanted.push((*slot, path.clone(), *bank, *program, channel));
+                }
+            }
             let rate = self.transport.device_rate();
             // A slot keeps its synth while its font and the device's rate stay the same: making
             // one reads the whole font, and this runs before every stream opens.
@@ -508,7 +519,7 @@ impl Editor {
                 wanted.iter().any(|(s, p, ..)| s == slot && p == path) && Some(*at) == rate
             });
             let mut slots = 0u64;
-            for (slot, path, bank, program) in wanted {
+            for (slot, path, bank, program, channel) in wanted {
                 let Some(rate) = rate else {
                     break;
                 };
@@ -517,7 +528,7 @@ impl Editor {
                     else {
                         continue;
                     };
-                    match rocktamed::sf2::Synth::for_slot(&font, rate, slot as u8) {
+                    match rocktamed::sf2::Synth::new(&font, rate) {
                         Ok(synth) => {
                             let synth = std::sync::Arc::new(std::sync::Mutex::new(synth));
                             self.synths.insert(slot, (path, rate, synth));
@@ -531,10 +542,16 @@ impl Editor {
                 let tone = self.tones.get(&slot).copied().unwrap_or_default();
                 if let Some((_, _, synth)) = self.synths.get(&slot) {
                     if let Ok(mut synth) = synth.lock() {
+                        synth.set_hears(match channel {
+                            Some(c) => rocktamed::sf2::Hears::Channel(c - 1),
+                            None => rocktamed::sf2::Hears::Slot(slot as u8),
+                        });
                         synth.set_patch(bank, program);
                         synth.set_tone(tone);
                     }
-                    slots |= 1 << slot.min(63);
+                    if channel.is_none() {
+                        slots |= 1 << slot.min(63);
+                    }
                 }
             }
             self.transport.fonts = self
@@ -1036,6 +1053,13 @@ impl Editor {
     /// past 127 with no long preset in the file to hold it.
     fn set_preset(&mut self, slot: usize, preset: u16) -> bool {
         let before = self.parts();
+        let fits = self.put_preset(slot, preset);
+        self.record(before, None);
+        fits
+    }
+
+    /// [`Editor::set_preset`] within a change that is one undo with the rest of it.
+    fn put_preset(&mut self, slot: usize, preset: u16) -> bool {
         if let Some(long) = self
             .module
             .instrument_ext
@@ -1051,7 +1075,6 @@ impl Editor {
         } else {
             return false;
         }
-        self.record(before, None);
         true
     }
 
@@ -3962,6 +3985,58 @@ mod tests {
         assert!(opened.module.song.instruments[1].is_midi());
     }
 
+    /// A SoundFont in the song is an output for its MIDI instruments: one put on it keeps its
+    /// channel, takes a patch the font has, and is played by the font on that channel.
+    #[cfg(feature = "sf2")]
+    #[test]
+    fn a_midi_instrument_plays_through_a_font_of_the_song() {
+        let dir = std::env::temp_dir().join(format!("rocktamed-midifont-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let font = dir.join("tiny.sf2").to_string_lossy().into_owned();
+        std::fs::write(&font, rocktamed::sf2::tiny_font(4)).unwrap();
+        let song = dir.join("song.rmed").to_string_lossy().into_owned();
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            song.clone(),
+        );
+        assert!(editor.song_fonts().is_empty());
+        editor.use_font(0, font.clone(), true);
+        assert_eq!(editor.song_fonts(), std::slice::from_ref(&font));
+
+        editor.take_slot(1, 3);
+        editor.use_font(1, font.clone(), false);
+        editor.take_slot(2, 3);
+        editor.use_font(2, font.clone(), false);
+        assert_eq!(
+            editor.song_fonts().len(),
+            1,
+            "one output, however many use it"
+        );
+        assert_eq!(editor.module.song.instruments[1].midi_channel, 3);
+        assert_eq!(editor.preset(1), 5, "the patch is the preset sent");
+        editor.undo();
+        assert_eq!(
+            (editor.preset(2), editor.dests.get(&2)),
+            (0, None),
+            "one undo"
+        );
+        editor.redo();
+
+        if editor.transport.device_rate().is_some() {
+            editor.route();
+            assert_eq!(editor.transport.font_slots, 1, "the slot of its own only");
+            assert_eq!(editor.transport.fonts.len(), 2, "one part for channel 3");
+        }
+        editor.save();
+        let read = read_song(&song).unwrap();
+        let mut opened = Editor::new(read.module, song.clone());
+        opened.adopt(read.extras, read.warnings);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(opened.module.song.instruments[1].midi_channel, 3);
+        assert_eq!(opened.dests.get(&1), editor.dests.get(&1));
+        assert_eq!(opened.dests.get(&1), opened.dests.get(&2));
+    }
+
     /// A SoundFont instrument is a slot of its own kind: no sample, no MIDI channel, taken so new
     /// instruments go elsewhere, saved with the song, and emptied by remove.
     #[test]
@@ -4392,6 +4467,36 @@ mod snapshot {
             );
         harness.run();
         harness.snapshot("soundfont_panel");
+    }
+
+    /// A MIDI instrument played by a SoundFont of the song's: the font in the output list, its
+    /// channel, and the font's own panel.
+    #[test]
+    fn the_midi_soundfont_panel() {
+        let path = "target/snapshot-tiny.sf2";
+        std::fs::write(path, rocktamed::sf2::tiny_font(4)).unwrap();
+        let mut editor = Editor::new(
+            Module::new_song().expect("the new-song template parses"),
+            String::new(),
+        );
+        editor.add_midi();
+        editor.module.instrument_names = vec!["Piano".into()];
+        editor.use_font(0, path.into(), false);
+        editor.instrument = 1;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(780.0, 860.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, editor: &mut Editor| editor.instrument_window(ui),
+                editor,
+            );
+        harness.run();
+        // As for the device's.
+        harness.snapshot(if cfg!(feature = "plugins") {
+            "midi_soundfont_panel_plugins"
+        } else {
+            "midi_soundfont_panel"
+        });
     }
 
     /// A MIDI instrument played by a device: the port, the bank select, the preset. The port is
