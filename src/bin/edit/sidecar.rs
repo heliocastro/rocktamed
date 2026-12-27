@@ -23,16 +23,39 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// An installed plugin. Its path says whether it is a VST3 or a CLAP one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Which {
+    pub path: String,
+    /// The one meant of those a CLAP file holds. Empty for the first, and for a VST3 plugin.
+    pub id: String,
+}
+
+impl Which {
+    pub fn at(path: impl Into<String>) -> Self {
+        Which {
+            path: path.into(),
+            id: String::new(),
+        }
+    }
+
+    /// Its interface, as an `.rmed` has it: 1 for VST3, 2 for CLAP.
+    pub fn api(&self) -> u8 {
+        let extension = std::path::Path::new(&self.path).extension();
+        1 + extension.is_some_and(|e| e.eq_ignore_ascii_case("clap")) as u8
+    }
+}
+
 /// What a slot plays that the module does not say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dest {
     /// A SoundFont instrument: the slot plays this font's patch at `bank` and `program`. It is
     /// not a MIDI instrument, has no channel, and in the module is an empty slot.
     Font { path: String, bank: u8, program: u8 },
-    /// A MIDI instrument played by an instance of the VST3 plugin at `path`, its own: two slots
-    /// never share one. Empty for a sidecar from before slots had a plugin each, written as a
-    /// bare `vst3 <slot>`; such a slot plays the plugin the editor last picked.
-    Vst3 { path: String },
+    /// A MIDI instrument played by an instance of a VST3 or CLAP plugin, its own: two slots
+    /// never share one. Without a path for a sidecar from before slots had a plugin each, written
+    /// as a bare `vst3 <slot>`; such a slot plays the plugin the editor last picked.
+    Plugin(Which),
     /// A MIDI instrument played by a device on a MIDI output port, by the port's name, with the
     /// bank selected before each program change when there is one: MED sends none.
     Device { port: String, bank: Option<u8> },
@@ -164,7 +187,7 @@ impl Sidecar {
                 Some("vst3") => {
                     if let Some(slot) = slot(words.next()) {
                         let path = words.collect::<Vec<_>>().join(" ");
-                        out.dests.insert(slot, Dest::Vst3 { path });
+                        out.dests.insert(slot, Dest::Plugin(Which::at(path)));
                     }
                 }
                 Some("take") => {
@@ -230,18 +253,10 @@ mod tests {
                 program: 12,
             },
         );
-        sidecar.dests.insert(
-            62,
-            Dest::Vst3 {
-                path: "/Plug-Ins/Mini V3.vst3".into(),
-            },
-        );
-        sidecar.dests.insert(
-            61,
-            Dest::Vst3 {
-                path: String::new(),
-            },
-        );
+        sidecar
+            .dests
+            .insert(62, Dest::Plugin(Which::at("/Plug-Ins/Mini V3.vst3")));
+        sidecar.dests.insert(61, Dest::Plugin(Which::default()));
         sidecar.dests.insert(
             9,
             Dest::Sloop {

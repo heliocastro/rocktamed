@@ -281,7 +281,7 @@ slot uses. What is on the other end of the channel is picked in the instrument w
 *plays through*:
 
 - **nothing** — the notes go nowhere, as from an Amiga with nothing on its serial port.
-- **VST3** — a plugin of the slot's own (below): two slots never share an instance.
+- **plugin** — a VST3 or CLAP plugin of the slot's own (below): two slots never share an instance.
 - **MIDI device** — a device on a MIDI output port: a synth on a cable, a hardware module, or
   another program listening on a virtual port (macOS's IAC bus, say). Built with `midi-output`,
   which `midi-input` brings with it: the same crate, and a build that took a keyboard but could
@@ -439,31 +439,33 @@ not read the sidecar. Told of a font or a plugin, it plays all MIDI instruments 
 cargo run --release --features sf2 --bin rocktamed-render -- song.med out.wav 60 --sf2 font.sf2
 ```
 
-## VST3 instruments
+## Plugin instruments
 
 ```
-cargo run --release --features gui,audio,sf2,midi-input,vst3 --bin rocktamed -- song.med
+cargo run --release --features gui,audio,sf2,midi-input,vst3,clap --bin rocktamed -- song.med
 ```
 
-Built with `vst3`, the instrument panel has *scan VST3*. It finds the installed VST3
+Built with `vst3`, `clap` or both, the instrument panel has *scan plugins*. It finds the installed VST3
 instruments through [vst3-host](https://github.com/HelgeSverre/rust-vst3-host), which keeps
-VST3's COM behind a safe API. Scanning loads every plugin to read it, so it takes a while (about
-20 seconds for 30 plugins). It runs in a separate process, the editor itself started with
-`--scan-vst3`, which prints what it finds and exits. That is because a plugin can crash whatever
+VST3's COM behind a safe API, and the CLAP ones through [Clack](https://github.com/prokopyl/clack), in the
+folders CLAP names and those in `CLAP_PATH`. Scanning loads every plugin to read it, so it takes a while (about
+20 seconds for 30 plugins). It runs in separate processes, the editor itself started with
+`--scan-vst3` and with `--scan-clap`, which print what they find and exit. That is because a plugin can crash whatever
 loaded it just by being loaded and unloaded. Arturia's Wurli V2 leaves a run-loop callback behind
 that fires once it is gone, and it crashed the editor twice before the scan moved out. The
-editor keeps whatever the helper listed before any crash. The list is kept in `vst3-cache`
+editor keeps whatever each helper listed before any crash. The list is kept in `plugin-cache`
 beside the settings file and read back at start, so a scan runs once. *rescan* makes it again
 after new plugins are installed. The list then picks the slot's plugin, which loads
-at the output device's rate, on the main thread, as VST3 requires of everything but processing.
+at the output device's rate, on the main thread, as VST3 and CLAP require of everything but processing.
 It was loaded on a thread of its own at first, and Arturia's ARP 2600 V3 then flooded the main
 run loop with timers and callbacks until the editor never drew another frame: JUCE plugins take
 whichever thread initialises them for their message thread. Loading blocks the window for a
-second or so, after a frame that says so. Each VST3 slot gets an instance of its own, the same
+second or so, after a frame that says so. Each plugin slot gets an instance of its own, the same
 plugin in two slots included, loaded one after the other when a song opens; it plays the slot's
 MIDI channel, and the keyboard's notes on the slot. Two slots on one channel each hear both, as
-any two instruments on one channel do. The slot's plugin is kept in the sidecar; the one picked
-last, in the settings file, is what a slot newly set to *VST3* starts with.
+any two instruments on one channel do. The slot's plugin is kept in the song; the one picked
+last, in the settings file, is what a slot newly set to *plugin* starts with. A CLAP file may hold several
+plugins, and each instrument among them is in the list.
 
 Once a slot's plugin has loaded, the panel has:
 
@@ -472,7 +474,7 @@ Once a slot's plugin has loaded, the panel has:
 - **stop sound** — every note off and every sound off, on all sixteen channels, at the plugin's
   next buffer. It flips a switch the audio thread reads, so it never waits on the lock the plugin
   renders under.
-- **patch** — the plugin's patches, browsed with ◀ and ▶ or picked from the list. They are read
+- **patch** — for VST3 only, the plugin's patches, browsed with ◀ and ▶ or picked from the list. They are read
   when the plugin loads, and again with *reread*: first the programs the plugin lists itself
   (VST3's `IUnitInfo`, named after their unit when more than one unit has programs), then the
   `.vstpreset` files installed for it, marked *(file)*. Those are looked for, a few folders deep,
@@ -488,8 +490,15 @@ Once a slot's plugin has loaded, the panel has:
   their `IMidiMapping` maps no controller 130 either. Rendered after programs none, 0, 5 and 20,
   a note came out identical to the bit on both (2026-12-21).
 
-A song's MIDI dumps (`10`) do reach the plugins, whole, `F0` to `F7`, as VST3 data events: every
-VST3 plugin gets each one, whatever channels it plays, as every device on a cable would. Osirus
+A CLAP plugin gets the song's messages in the best form it takes: MIDI 2.0, so with the 16-bit
+velocities and note bends of the block's events, MIDI 1.0, or CLAP's own notes. On macOS its window is one
+the editor makes and the plugin puts its view in. Elsewhere only a plugin that can open a window of its own
+shows one, which has not been tried. The window cannot be resized by hand, only by the plugin. Checked on
+Osirus (2026-12-27): it is found, sounds, takes a Virus parameter change, opens and closes its window, and
+after its song is opened again its state is the same to the byte.
+
+A song's MIDI dumps (`10`) do reach the plugins, whole, `F0` to `F7`, as VST3 data events or CLAP SysEx: every
+plugin gets each one, whatever channels it plays, as every device on a cable would. Osirus
 took a Virus parameter change so, and ignored the same bytes without `F0` and `F7`. At most 64
 dumps and 64 KiB wait for one buffer; more are dropped.
 
@@ -504,6 +513,7 @@ The patch picked and the sound shaped in the plugin's window are saved with an `
 
 ```
 cargo run --release --features vst3 --bin rocktamed-render -- song.med out.wav 60 --vst3 "/Library/Audio/Plug-Ins/VST3/Mini V3.vst3"
+cargo run --release --features clap --bin rocktamed-render -- song.med out.wav 60 --clap /Library/Audio/Plug-Ins/CLAP/Osirus.clap
 ```
 
 ## Playing from a MIDI keyboard
@@ -555,7 +565,7 @@ Everything else the keyboard sends on a channel goes to the current instrument t
 (mod wheel, the knobs and faders a controller maps to attack, cutoff and so on), pitch bend,
 program changes and channel and key pressure. Like notes, they are moved onto the instrument's
 own MIDI channel whatever channel they came in on. A sampled instrument has nowhere to take
-them. A SoundFont takes them as General MIDI does, and a VST3 plugin through its own MIDI
+them. A SoundFont takes them as General MIDI does, a CLAP plugin as the MIDI they are, and a VST3 plugin through its own MIDI
 mapping, which is how vst3-host turns controllers and pitch bend into the plugin's parameters
 and a program change into its program list. A program chosen on the keyboard stays for as long
 as playback runs, so the instrument's next note does not send its own preset over it. It is not
@@ -626,7 +636,7 @@ machine's own setting, read again each time playback starts, so changing it in t
 settings takes effect on the next play. Below it are every output device there is: on macOS the
 CoreAudio devices Audio MIDI Setup lists, aggregate and multi-output devices and virtual ones like
 BlackHole included, and on Linux ALSA's. The inputs are listed under them, greyed: nothing records
-yet. Picking a device reopens a running stream on it, and reloads the VST3 plugins at its rate.
+yet. Picking a device reopens a running stream on it, and reloads the plugins at its rate.
 
 **level**, beside it, is how loud the editor plays, in dB, +6 by default and remembered once
 moved. The mixer plays at the original's level, and that is quiet next to music on a Mac: over 76

@@ -22,7 +22,7 @@ use super::Editor;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Nothing,
-    Vst3,
+    Plugin,
     Device,
     Sloop,
 }
@@ -721,7 +721,7 @@ impl Editor {
                     let what = match sample {
                         _ if settings.is_midi() => {
                             let via = match self.dests.get(&i) {
-                                Some(Dest::Vst3 { .. }) => "vst",
+                                Some(Dest::Plugin(_)) => "plug",
                                 Some(Dest::Device { .. }) => "dev",
                                 Some(Dest::Sloop { .. }) => "fm1",
                                 _ => "midi",
@@ -1099,7 +1099,7 @@ impl Editor {
         }
 
         let kind = match self.dests.get(&slot) {
-            Some(Dest::Vst3 { .. }) => Kind::Vst3,
+            Some(Dest::Plugin(_)) => Kind::Plugin,
             Some(Dest::Device { .. }) => Kind::Device,
             Some(Dest::Sloop { .. }) => Kind::Sloop,
             _ => Kind::Nothing,
@@ -1108,9 +1108,9 @@ impl Editor {
         ui.horizontal(|ui| {
             ui.label("plays through");
             ui.selectable_value(&mut picked, Kind::Nothing, "nothing");
-            ui.add_enabled_ui(cfg!(feature = "vst3"), |ui| {
-                ui.selectable_value(&mut picked, Kind::Vst3, "VST3")
-                    .on_disabled_hover_text("built without vst3");
+            ui.add_enabled_ui(cfg!(feature = "plugins"), |ui| {
+                ui.selectable_value(&mut picked, Kind::Plugin, "plugin")
+                    .on_disabled_hover_text("built without vst3 and clap");
             });
             ui.add_enabled_ui(cfg!(feature = "midi-output"), |ui| {
                 ui.selectable_value(&mut picked, Kind::Device, "MIDI device")
@@ -1128,12 +1128,10 @@ impl Editor {
             match picked {
                 Kind::Nothing => self.set_dest(slot, None),
                 // The plugin picked last, until another is picked for this slot.
-                Kind::Vst3 => self.set_dest(
-                    slot,
-                    Some(Dest::Vst3 {
-                        path: self.settings.vst3.clone().unwrap_or_default(),
-                    }),
-                ),
+                Kind::Plugin => {
+                    let last = self.settings.plugin.clone().unwrap_or_default();
+                    self.set_dest(slot, Some(Dest::Plugin(last)))
+                }
                 Kind::Device => self.set_dest(
                     slot,
                     Some(Dest::Device {
@@ -1186,8 +1184,8 @@ impl Editor {
                     ));
                 }
             }
-            Some(Dest::Vst3 { .. }) => {
-                #[cfg(feature = "vst3")]
+            Some(Dest::Plugin(_)) => {
+                #[cfg(feature = "plugins")]
                 self.plugin_panel(ui, slot);
                 self.preset_number(ui, slot);
             }

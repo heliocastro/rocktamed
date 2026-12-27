@@ -10,7 +10,7 @@ license = "GPL-3.0-or-later"
 description = "Reimplementation of OctaMED SoundStudio"
 
 [dependencies]
-clack-extensions = { version = "0.2", features = ["clack-host", "note-ports"], optional = true }
+clack-extensions = { version = "0.2", features = ["clack-host", "gui", "note-ports", "state"], optional = true }
 clack-host = { version = "0.2", optional = true }
 cpal = { version = "0.18.2", optional = true }
 eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"], optional = true }
@@ -24,6 +24,9 @@ vst3-host = { version = "0.9.0", default-features = false, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 coremidi = { version = "0.9.2", optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSGraphics", "NSResponder", "NSView", "NSWindow"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"], optional = true }
 
 # coremidi gives a virtual destination's callback a reference to nothing, of no size, which a
 # debug build's null check aborts on. Only the tests make one.
@@ -61,9 +64,12 @@ midi-input = ["dep:midir", "midi-output"]
 midi-output = ["audio", "dep:midir", "dep:coremidi"]
 # VST3 instruments for MIDI slots, with vst3-host (MIT), which keeps VST3's COM behind a safe
 # API. See PLAN.md, Phase 6.
-vst3 = ["dep:vst3-host"]
-# CLAP instruments for MIDI slots, with clack-host (MIT/Apache-2.0). See PLAN.md, Phase 6.
-clap = ["dep:clack-host", "dep:clack-extensions"]
+vst3 = ["dep:vst3-host", "plugins"]
+# CLAP instruments for MIDI slots, with clack-host (MIT/Apache-2.0). On macOS the window a plugin's
+# view goes into is made with objc2 (MIT). See PLAN.md, Phase 6.
+clap = ["dep:clack-host", "dep:clack-extensions", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "plugins"]
+# What vst3 and clap have in common. They turn it on; it is nothing by itself.
+plugins = []
 
 [[bin]]
 name = "rocktamed-render"

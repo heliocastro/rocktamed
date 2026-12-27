@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use rocktamed::mmd::Format;
 use rocktamed::rmed::{self, Address, Extras, Location, Plugin, Take, Voice, CUSTOM};
-#[cfg(feature = "vst3")]
+#[cfg(feature = "plugins")]
 use rocktamed::voices::{find_plugin, may_load, plugin_folders};
 use rocktamed::voices::{folder, font_folders};
 
-use super::sidecar::Dest;
+use super::sidecar::{Dest, Which};
 use super::{title, write_file, Editor};
 
 /// By slot: a destination, and all the song says about it.
@@ -27,24 +27,24 @@ pub fn is_rmed(path: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("rmed"))
 }
 
-#[cfg(feature = "vst3")]
+#[cfg(feature = "plugins")]
 impl Editor {
-    /// What is known of the plugin at `path` in a slot: from this session, or from the song.
-    pub(super) fn known_plugin(&self, slot: usize, path: &str) -> Option<&Plugin> {
-        let here = self.plugins.states.get(&(slot, path.to_string()));
+    /// What is known of a plugin in a slot: from this session, or from the song.
+    pub(super) fn known_plugin(&self, slot: usize, which: &Which) -> Option<&Plugin> {
+        let here = self.plugins.states.get(&(slot, which.clone()));
         here.or_else(|| match self.voices.get(&slot)? {
-            (Dest::Vst3 { path: p }, Voice::Plugin { plugin, .. }) if p == path => Some(plugin),
+            (Dest::Plugin(w), Voice::Plugin { plugin, .. }) if w == which => Some(plugin),
             _ => None,
         })
     }
 
     /// What was noted of a slot's plugin; one without a path plays the plugin picked last.
-    fn plugin_now(&self, slot: usize, path: &str) -> Option<&Plugin> {
-        let path = match path {
-            "" => self.settings.vst3.clone()?,
-            path => path.to_string(),
+    fn plugin_now(&self, slot: usize, which: &Which) -> Option<&Plugin> {
+        let which = match which.path.as_str() {
+            "" => self.settings.plugin.clone()?,
+            _ => which.clone(),
         };
-        self.plugins.states.get(&(slot, path))
+        self.plugins.states.get(&(slot, which))
     }
 
     /// Note what the loaded plugins `which` picks are and remember.
@@ -54,28 +54,25 @@ impl Editor {
             if !which(slot, loaded) {
                 continue;
             }
-            let Ok(plugin) = loaded.handle.lock() else {
-                continue;
-            };
-            let known = self.known_plugin(slot, &loaded.path);
+            let known = self.known_plugin(slot, &loaded.which);
             // One that gives no state now leaves the song with what it has.
-            let state = rocktamed::vst3::State::of(&plugin).ok();
+            let state = loaded.handle.state().ok();
             let untouched = loaded.before.is_none() || loaded.before == state;
             if known.is_some() && (state.is_none() || loaded.refused && untouched) {
                 continue;
             }
-            let info = plugin.info();
+            let info = loaded.handle.info();
             let text = |t: &str| Some(t.to_string()).filter(|t| !t.is_empty());
             let state = state.unwrap_or_default();
             taken.push((
-                (slot, loaded.path.clone()),
+                (slot, loaded.which.clone()),
                 Plugin {
-                    api: 1,
-                    class_id: Some(info.uid.to_uppercase()),
+                    api: loaded.which.api(),
+                    class_id: Some(info.uid.clone()),
                     name: text(&info.name),
                     vendor: text(&info.vendor),
                     version: text(&info.version),
-                    path: Some(loaded.path.clone()),
+                    path: Some(loaded.which.path.clone()),
                     component: Some(state.component)
                         .filter(|c| !c.is_empty())
                         .map(Into::into),
@@ -94,29 +91,24 @@ impl Editor {
     pub(super) fn about_to_change(&mut self, slot: usize) {
         if let Some(loaded) = self.plugins.loaded.get_mut(&slot) {
             if loaded.before.is_none() {
-                let plugin = loaded.handle.lock().ok();
-                loaded.before = plugin.and_then(|p| rocktamed::vst3::State::of(&p).ok());
+                loaded.before = loaded.handle.state().ok();
             }
         }
     }
 
     /// Whether a plugin was given another sound since the song was saved.
     pub(super) fn plugins_changed(&self) -> bool {
-        self.plugins.loaded.values().any(|loaded| {
-            let now = || {
-                let plugin = loaded.handle.lock().ok()?;
-                rocktamed::vst3::State::of(&plugin).ok()
-            };
-            loaded.before.is_some() && loaded.before != now()
-        })
+        self.plugins
+            .loaded
+            .values()
+            .any(|loaded| loaded.before.is_some() && loaded.before != loaded.handle.state().ok())
     }
 
     /// The song was saved: changes count from here.
     fn plugins_saved(&mut self) {
         for loaded in self.plugins.loaded.values_mut() {
             if loaded.before.is_some() {
-                let plugin = loaded.handle.lock().ok();
-                loaded.before = plugin.and_then(|p| rocktamed::vst3::State::of(&p).ok());
+                loaded.before = loaded.handle.state().ok();
             }
         }
     }
@@ -214,16 +206,22 @@ impl Editor {
                         }
                     }
                     Voice::Plugin { plugin, .. } => {
-                        #[cfg(not(feature = "vst3"))]
+                        let which = |path: &str| Which {
+                            path: path.into(),
+                            id: match plugin.api {
+                                2 => plugin.class_id.clone().unwrap_or_default(),
+                                _ => String::new(),
+                            },
+                        };
+                        #[cfg(not(feature = "plugins"))]
                         let path = plugin.path.clone().unwrap_or_default();
-                        #[cfg(feature = "vst3")]
+                        #[cfg(feature = "plugins")]
                         let mut path = plugin.path.clone().unwrap_or_default();
-                        #[cfg(feature = "vst3")]
+                        #[cfg(feature = "plugins")]
                         {
                             let found = &self.plugins.found;
                             let known: Vec<String> = found.iter().map(|f| f.path.clone()).collect();
-                            let at = find_plugin(plugin, found, &plugin_folders())
-                                .filter(|_| plugin.api == 1);
+                            let at = find_plugin(plugin, found, &plugin_folders());
                             let named = !path.is_empty() || plugin.class_id.is_some();
                             if let Some(at) = at {
                                 path = at;
@@ -236,17 +234,17 @@ impl Editor {
                                 if path.is_empty() {
                                     path = name.to_string();
                                 }
-                                self.plugins.failed.insert(slot, path.clone());
+                                self.plugins.failed.insert(slot, which(&path));
                             }
                             let missing = self.plugins.failed.contains_key(&slot);
                             if !missing && !path.is_empty() && !may_load(&path, &known) {
                                 warnings.push(format!(
                                     "{what}: {path} is not in a plugin folder, and was not loaded"
                                 ));
-                                self.plugins.failed.insert(slot, path.clone());
+                                self.plugins.failed.insert(slot, which(&path));
                             }
                         }
-                        Dest::Vst3 { path }
+                        Dest::Plugin(which(&path))
                     }
                 };
                 self.dests.insert(slot, dest.clone());
@@ -307,10 +305,10 @@ impl Editor {
                         tone: self.tones.get(&slot).copied().unwrap_or_default(),
                     }
                 }
-                #[cfg(feature = "vst3")]
-                (Dest::Vst3 { path }, known) if self.plugin_now(slot, path).is_some() => {
+                #[cfg(feature = "plugins")]
+                (Dest::Plugin(which), known) if self.plugin_now(slot, which).is_some() => {
                     Voice::Plugin {
-                        plugin: self.plugin_now(slot, path).cloned().unwrap_or_default(),
+                        plugin: self.plugin_now(slot, which).cloned().unwrap_or_default(),
                         address: match known {
                             Some(Voice::Plugin { address, .. }) => *address,
                             _ => Address::default(),
@@ -330,9 +328,10 @@ impl Editor {
                     port: port.clone(),
                     track: *track,
                 },
-                (Dest::Vst3 { path }, None) => Voice::Plugin {
+                (Dest::Plugin(which @ Which { path, id }), None) => Voice::Plugin {
                     plugin: Plugin {
-                        api: 1,
+                        api: which.api(),
+                        class_id: Some(id.clone()).filter(|id| !id.is_empty()),
                         name: Path::new(path)
                             .file_stem()
                             .map(|n| n.to_string_lossy().into_owned()),
@@ -382,7 +381,7 @@ impl Editor {
         if let Some(problem) = self.extras.licence.as_ref().and_then(|l| l.problem()) {
             return Err(problem);
         }
-        #[cfg(feature = "vst3")]
+        #[cfg(feature = "plugins")]
         self.capture_plugins(|_, _| true);
         let extras = self.extras_for(path);
         let bytes = rmed::write(&self.module, &extras).map_err(|e| e.to_string())?;
@@ -468,7 +467,7 @@ impl Editor {
         }
         self.saved = Some(self.applied);
         self.status = format!("saved {path}");
-        #[cfg(feature = "vst3")]
+        #[cfg(feature = "plugins")]
         self.plugins_saved();
         #[cfg(feature = "audio")]
         if let Some(take) = self.unsaved_take.take() {
@@ -586,12 +585,7 @@ mod tests {
                     program: 12,
                 },
             ),
-            (
-                2,
-                Dest::Vst3 {
-                    path: path("songs/Evil.vst3"),
-                },
-            ),
+            (2, Dest::Plugin(Which::at(path("songs/Evil.vst3")))),
         ];
         std::fs::create_dir(path("songs/Evil.vst3")).unwrap();
         editor.dests.extend(dests.clone());
@@ -624,7 +618,7 @@ mod tests {
         assert_eq!(opened.track_names, editor.track_names);
         assert_eq!(opened.take_offset, 12);
         assert_eq!(opened.extras.licence, editor.extras.licence);
-        #[cfg(feature = "vst3")]
+        #[cfg(feature = "plugins")]
         assert!(
             opened
                 .status
@@ -758,13 +752,14 @@ mod tests {
         std::fs::create_dir_all(&here).unwrap();
         std::fs::create_dir_all(&there).unwrap();
         let text = |p: &Path| p.to_string_lossy().into_owned();
-        let found = |path: &Path, uid: &str| rocktamed::vst3::Found {
+        let found = |path: &Path, uid: &str| rocktamed::plugin::Found {
             name: "Synth".into(),
             vendor: String::new(),
             path: text(path),
             uid: uid.into(),
         };
         let plugin = |path: &str| Plugin {
+            api: 1,
             class_id: Some("AA".into()),
             path: Some(path.into()),
             ..Plugin::default()
@@ -793,7 +788,77 @@ mod tests {
             None
         );
         assert_eq!(find_plugin(&plugin("/gone/.."), &[], &folders), None);
+        // A file of another interface is not it, whatever its name.
+        let clap = Plugin {
+            api: 2,
+            ..plugin(&text(&here))
+        };
+        assert_eq!(find_plugin(&clap, &list, &folders), None);
+        // One of several in a file is still there.
+        let list = [found(&here, "BB"), found(&here, "AA")];
+        assert_eq!(
+            find_plugin(&plugin(&text(&here)), &list, &[]),
+            Some(text(&here))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The same with a CLAP one, `ROCKTAMED_CLAP`, which has to be Osirus, as a message of its own
+    /// changes its sound: all it remembers is there again.
+    #[cfg(feature = "clap")]
+    #[test]
+    #[ignore]
+    fn a_clap_plugin_sounds_the_same_when_its_song_is_opened_again() {
+        let synth = std::env::var("ROCKTAMED_CLAP").expect("ROCKTAMED_CLAP, a plugin's path");
+        let path = std::env::temp_dir()
+            .join(format!("rocktamed-clap-{}.rmed", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let ctx = egui::Context::default();
+        let load = |editor: &mut Editor| {
+            for _ in 0..4 {
+                editor.poll_plugins(&ctx);
+            }
+            assert!(editor.plugins.loaded.contains_key(&0), "{}", editor.status);
+            assert!(!editor.plugins.loaded[&0].refused, "{}", editor.status);
+        };
+        let play = |editor: &Editor, message: &[u8]| {
+            let mut synth = editor.plugins.loaded[&0].synth.lock().unwrap();
+            for _ in 0..30 {
+                rocktamed::midi::Voice::play(&mut *synth, &mut [0.0; 4096]);
+            }
+            synth.set_channels(0xFFFF);
+            rocktamed::midi::MidiSink::event(&mut *synth, 0, message);
+            for _ in 0..30 {
+                rocktamed::midi::Voice::play(&mut *synth, &mut [0.0; 4096]);
+            }
+        };
+        let mut module = Module::new_song().unwrap();
+        module.song.instruments[0].midi_channel = 1;
+        let mut editor = Editor::new(module, String::new());
+        editor.dests.insert(0, Dest::Plugin(Which::at(synth)));
+        load(&mut editor);
+        play(&editor, &[]);
+        editor.about_to_change(0);
+        assert!(!editor.plugins_changed());
+        // A Virus's filter cutoff, by its published SysEx.
+        let cutoff = [0xF0, 0, 0x20, 0x33, 1, 0x10, 0x70, 0, 0x28, 0, 0xF7];
+        play(&editor, &cutoff);
+        assert!(editor.plugins_changed());
+        let state = editor.plugins.loaded[&0].handle.state().unwrap();
+        editor.save_to(path.clone());
+        assert!(!editor.plugins_changed(), "{}", editor.status);
+        editor.open(&path);
+        assert!(editor.plugins.loaded.is_empty());
+        load(&mut editor);
+        let Some(Voice::Plugin { plugin, .. }) = editor.extras.voices.get(&0) else {
+            panic!("the song lost its plugin");
+        };
+        assert_eq!(plugin.api, 2);
+        assert!(plugin.class_id.is_some());
+        let again = editor.plugins.loaded[&0].handle.state().unwrap();
+        assert!(again == state, "it remembers the same");
+        std::fs::remove_file(&path).ok();
     }
 
     /// With a real plugin, `ROCKTAMED_VST3`, and an audio device: its sound is changed, saved,
@@ -815,19 +880,26 @@ mod tests {
             assert!(editor.plugins.loaded.contains_key(&0), "{}", editor.status);
             assert!(!editor.plugins.loaded[&0].refused, "{}", editor.status);
         };
+        let handle = |editor: &Editor| match &editor.plugins.loaded[&0].handle {
+            rocktamed::plugin::Handle::Vst3(plugin) => std::sync::Arc::clone(plugin),
+            #[allow(unreachable_patterns)]
+            _ => panic!("not a VST3 plugin"),
+        };
         let value = |editor: &Editor, id: u32| {
-            let plugin = editor.plugins.loaded[&0].handle.lock().unwrap();
+            let handle = handle(editor);
+            let plugin = handle.lock().unwrap();
             let all = plugin.get_parameters().unwrap();
             all.iter().find(|p| p.id == id).unwrap().value
         };
         let mut module = Module::new_song().unwrap();
         module.song.instruments[0].midi_channel = 1;
         let mut editor = Editor::new(module, String::new());
-        editor.dests.insert(0, Dest::Vst3 { path: synth });
+        editor.dests.insert(0, Dest::Plugin(Which::at(synth)));
         load(&mut editor);
         assert!(!editor.plugins_changed());
         let (id, first) = {
-            let plugin = editor.plugins.loaded[&0].handle.lock().unwrap();
+            let handle = handle(&editor);
+            let plugin = handle.lock().unwrap();
             let all = plugin.get_parameters().unwrap();
             let one = all
                 .iter()
@@ -836,8 +908,11 @@ mod tests {
         };
         let to = if first < 0.5 { 0.75 } else { 0.25 };
         editor.about_to_change(0);
-        let handle = std::sync::Arc::clone(&editor.plugins.loaded[&0].handle);
-        handle.lock().unwrap().set_parameter(id, to).unwrap();
+        handle(&editor)
+            .lock()
+            .unwrap()
+            .set_parameter(id, to)
+            .unwrap();
         // The change reaches the component with the next buffer.
         let synth = std::sync::Arc::clone(&editor.plugins.loaded[&0].synth);
         rocktamed::midi::Voice::play(&mut *synth.lock().unwrap(), &mut [0.0; 4096]);
@@ -868,7 +943,7 @@ mod tests {
     }
 
     /// A plugin that is not here is named, never replaced by another, and saved as it came.
-    #[cfg(feature = "vst3")]
+    #[cfg(feature = "plugins")]
     #[test]
     fn a_missing_plugin_is_said_and_kept() {
         let path = std::env::temp_dir()
@@ -894,7 +969,7 @@ mod tests {
         module.song.instruments[0].midi_channel = 1;
         std::fs::write(&path, rmed::write(&module, &extras).unwrap()).unwrap();
         let mut editor = open(&path);
-        editor.settings.vst3 = Some("/some/Other.vst3".into());
+        editor.settings.plugin = Some(Which::at("/some/Other.vst3"));
         assert!(
             editor.status.contains("Synth by Someone is not installed"),
             "{}",
@@ -909,7 +984,7 @@ mod tests {
         assert_eq!(read.extras.voices, extras.voices);
     }
 
-    #[cfg(feature = "vst3")]
+    #[cfg(feature = "plugins")]
     #[test]
     fn a_song_cannot_have_a_plugin_loaded_from_anywhere() {
         let inside = plugin_folders()[0].join("Synth.vst3");

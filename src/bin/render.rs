@@ -184,7 +184,9 @@ fn with_plugin(_: &str, _: &mut Player, _: &mut [f32]) -> Result<(), String> {
 
 #[cfg(feature = "clap")]
 fn with_clap(path: &str, player: &mut Player, out: &mut [f32]) -> Result<(), String> {
-    rocktamed::clap::Synth::load(path, RATE)?.render(player, out);
+    // The plugin outlives its synth.
+    let (_plugin, mut synth) = rocktamed::clap::load(path, None, RATE)?;
+    midi::render(player, out, &mut [&mut synth]);
     Ok(())
 }
 

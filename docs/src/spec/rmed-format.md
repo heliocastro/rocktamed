@@ -487,24 +487,24 @@ Two instruments MUST NOT name the same `PLUG`: each has an instance of its own.
 
 | Tag | Type | Name |
 |---|---|---|
-| 1 | `u8` | Interface: 1 VST3. 2 is reserved for CLAP. **Always** |
-| 2 | `text` | Class ID, **always** when there is a state. A writer that never loaded the plugin may not know it. For VST3, 32 uppercase hexadecimal digits, as a `.vstpreset` file has it |
+| 1 | `u8` | Interface: 1 VST3, 2 CLAP. **Always** |
+| 2 | `text` | Class ID, **always** when there is a state. A writer that never loaded the plugin may not know it. For VST3, 32 uppercase hexadecimal digits, as a `.vstpreset` file has it. For CLAP, the `id` of the plugin's descriptor, exactly |
 | 3 | `text` | Plugin name |
 | 4 | `text` | Vendor |
 | 5 | `text` | The version that saved the state |
 | 6 | `text` | Path of the plugin on the machine that saved it |
-| 7 | `id` | The `DATA` chunk with the component's state |
-| 8 | `id` | The `DATA` chunk with the controller's state |
+| 7 | `id` | The `DATA` chunk with the component's state, or a CLAP plugin's whole state |
+| 8 | `id` | The `DATA` chunk with the controller's state. Never for CLAP |
 | 9 | `text` | The patch last picked, by name. For display only |
 
 5.8.1. The two states are exactly the bytes the plugin wrote: for VST3, from `IComponent::getState` and
-from `IEditController::getState`. A writer MUST NOT add a wrapper of its own. A plugin whose
+from `IEditController::getState`; for CLAP, to the stream of `clap_plugin_state.save`. A writer MUST NOT add a wrapper of its own. A plugin whose
 component and controller are one object, or whose controller keeps no state, has no tag 8. One that
 keeps none at all has neither.
 
 5.8.2. To restore, a reader gives the component's state to `IComponent::setState` and then to
 `IEditController::setComponentState`, and the controller's to `IEditController::setState`, as a
-*project* state.
+*project* state. For CLAP it gives the state to `clap_plugin_state.load`.
 
 5.8.3. The **class ID** says which plugin it is. A reader MUST look for it among the plugins installed on
 the machine, SHOULD try the path first, and MUST check that what it finds there has that class ID. It
