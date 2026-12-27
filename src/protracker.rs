@@ -88,7 +88,7 @@ fn text(bytes: &[u8]) -> String {
 }
 
 /// The note a period is nearest to, counted from C-1.
-fn note(period: u16) -> i32 {
+pub(crate) fn note_of(period: u16) -> i32 {
     1 + (12.0 * (C1 / period as f64).log2()).round() as i32
 }
 
@@ -167,7 +167,7 @@ pub fn read(data: &[u8]) -> Option<(Module, Vec<String>)> {
             };
             let period = u16::from_be_bytes([a & 0x0F, b]);
             if period != 0 {
-                let n = note(period);
+                let n = note_of(period);
                 low |= n < 1;
                 cell.note = n.clamp(1, 63) as u8;
             }

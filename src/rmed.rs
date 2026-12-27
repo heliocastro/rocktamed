@@ -573,6 +573,9 @@ fn info(module: &Module, extras: &Extras) -> Result<Vec<u8>> {
         Format::Mmd2 => Some("MMD2"),
         Format::Mmd3 => Some("MMD3"),
         Format::Mod => Some("MOD"),
+        Format::Med(2) => Some("MED2"),
+        Format::Med(3) => Some("MED3"),
+        Format::Med(_) => Some("MED4"),
         Format::Rmed => None,
     };
     match imported {

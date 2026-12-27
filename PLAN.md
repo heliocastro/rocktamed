@@ -548,8 +548,9 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
 
 6. **MOD, and the MED formats before OctaMED.** Asked for with step 1: every older format has to be
    readable. `src/protracker.rs` reads MOD, *done 2026-12-26*, checked only on songs its tests make:
-   there is no MOD among the test material. `MED2`, `MED3` and `MED4` are recognised and refused, for
-   want of a description that was read and of files to check against.
+   there is no MOD among the test material. `src/med.rs` reads `MED2` to `MED4`, *done 2026-12-27*, from
+   libxmp's published loaders, and reads its six test modules as it does. No dependency, and none of those
+   files is in the repository.
 
 **Settled by the user on 2026-12-27:** older formats are opened and never written. Every save is an `.rmed`.
 `Module::save` stays in the library, for the examples that make test songs for the original's player.

@@ -13,6 +13,7 @@ pub mod flac;
 pub mod import;
 pub mod limits;
 pub mod load;
+pub mod med;
 pub mod midi;
 pub mod mmd;
 pub mod protracker;
