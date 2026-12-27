@@ -127,6 +127,9 @@ RMED, `MMD0` to `MMD3`, `MED2` to `MED4`, and MOD: ProTracker's `M.K.` and its r
 fifteen-instrument songs of the first Soundtrackers. What a file is, is read from its first bytes and
 not from its name.
 
+Any of them may be packed with PowerPacker (`PP20`): it is unpacked in memory, and the file is left as it is. The
+layout comes from published descriptions. Encrypted files (`PX20`) are not read.
+
 `MED2` to `MED4` are what MED 1.12, 2.00 and 2.10 to 3.x wrote. The layouts come from published source,
 [libxmp](https://github.com/libxmp/libxmp)'s loaders, and not from MED itself. Read from libxmp's six test modules, all
 336 tracks and 22 samples are the ones libxmp reads (2026-12-27); how they sound was not compared with MED.

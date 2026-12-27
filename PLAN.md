@@ -555,7 +555,8 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
    readable. `src/protracker.rs` reads MOD, *done 2026-12-26*, checked only on songs its tests make:
    there is no MOD among the test material. `src/med.rs` reads `MED2` to `MED4`, *done 2026-12-27*, from
    libxmp's published loaders, and reads its six test modules as it does. No dependency, and none of those
-   files is in the repository.
+   files is in the repository. `src/powerpacker.rs` unpacks songs kept in PowerPacker's `PP20`, *done
+   2026-12-27*, from its published descriptions and with no dependency; four real songs packed with it open.
 
 **Settled by the user on 2026-12-27:** older formats are opened and never written. Every save is an `.rmed`.
 `Module::save` stays in the library, for the examples that make test songs for the original's player.
