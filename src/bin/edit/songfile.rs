@@ -198,6 +198,55 @@ impl Editor {
     }
 }
 
+/// Where fonts are kept: the folders the last ones came from, and the system's.
+fn font_folders(recent: &[String]) -> Vec<PathBuf> {
+    let recent = recent.iter().filter_map(|p| Path::new(p).parent());
+    let mut folders: Vec<PathBuf> = recent.map(Path::to_path_buf).collect();
+    if cfg!(target_os = "macos") {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        folders.extend(home.map(|h| h.join("Library/Audio/Sounds/Banks")));
+        folders.push("/Library/Audio/Sounds/Banks".into());
+    } else if cfg!(unix) {
+        folders.push("/usr/share/soundfonts".into());
+        folders.push("/usr/share/sounds/sf2".into());
+    }
+    folders
+}
+
+#[cfg(feature = "sf2")]
+impl Editor {
+    /// Ask where a font is that is not where the song has it.
+    pub(super) fn locate_font(&mut self, path: &str) {
+        let picked = rfd::FileDialog::new()
+            .add_filter("SoundFont", &["sf2", "SF2", "sf3", "SF3"])
+            .pick_file();
+        if let Some(to) = picked {
+            self.font_is_at(path, super::sidecar::absolute(&to));
+        }
+    }
+
+    /// Every slot that plays the font at `from` plays the one at `to`, with the patch it has. One
+    /// undo.
+    fn font_is_at(&mut self, from: &str, to: String) {
+        if self.font(&to).is_none() {
+            return;
+        }
+        let before = self.parts();
+        for dest in self.dests.values_mut() {
+            if let Dest::Font { path, .. } = dest {
+                if path == from {
+                    *path = to.clone();
+                }
+            }
+        }
+        self.record(before, None);
+        self.settings.font_opened(&to);
+        self.remember();
+        #[cfg(feature = "audio")]
+        self.idle();
+    }
+}
+
 impl Editor {
     /// Take in what an `.rmed` holds beyond its module, and say what was wrong with it.
     pub(super) fn adopt(&mut self, extras: Extras, mut warnings: Vec<String>) {
@@ -207,6 +256,7 @@ impl Editor {
             self.dests.clear();
             self.tones.clear();
             self.voices.clear();
+            let font_folders = font_folders(&self.settings.recent_fonts);
             for (&slot, voice) in &extras.voices {
                 let what = format!("instrument {:02X}", slot + 1);
                 let dest = match voice {
@@ -220,16 +270,15 @@ impl Editor {
                         track: *track,
                     },
                     Voice::Font {
-                        file,
+                        location,
                         bank,
                         program,
                         tone,
                     } => {
-                        let location = file.location.clone().unwrap_or_default();
                         // Slots share fonts, and checking one reads the whole of it.
                         let at = found
                             .entry(format!("{location:?}"))
-                            .or_insert_with(|| location.find(&here));
+                            .or_insert_with(|| location.find(&here, &font_folders));
                         let path = match at {
                             Some((path, differs)) => {
                                 if *differs {
@@ -242,13 +291,8 @@ impl Editor {
                                 path.to_string_lossy().into_owned()
                             }
                             None => {
-                                warnings.push(match &file.data {
-                                    Some(_) => format!(
-                                        "{what}: a SoundFont inside the song is not played yet"
-                                    ),
-                                    None => format!("{what}: {} is missing", location.name),
-                                });
-                                location.absolute.clone().unwrap_or(location.name)
+                                warnings.push(format!("{what}: {} is missing", location.name));
+                                location.absolute.as_ref().unwrap_or(&location.name).clone()
                             }
                         };
                         if *tone != Default::default() {
@@ -315,7 +359,7 @@ impl Editor {
     /// What goes into an `.rmed` at `path` beside the module.
     fn extras_for(&self, path: &str) -> Extras {
         let here = folder(path);
-        let mut fonts: BTreeMap<&str, File> = BTreeMap::new();
+        let mut fonts: BTreeMap<&str, Location> = BTreeMap::new();
         let mut voices = BTreeMap::new();
         for (&slot, dest) in &self.dests {
             // What the song said of this very destination: the bank's low half, a device's
@@ -335,25 +379,20 @@ impl Editor {
                         .voices
                         .values()
                         .find_map(|(d, voice)| match (d, voice) {
-                            (Dest::Font { path: p, .. }, Voice::Font { file, .. }) if p == path => {
-                                Some(file)
+                            (Dest::Font { path: p, .. }, Voice::Font { location, .. })
+                                if p == path =>
+                            {
+                                Some(location)
                             }
                             _ => None,
                         });
-                    let file = fonts.entry(path).or_insert_with(|| match before {
+                    let location = fonts.entry(path).or_insert_with(|| match before {
                         // Not there now: what the song knew of it is all there is.
-                        Some(file) if !Path::new(path).is_file() => file.clone(),
-                        _ => File {
-                            location: Some(Location::of(
-                                Path::new(path),
-                                &here,
-                                before.and_then(|f| f.location.as_ref()),
-                            )),
-                            data: before.and_then(|f| f.data.clone()),
-                        },
+                        Some(location) if !Path::new(path).is_file() => location.clone(),
+                        _ => Location::of(Path::new(path), &here, before),
                     });
                     Voice::Font {
-                        file: file.clone(),
+                        location: location.clone(),
                         bank: *bank as u16,
                         program: *program,
                         tone: self.tones.get(&slot).copied().unwrap_or_default(),
@@ -768,6 +807,41 @@ mod tests {
         );
         assert_eq!(editor.path, "a.rmed");
         assert!(!Path::new(&path).exists());
+    }
+
+    /// A font that moved is found by its name only where fonts are kept and only if it is the
+    /// same; otherwise the user says where it is, and every slot follows.
+    #[cfg(feature = "sf2")]
+    #[test]
+    fn a_soundfont_that_moved_is_found_or_named() {
+        let dir = std::env::temp_dir().join(format!("rocktamed-moved-font-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("banks")).unwrap();
+        let (old, new) = (dir.join("tiny.sf2"), dir.join("banks/tiny.sf2"));
+        std::fs::write(&old, rocktamed::sf2::tiny_font(5)).unwrap();
+        let location = Location::of(&old, &dir, None);
+        std::fs::rename(&old, &new).unwrap();
+        let banks = [dir.join("banks")];
+        assert_eq!(location.find(&dir, &[]), None);
+        assert_eq!(location.find(&dir, &banks), Some((new.clone(), false)));
+        std::fs::write(&new, rocktamed::sf2::tiny_font(6)).unwrap();
+        assert_eq!(
+            location.find(&dir, &banks),
+            None,
+            "another font of that name"
+        );
+
+        let mut editor = Editor::new(Module::new_song().unwrap(), String::new());
+        let dest = |path: &Path, program| Dest::Font {
+            path: path.to_string_lossy().into_owned(),
+            bank: 0,
+            program,
+        };
+        editor.dests.insert(0, dest(&old, 6));
+        editor.dests.insert(3, dest(&old, 7));
+        editor.font_is_at(&old.to_string_lossy(), new.to_string_lossy().into_owned());
+        assert_eq!(editor.dests[&0], dest(&new, 6));
+        assert_eq!(editor.dests[&3], dest(&new, 7), "with their patches");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(feature = "vst3")]

@@ -149,6 +149,12 @@ someone else could name any program. It is looked for where the song says, then 
 file name in the plugin folders. A list from before 2026-12-27 has no class IDs until *rescan*. A plugin that is not
 installed is named, its slot stays silent, and the song keeps all it had for it.
 
+**SoundFonts** are never inside a song: it has their name, place, size and checksum. One that is not where the song has it is
+looked for by name where fonts are kept, and taken only if its size and checksum match: the folders of the recent fonts and
+the system's (`Library/Audio/Sounds/Banks`, the user's and the machine's, on macOS; `/usr/share/soundfonts` and
+`/usr/share/sounds/sf2` on Linux). Failing that, *find it…* in the instrument's panel names the file, for every slot
+that plays it, and the patches stay as they are.
+
 **Plugins' sounds** are saved in an `.rmed`: the state of each slot's instance as it is at that moment, shaped in its window or
 picked as a patch, and given back when the song is opened. An instance that goes because its slot got
 another plugin, or because the audio device's rate changed, is remembered too, so an undo brings its sound back. A sound
