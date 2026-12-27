@@ -2,11 +2,9 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a song needs that the MMD format has no place for, kept beside it in
-//! `song.med.instruments`: the SoundFont instruments, what each MIDI instrument plays through,
-//! and the track colours. A
-//! module saved by Rocktamed stays one OctaMED opens; a song without the file plays as OctaMED
-//! would play it.
+//! What a song needs that the MMD format has no place for, as the editor kept it beside a `.med` in
+//! `song.med.instruments` before it saved every song as an `.rmed`: the SoundFont instruments, what
+//! each MIDI instrument plays through, and the track colours. Read only.
 //!
 //! One line per entry, words separated by single spaces, a path last so it may hold spaces:
 //!
@@ -19,7 +17,7 @@
 //! track 3 Bass
 //! ```
 //!
-//! Slots are written as the tracker shows them, 1-based hex; tracks 0-based decimal, as the
+//! Slots are as the tracker shows them, 1-based hex; tracks 0-based decimal, as the
 //! track heads show them. A line this version does not know is skipped.
 
 use std::collections::BTreeMap;
@@ -55,36 +53,15 @@ pub struct Sidecar {
     /// By slot: how a SoundFont instrument plays beyond its patch, where it is not the default.
     pub tones: BTreeMap<usize, Tone>,
     /// How many milliseconds earlier the take (`song.med.take.wav`) is mixed in: a recording
-    /// lags the song by the way out and back in. Written as `take <ms>`, when not 0.
+    /// lags the song by the way out and back in. A `take <ms>` line.
     pub take_offset: i32,
 }
 
 pub use rocktamed::tone::Tone;
 
-/// A tone's fifteen numbers as a `tone` line has them, in order: gain, A4 in tenths of a hertz,
-/// curve, temperament on, temperament, tonality, reverb on, its level, size, width and damping,
-/// chorus on, its level, depth and frequency.
-fn numbers(t: &Tone) -> [i32; 15] {
-    [
-        t.gain as i32,
-        t.pitch as i32,
-        t.curve as i32,
-        t.temper as i32,
-        t.temperament as i32,
-        t.tonality as i32,
-        t.reverb as i32,
-        t.reverb_level as i32,
-        t.reverb_size as i32,
-        t.reverb_width as i32,
-        t.reverb_damping as i32,
-        t.chorus as i32,
-        t.chorus_level as i32,
-        t.chorus_depth as i32,
-        t.chorus_frequency as i32,
-    ]
-}
-
-/// The tone a `tone` line's numbers give, each kept to its range.
+/// The tone a `tone` line's fifteen numbers give, each kept to its range: gain, A4 in tenths of a
+/// hertz, curve, temperament on, temperament, tonality, reverb on, its level, size, width and
+/// damping, chorus on, its level, depth and frequency.
 fn tone(n: [i32; 15]) -> Tone {
     let percent = |v: i32| v.clamp(0, 100) as u8;
     Tone {
@@ -220,70 +197,15 @@ impl Sidecar {
         out
     }
 
-    pub fn format(&self) -> String {
-        let mut out = String::new();
-        for (slot, dest) in &self.dests {
-            match dest {
-                Dest::Font {
-                    path,
-                    bank,
-                    program,
-                } => out += &format!("sf2 {:02X} {bank} {program} {path}\n", slot + 1),
-                Dest::Vst3 { path } if path.is_empty() => {
-                    out += &format!("vst3 {:02X}\n", slot + 1)
-                }
-                Dest::Vst3 { path } => out += &format!("vst3 {:02X} {path}\n", slot + 1),
-                Dest::Sloop { port, track } => {
-                    out += &format!("sloop {:02X} {track} {port}\n", slot + 1)
-                }
-                Dest::Device { port, bank } => {
-                    let bank = bank.map_or("-".to_string(), |b| b.to_string());
-                    out += &format!("midi {:02X} {bank} {port}\n", slot + 1)
-                }
-            }
-        }
-        for (slot, t) in &self.tones {
-            if *t != Tone::default() {
-                let words: Vec<String> = numbers(t).iter().map(i32::to_string).collect();
-                out += &format!("tone {:02X} {}\n", slot + 1, words.join(" "));
-            }
-        }
-        for (track, color) in &self.colors {
-            out += &format!("color {track} {color}\n");
-        }
-        for (track, name) in &self.names {
-            if let Some(name) = rocktamed::rmed::short_name(name) {
-                out += &format!("track {track} {name}\n");
-            }
-        }
-        if self.take_offset != 0 {
-            out += &format!("take {}\n", self.take_offset);
-        }
-        out
-    }
-
     /// Read the sidecar of the module at `module`; none, or an unreadable one, is empty.
     pub fn load(module: &str) -> Self {
         std::fs::read_to_string(path(module))
             .map(|text| Self::parse(&text))
             .unwrap_or_default()
     }
-
-    /// Write it beside the module at `module`, or remove a stale one when there is nothing to
-    /// keep, so a song with nothing extra has no extra file.
-    pub fn store(&self, module: &str) -> std::io::Result<()> {
-        let file = path(module);
-        if *self == Sidecar::default() {
-            return match std::fs::remove_file(&file) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            };
-        }
-        std::fs::write(&file, self.format())
-    }
 }
 
-/// A path written into the sidecar, made absolute so the song still finds it when opened from
+/// A font's path as a song keeps it, made absolute so the song still finds it when opened from
 /// elsewhere.
 #[cfg(feature = "sf2")]
 pub fn absolute(path: &std::path::Path) -> String {
@@ -298,7 +220,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_sidecar_survives_the_file() {
+    fn every_line_is_read() {
         let mut sidecar = Sidecar::default();
         sidecar.dests.insert(
             4,
@@ -357,13 +279,9 @@ mod tests {
                 ..Tone::default()
             },
         );
-        let text = sidecar.format();
-        assert_eq!(
-            text,
-            "sf2 05 8 12 /fonts/Grand Piano.sf2\nmidi 07 - IAC Driver Bus 1\nmidi 08 3 Synth\nsloop 0A 2 Melodee FM-1\nvst3 3E\nvst3 3F /Plug-Ins/Mini V3.vst3\ntone 05 -6 4320 2 1 4 2 1 30 60 0 0 0 20 40 0\ncolor 3 2\ntrack 3 Bass, low end\ntake 12\n",
-            "slots as the tracker shows them"
-        );
-        assert_eq!(Sidecar::parse(&text), sidecar);
+        let text = "sf2 05 8 12 /fonts/Grand Piano.sf2\nmidi 07 - IAC Driver Bus 1\nmidi 08 3 Synth\nsloop 0A 2 Melodee FM-1\nvst3 3E\nvst3 3F /Plug-Ins/Mini V3.vst3\ntone 05 -6 4320 2 1 4 2 1 30 60 0 0 0 20 40 0\ncolor 3 2\ntrack 3 Bass, low end\ntake 12\n";
+        // Slots as the tracker shows them.
+        assert_eq!(Sidecar::parse(text), sidecar);
     }
 
     #[test]
@@ -376,20 +294,5 @@ mod tests {
             Sidecar::default(),
             "slot 0, slot 64, no program, a future kind, track 99"
         );
-    }
-
-    #[test]
-    fn an_empty_sidecar_leaves_no_file() {
-        let module = std::env::temp_dir()
-            .join(format!("rocktamed-sidecar-{}.med", std::process::id()))
-            .to_string_lossy()
-            .into_owned();
-        let mut sidecar = Sidecar::default();
-        sidecar.colors.insert(0, 1);
-        sidecar.store(&module).unwrap();
-        assert_eq!(Sidecar::load(&module), sidecar);
-        Sidecar::default().store(&module).unwrap();
-        assert!(!path(&module).exists());
-        Sidecar::default().store(&module).unwrap();
     }
 }

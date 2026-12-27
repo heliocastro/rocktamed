@@ -16,7 +16,8 @@
 //!
 //! `F2` shows the instrument window (`edit/instruments.rs`). A MIDI slot's channel is set there,
 //! and what it plays through: a SoundFont of its own with `sf2`, a plugin of its own with `vst3`.
-//! What the MMD format has no place for is kept beside the song (`edit/sidecar.rs`).
+//! Songs are saved as `.rmed` only; what the editor once kept beside a `.med` is read
+//! (`edit/sidecar.rs`).
 //!
 //! Built with `midi-input`, the toolbar picks a MIDI input, and a keyboard on it plays the
 //! current instrument: key 48, the C under middle C, plays C-3.
@@ -1087,12 +1088,7 @@ impl Editor {
             0
         };
         let note = key as i16 + transpose - transport::C3_KEY + 25 + lift;
-        // MMD0 packs a note in six bits; the rest have seven.
-        let top = match self.module.format {
-            rocktamed::mmd::Format::Mmd0 => 63,
-            _ => 127,
-        };
-        if !(1..=top).contains(&note) {
+        if !(1..=127).contains(&note) {
             self.status = format!("key {key} is outside the notes this module holds");
             return None;
         }
@@ -2278,21 +2274,6 @@ impl Editor {
         }
     }
 
-    fn sidecar(&self) -> sidecar::Sidecar {
-        sidecar::Sidecar {
-            dests: self.dests.clone(),
-            tones: self.tones.clone(),
-            take_offset: self.take_offset,
-            colors: self
-                .colors
-                .iter()
-                .enumerate()
-                .filter_map(|(track, c)| Some((track, nearest((*c)?))))
-                .collect(),
-            names: self.track_names.clone(),
-        }
-    }
-
     fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
         use egui::Key;
         if modifiers.command {
@@ -2474,17 +2455,6 @@ const TRACK_COLORS: [(&str, [u8; 3]); 64] = [
 
 /// A colour as a song has it: red, green, blue.
 type Rgb = [u8; 3];
-
-/// The colour of [`TRACK_COLORS`] closest to this one, for a `.med`'s sidecar, which counts them.
-fn nearest(color: Rgb) -> u8 {
-    let far = |other: &Rgb| -> i32 {
-        std::iter::zip(color, other)
-            .map(|(a, b)| (a as i32 - *b as i32).pow(2))
-            .sum()
-    };
-    let closest = (0..TRACK_COLORS.len()).min_by_key(|i| far(&TRACK_COLORS[*i].1));
-    closest.unwrap_or(0) as u8
-}
 
 /// How much of a track's colour goes over the panel behind it.
 const TINT: f32 = 0.35;
@@ -3136,34 +3106,24 @@ impl Editor {
                         song.sections.len()
                     ));
 
-                    let rmed = songfile::is_rmed(&self.path);
-                    if rmed
-                        || !matches!(
-                            self.module.format,
-                            rocktamed::mmd::Format::Mmd0 | rocktamed::mmd::Format::Mmd1
-                        )
-                    {
-                        // An MMD sequence has 32 bytes for its name, the last of them a zero.
-                        let longest = if rmed { rocktamed::rmed::NAME } else { 31 };
-                        ui.collapsing("Play sequences", |ui| {
-                            for i in 0..self.module.song.sequences.len() {
-                                let mut name = self.module.song.sequences[i].name.clone();
-                                let changed = ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut name)
-                                            .hint_text(format!("Sequence #{i}"))
-                                            .char_limit(longest)
-                                            .desired_width(f32::INFINITY),
-                                    )
-                                    .changed();
-                                if changed {
-                                    let before = self.parts();
-                                    self.module.song.sequences[i].name = name;
-                                    self.record(before, Some(format!("sequence name {i}")));
-                                }
+                    ui.collapsing("Play sequences", |ui| {
+                        for i in 0..self.module.song.sequences.len() {
+                            let mut name = self.module.song.sequences[i].name.clone();
+                            let changed = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut name)
+                                        .hint_text(format!("Sequence #{i}"))
+                                        .char_limit(rocktamed::rmed::NAME)
+                                        .desired_width(f32::INFINITY),
+                                )
+                                .changed();
+                            if changed {
+                                let before = self.parts();
+                                self.module.song.sequences[i].name = name;
+                                self.record(before, Some(format!("sequence name {i}")));
                             }
-                        });
-                    }
+                        }
+                    });
                     ui.collapsing("Annotation", |ui| {
                         let mut text = self.module.annotation.clone().unwrap_or_default();
                         let changed = ui
@@ -3441,17 +3401,14 @@ impl Editor {
             let mut name = block.name.clone();
             ui.horizontal(|ui| {
                 ui.heading(format!("Block {:02}", self.block));
-                // MMD0 has nowhere to keep a block's name.
-                if (songfile::is_rmed(&self.path)
-                    || self.module.format != rocktamed::mmd::Format::Mmd0)
-                    && ui
-                        .add(
-                            egui::TextEdit::singleline(&mut name)
-                                .hint_text(format!("Block #{}", self.block))
-                                .char_limit(rocktamed::rmed::NAME)
-                                .desired_width(160.0),
-                        )
-                        .changed()
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut name)
+                            .hint_text(format!("Block #{}", self.block))
+                            .char_limit(rocktamed::rmed::NAME)
+                            .desired_width(160.0),
+                    )
+                    .changed()
                 {
                     name.retain(|c| !c.is_control());
                     rename = Some(name.clone());
@@ -3961,11 +3918,11 @@ mod tests {
     }
 
     /// New MIDI instruments take channels of their own; what one plays through undoes like any
-    /// edit, and is saved beside the song with its track colours, and read back on opening it.
+    /// edit, and is saved with the song, as are its track colours, and read back on opening it.
     #[test]
-    fn a_midi_instrument_keeps_its_channel_and_destination_beside_the_song() {
+    fn a_midi_instrument_keeps_its_channel_and_destination() {
         let path = std::env::temp_dir()
-            .join(format!("rocktamed-dest-{}.med", std::process::id()))
+            .join(format!("rocktamed-dest-{}.rmed", std::process::id()))
             .to_string_lossy()
             .into_owned();
         let mut editor = Editor::new(
@@ -3993,10 +3950,11 @@ mod tests {
 
         editor.save();
         assert!(!editor.dirty(), "{}", editor.status);
-        let opened = Editor::new(read_song(&path).unwrap().module, path.clone());
+        let song = read_song(&path).unwrap();
+        let mut opened = Editor::new(song.module, path.clone());
+        opened.adopt(song.extras, song.warnings);
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(format!("{path}.bak")).ok();
-        std::fs::remove_file(sidecar::path(&path)).ok();
         assert_eq!(opened.dests.get(&1), Some(&dest));
         assert_eq!(opened.colors[2], Some(TRACK_COLORS[1].1));
         assert_eq!(opened.track_names[&2], "Lead");
@@ -4004,11 +3962,11 @@ mod tests {
     }
 
     /// A SoundFont instrument is a slot of its own kind: no sample, no MIDI channel, taken so new
-    /// instruments go elsewhere, saved beside the song, and emptied by remove.
+    /// instruments go elsewhere, saved with the song, and emptied by remove.
     #[test]
     fn a_soundfont_instrument_is_its_own_slot() {
         let path = std::env::temp_dir()
-            .join(format!("rocktamed-font-{}.med", std::process::id()))
+            .join(format!("rocktamed-font-{}.rmed", std::process::id()))
             .to_string_lossy()
             .into_owned();
         let mut editor = Editor::new(
@@ -4034,7 +3992,9 @@ mod tests {
         );
 
         editor.save();
-        let opened = Editor::new(read_song(&path).unwrap().module, path.clone());
+        let song = read_song(&path).unwrap();
+        let mut opened = Editor::new(song.module, path.clone());
+        opened.adopt(song.extras, song.warnings);
         assert_eq!(opened.dests.get(&0), Some(&font), "read back");
         editor.remove_instrument(0);
         assert!(editor.dests.is_empty(), "remove empties it");
@@ -4042,7 +4002,6 @@ mod tests {
         assert_eq!(editor.dests.get(&0), Some(&font), "and undo brings it back");
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(format!("{path}.bak")).ok();
-        std::fs::remove_file(sidecar::path(&path)).ok();
     }
 
     /// MIDI instruments on one device share it: one port opened, one device carrying both their
