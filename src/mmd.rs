@@ -362,7 +362,6 @@ impl Note {
     }
 }
 
-/// A pattern. `notes` is row-major: line 0's tracks first, then line 1's.
 /// A MIDI 2.0 message in a block (RMED §5.5.4): a packet's two words, with the group, the channel
 /// and the note left 0 for the player to fill in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -386,6 +385,7 @@ impl Event {
     }
 }
 
+/// A pattern. `notes` is row-major: line 0's tracks first, then line 1's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Block {
     pub name: String,

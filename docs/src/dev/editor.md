@@ -582,6 +582,12 @@ them. Program changes are not recorded. A cell with events beside it has a dot a
 pointed at. Deleting the cell's note deletes its events, typing another drops the recorded velocity, and
 a cell with events alone is emptied the same way.
 
+A click on the dot, or *events* beside the block's size, opens a window with the events of the cell at the
+cursor. It follows the cursor. Each has how far into the line it is, the controller's number if it has one, and
+its value: velocities from 0 to 127, the rest in per cent of their range, all kept in full resolution.
+*add* puts in a new one at the start of the line, and 🗑 takes one away. A note has one velocity at most, and it stays at
+the line's start. Dragging or typing one value is one undo.
+
 Keys go down on the instrument current at that moment, and changing instrument while holding one
 does not move it.
 

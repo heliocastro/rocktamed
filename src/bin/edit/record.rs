@@ -9,10 +9,11 @@
 //! what else the keyboard says goes beside them as MIDI 2.0 events (RMED §5.5.4), at the time it
 //! was said. A keyboard that speaks MIDI 1.0 is recorded the same way, its values scaled up.
 
-use rocktamed::mmd::{Block, Event};
+use rocktamed::mmd::Event;
 use rocktamed::replay::Playhead;
 use rocktamed::ump::Packet;
 
+use super::events::drop_events;
 use super::Editor;
 
 /// A line, in the 65536ths of it an event's position counts.
@@ -200,13 +201,6 @@ impl Editor {
     fn phrase(&self) -> Option<String> {
         Some(format!("recording {}", self.recording.phrase))
     }
-}
-
-/// Take away the events beside one cell.
-pub(super) fn drop_events(block: &mut Block, line: usize, track: usize) {
-    block
-        .events
-        .retain(|e| (e.line as usize, e.track as usize) != (line, track));
 }
 
 #[cfg(test)]

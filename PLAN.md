@@ -507,7 +507,7 @@ justify here. `rocktamed-play` still plays on the default.
 already was: the slot's sample before and after, beside the module's parts. Two slots never share
 a plugin instance: each gets its own, which costs memory and never steals a voice.
 
-### Phase 8 — RMED, a song format of our own (in progress: steps 1 to 5 in)
+### Phase 8 — RMED, a song format of our own (done 2026-12-27)
 
 Asked for on 2026-12-26: a new default format, `.rmed`, an evolution of `.med` that does not have to be
 readable by OctaMED. It holds in one file what now takes a module and a sidecar, and what neither has:
@@ -543,7 +543,8 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
    channel and note of its track, and a cell's 16-bit velocity in place of the instrument's volume. The
    editor records them (`src/bin/edit/record.rs`): the velocity always, the rest while the song plays and is followed.
    A song without events plays as before. Tested on made-up messages, not with a keyboard, as
-   there is none here. Left: events cannot be edited one by one, a VST3 plugin gets their MIDI 1.0 translation, and
+   there is none here. They are edited one by one in a window of their own (`src/bin/edit/events.rs`),
+   *done 2026-12-27*. Left: a VST3 plugin gets their MIDI 1.0 translation, and
    recorded times are to the tick and not corrected for the output's latency.
 
 6. **MOD, and the MED formats before OctaMED.** Asked for with step 1: every older format has to be
