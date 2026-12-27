@@ -1218,6 +1218,15 @@ impl Editor {
                 .selected_text(if port.is_empty() { "pick a port" } else { port })
                 .show_ui(ui, |ui| {
                     // Listed as the menu opens: devices come and go.
+                    let own = super::midiout::OWN;
+                    if cfg!(unix)
+                        && ui
+                            .selectable_label(own == port, "Rocktamed, for other programs")
+                            .on_hover_text("a port of our own, for a program that listens to one")
+                            .clicked()
+                    {
+                        picked = Some(own.to_string());
+                    }
                     let ports = super::midiout::ports();
                     if ports.is_empty() {
                         ui.label("no MIDI outputs on this machine");

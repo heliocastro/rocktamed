@@ -327,6 +327,11 @@ slot uses. What is on the other end of the channel is picked in the instrument w
   the group. macOS only: elsewhere every port is MIDI 1.0. The song's values are scaled up, and
   the bank goes inside the program change.
 
+  **Rocktamed, for other programs** is a port the editor puts up itself while it runs, on macOS
+  and Linux. A program that listens to MIDI inputs finds *Rocktamed* among them, with no IAC bus
+  between. On macOS it speaks MIDI 2.0, and the system translates for a program that listens in
+  MIDI 1.0. The editor's own *MIDI in* does not list it.
+
   Several MIDI instruments on one port share it: it is opened once, and carries every channel
   routed to it. The audio thread never calls into CoreMIDI or ALSA: it queues each message for a
   thread of the port's own, and a full queue drops a message rather than make the audio wait.
