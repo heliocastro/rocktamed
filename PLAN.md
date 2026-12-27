@@ -526,8 +526,7 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
    (MIT/Zlib/Apache-2.0, with `adler2`), behind an `rmed` feature that `gui` turns on, so that a plain `cargo test`
    stays without any; the editor already builds it through `eframe`.
 2. **The editor and the tools open and save it** — *done 2026-12-26.* `rocktamed-render` and `rocktamed-play` read both.
-   A new song is an `.rmed`. An opened `.med` is saved as a `.med`, as now, and *save as…* offers
-   `.rmed` first. Track colours, SoundFonts, tones, devices and the take come from the sidecar on import.
+   Every song is saved as an `.rmed`, an opened `.med` too since 2026-12-27. Track colours, SoundFonts, tones, devices and the take come from the sidecar on import.
    The song's licence is picked from the SPDX list, which the editor carries, or is *Custom* with a
    text. A track's name is typed in its header, 64 characters at most, and is *Track #n* without one.
 3. **Plugin state** — *done 2026-12-27.* The component's and controller's bytes for each slot, out of
@@ -551,8 +550,8 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
    there is no MOD among the test material. `MED2`, `MED3` and `MED4` are recognised and refused, for
    want of a description that was read and of files to check against.
 
-**Open, for the user to settle:** whether an opened `.med` should be saved as `.rmed` instead. Step 2
-says no, because a `.med` holds things that would be lost without a word (specification §9.2).
+**Settled by the user on 2026-12-27:** older formats are opened and never written. Every save is an `.rmed`.
+`Module::save` stays in the library, for the examples that make test songs for the original's player.
 
 ### Phase 9 — live pads: playing a song block by block (for the future, put off 2026-12-27)
 

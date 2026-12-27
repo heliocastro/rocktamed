@@ -13,7 +13,7 @@ use rocktamed::mmd::{Block, Event};
 use rocktamed::replay::Playhead;
 use rocktamed::ump::Packet;
 
-use super::{songfile, Editor};
+use super::Editor;
 
 /// A line, in the 65536ths of it an event's position counts.
 const LINE: i64 = 0x1_0000;
@@ -68,13 +68,12 @@ impl Editor {
         }
     }
 
-    /// Whether the song can hold MIDI 2.0 events for the current instrument: an `.rmed`, and an
-    /// instrument that is sent MIDI.
+    /// Whether the song can hold MIDI 2.0 events for the current instrument: one that is
+    /// sent MIDI.
     fn keeps_events(&self) -> bool {
         let slot = self.instrument as usize - 1;
         let instrument = self.module.song.instruments.get(slot);
-        (self.path.is_empty() || songfile::is_rmed(&self.path))
-            && instrument.is_some_and(|i| i.is_midi())
+        instrument.is_some_and(|i| i.is_midi())
     }
 
     /// The event that gives a recorded note the velocity it was heard at: the key's, times the
@@ -236,8 +235,8 @@ mod tests {
         editor.record_packet(&Packet::voice(words), at);
     }
 
-    /// Stopped, a key goes in at the cursor with its velocity, half of it for half the volume; in
-    /// a .med, or on a sampled instrument, without.
+    /// Stopped, a key goes in at the cursor with its velocity, half of it for half the volume; on
+    /// a sampled instrument, without.
     #[test]
     fn a_key_entered_keeps_its_velocity_where_the_song_can() {
         let on = [0x4090_3C00, 0x8000_0000];
@@ -256,14 +255,11 @@ mod tests {
             "one undo"
         );
 
-        for (path, slot) in [("song.med", 1), ("", 2)] {
-            let mut e = editor();
-            e.path = path.into();
-            e.instrument = slot;
-            hear(&mut e, on, None);
-            assert_ne!(e.module.blocks[0].note(0, 0).unwrap().note, 0);
-            assert_eq!(e.module.blocks[0].events, [], "{path} {slot}");
-        }
+        let mut e = editor();
+        e.instrument = 2;
+        hear(&mut e, on, None);
+        assert_ne!(e.module.blocks[0].note(0, 0).unwrap().note, 0);
+        assert_eq!(e.module.blocks[0].events, []);
     }
 
     /// Playing, a chord goes across tracks on the nearest line, and what is said of each note goes

@@ -17,7 +17,7 @@ been a fourth file. Lose one, and the song opens without its sounds.
 
 MMD could not be stretched to hold them. Its structures are at fixed offsets, its instrument table
 stops at 63, and a module OctaMED cannot make sense of is worse than one it cannot open. So `.med`
-stays as it is, read and written for OctaMED, and RMED has no duty to be readable by it.
+stays as it is, opened but no longer written, and RMED has no duty to be readable by OctaMED.
 
 | | `.med` and its sidecar | `.rmed` |
 |---|---|---|

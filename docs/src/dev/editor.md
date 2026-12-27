@@ -12,9 +12,7 @@ cargo run --features gui,audio --bin rocktamed -- song.med
 
 The module is optional: without one the editor starts a new song. Names are edited where they are shown: the song's at the top of the left panel, the play
 sequences' and the annotation in the sections under it, a block's beside its number, and an
-instrument's in the instrument window. `MMD0` has nowhere to keep a block name, and `MMD0` and
-`MMD1` none for a sequence name, so those fields are shown there only once the song is saved as an
-`.rmed`. A block's name is one line of up to 64 characters, and *Block #3* until it has one; the block
+instrument's in the instrument window. A block's name is one line of up to 64 characters, and *Block #3* until it has one; the block
 list shows it, and the play order when the pointer is on an entry. The toolbar has *new*,
 *open…*, *recent* (the last five songs opened or saved) and *save as…*. A new song has no file
 until it is saved, so its first *save* asks where to put it. Opening or starting a song keeps the
@@ -22,8 +20,7 @@ loaded plugin and the MIDI input, and with unsaved edits it asks once, on the st
 dropping them. The song's name is the field at the top of the left panel, saved with the song.
 
 A new song is `MMD2`: one block of four tracks by 64 lines, at 125 BPM with four lines to the
-beat and six ticks to the line (`Module::new_song`). It is built as a file and parsed, so it saves
-like any module read from disk.
+beat and six ticks to the line (`Module::new_song`).
 
 The editor keeps what it remembers in a `settings` file: the recent songs and the MIDI input,
 which it connects again at start if the device is there. The file is in
@@ -97,18 +94,17 @@ running, so one let back in picks up mid-note and in time. On a MIDI track a sil
 sent, and one held is released. Silenced tracks show dimmed.
 
 Under each track's number is its name, to type over: up to 64 characters, and *Track #3* for track 03
-until it has one. It is kept in the song's `.rmed`, or in the sidecar of a `.med`.
+until it has one. A `.med` that names its tracks brings the names along.
 
 The song panel has the song's **licence**: an SPDX identifier, picked or typed, or *Custom* with a text of
-its own, and a copyright line. Only an `.rmed` holds it; saving a `.med` says that it was left out.
+its own, and a copyright line. 
 
 Beside **M** and **S** is the track's colour, a swatch that opens the palette. Every track starts
 on *default*, the panel's own background. The other 64 are eight muted hues — slate, sage, ochre,
 clay, plum, teal, olive, rose — then sixteen hues bright, deep and pale, and eight greyed. They
 are laid over the panel at 35%, and a coloured track's notes are drawn in the theme's strong text
 colour. A test checks every one against WCAG's 4.5:1
-contrast for text, in the dark theme and the light one. Colours are saved in the song's sidecar
-(below), not in the module.
+contrast for text, in the dark theme and the light one. Colours are saved with the song.
 
 *▶ block* plays the block on screen, round and round, instead of the song. *▶ play* plays the
 song in its order. The song starts where it was last stopped, at the start of that block, or at the entry last
@@ -137,9 +133,9 @@ real MOD has been played with it yet, only those its tests make.
 
 ## Saving
 
-A new song is saved as an `.rmed`, [Rocktamed's own format](../spec/rmed-format.md), with everything in
-one file. A song opened from a `.med` is saved as a `.med`, and *save as…* offers `.rmed` first. A song that
-came from an `.rmed` or a MOD cannot be written as a `.med`. A take, `song.rmed.take.wav`, stays beside the song,
+Every song is saved as an `.rmed`, [Rocktamed's own format](../spec/rmed-format.md), with everything in
+one file. The older formats are only opened: the first save of a song from one asks where its `.rmed` goes,
+beside the old file unless told otherwise, and the old file is never written. A take, `song.rmed.take.wav`, stays beside the song,
 and *save as…* takes a copy of it along.
 
 Opening an `.rmed` says on the status line what is missing or damaged: a SoundFont that is not where it
@@ -160,43 +156,11 @@ picked as a patch, and given back when the song is opened. An instance that goes
 another plugin, or because the audio device's rate changed, is remembered too, so an undo brings its sound back. A sound
 changed since the last save counts as an unsaved edit when another song is opened, but is not in the undo history. If
 a plugin refuses its saved state, the status line says so and the song keeps that state until the sound is
-changed. A `.med` has no place for any of this, and saving one says so.
-
-The rest of this section is about a `.med`.
+changed.
 
 `Ctrl+S`, or the button. The file is written through a temporary that is renamed over the target,
 so an interrupted write cannot leave half a module behind, and the first save of a session copies
-the file it is about to overwrite to `<name>.med.bak`.
-
-What is written is *the file that was opened, with everything that changed written back into it*.
-Nothing is rebuilt that did not change: a cell is rewritten only when it differs from the bytes
-already there, and a structure that outgrew its place — a block that gained lines, a block table
-that gained an entry, a play sequence that got longer — is appended to the end of the file and the
-pointer to it patched, rather than the file being laid out afresh.
-
-That is what keeps everything this reader does not model — instrument extensions, the palette, the
-block page tables, the editor state OctaMED left in the header — exactly as it was: none of it is
-ever regenerated, and the appended copies do not move it. A module saved without edits comes back
-byte for byte, and every module in the corpus survives having a block appended to it; both are
-checked by `cargo run --example survey`.
-
-The cost is that the file grows by whatever was replaced. Nothing compacts it, and the bytes a
-relocated structure left behind stay where they are, unreferenced.
-
-Instrument *settings* are written: loop start and length, MIDI channel and preset, volume and
-transpose. They are a fixed table of 63 eight-byte entries at the head of the song header, so they
-are patched in place like cells and never move. The song name is written too,
-appended and pointed at from the extension block, which is added if the file has none. So are
-new samples: each appended whole, with the sample table appended afresh when it is too short or
-missing. So are instrument names, in the
-extension block's `InstrInfo` table, appended whole when one changes. What still cannot change:
-block and sequence names, and the annotation.
-Those are read, not written.
-
-Two refusals are deliberate, because a silently narrowed value is a changed song. `MMD0` gives a
-command four bits, so a command above `0x0F` in an `MMD0` module fails the save naming the block,
-line and track. And `MMD0`'s play sequence is 256 entries of one byte each, so a block number
-above 255 — or a 257th entry — fails rather than wrapping.
+the file it is about to overwrite to `<name>.rmed.bak`.
 
 ## Undo
 
@@ -440,11 +404,11 @@ nothing after it. The recording itself has not been heard through the FM-1 yet.
 
 ## The sidecar
 
-Only a `.med` has one. The MMD format has no place for a SoundFont or a plugin, and a module saved by Rocktamed has to
-stay one OctaMED opens. So the SoundFont instruments (slot, bank, program, font; and on a `tone` line, gain, A4 in tenths
+Only a `.med` has one, from when the editor saved songs as `.med` (until 2026-12-27). It is read when the
+`.med` is opened, and no longer written. The MMD format has no place for a SoundFont or a plugin. So the SoundFont instruments (slot, bank, program, font; and on a `tone` line, gain, A4 in tenths
 of a hertz, velocity curve, temperament on, temperament, tonality, reverb on, level, size, width,
 damping, chorus on, level, depth, frequency), what each MIDI
-slot plays through, and the tracks' colours and names are saved beside the song, in
+slot plays through, and the tracks' colours and names are beside the song, in
 `song.med.instruments`, one line each:
 
 ```text
@@ -458,9 +422,7 @@ color 3 2
 track 3 Bass
 ```
 
-It is written with the module and read when the song opens; a song with nothing to keep there has
-no such file, and an old one is removed. A font's path is kept absolute, so the song finds it from
-anywhere on the same machine. The first form of `sf2` lines, with no program, is no longer read.
+A font's path is absolute. The first form of `sf2` lines, with no program, is no longer read.
 A bare `vst3 06`, from before each slot had a plugin of its own, plays the plugin picked last.
 
 Offline, the renderer still plays a song's MIDI instruments through one font, by channel:
@@ -610,8 +572,7 @@ controllers and pressure, each as long after its note as it was played, to the t
 events of [RMED §5.5.4](../spec/rmed-format.md), and a MIDI 1.0 keyboard's are scaled up into
 them. Program changes are not recorded. A cell with events beside it has a dot at its right-hand end, which lists them when
 pointed at. Deleting the cell's note deletes its events, typing another drops the recorded velocity, and
-a cell with events alone is emptied the same way. A `.med` cannot hold events: none are
-recorded into one, and saving as one says they were left out.
+a cell with events alone is emptied the same way.
 
 Keys go down on the instrument current at that moment, and changing instrument while holding one
 does not move it.
@@ -642,8 +603,7 @@ long for the loop fields to hold.
 instrument window into the current one, replacing what it had. Either way the slot becomes the
 current instrument, at full volume and with no transpose. *+ MIDI* makes the first free slot a
 MIDI instrument on channel 1. *remove* empties the current slot — sample, settings and name — in
-one undo; the save then writes the slot with no sample, and the old sample's bytes stay in the
-file unreferenced, as everything the writer replaces does.
+one undo.
 
 ## Audio output
 

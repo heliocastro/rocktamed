@@ -468,16 +468,8 @@ impl Editor {
         }
     }
 
-    /// Write the song to `path`, in the format its name asks for.
+    /// Write the song to `path`: always as an `.rmed`, whatever it was read from.
     fn write_song(&mut self, path: &str) -> Result<(), String> {
-        if !is_rmed(path) {
-            let bytes = self.module.save().map_err(|e| e.to_string())?;
-            write_file(Path::new(path), &bytes)?;
-            return self
-                .sidecar()
-                .store(path)
-                .map_err(|e| format!("instruments file: {e}"));
-        }
         if let Some(problem) = self.extras.licence.as_ref().and_then(|l| l.problem()) {
             return Err(problem);
         }
@@ -503,20 +495,30 @@ impl Editor {
             .file_stem()
             .map_or("untitled".into(), |n| n.to_string_lossy().into_owned());
         let mut dialog = rfd::FileDialog::new().add_filter("Rocktamed song", &["rmed"]);
-        // Only a song that came from a .med, or a new one, can be written as one.
-        if !matches!(self.module.format, Format::Rmed | Format::Mod) {
-            dialog = dialog.add_filter("MED module", &["med"]);
+        if !self.path.is_empty() {
+            dialog = dialog.set_directory(folder(&self.path));
         }
-        let Some(mut path) = dialog.set_file_name(format!("{name}.rmed")).save_file() else {
+        let Some(path) = dialog.set_file_name(format!("{name}.rmed")).save_file() else {
             return;
         };
-        if path.extension().is_none() {
-            path.set_extension("rmed");
-        }
         self.save_to(path.to_string_lossy().into_owned());
     }
 
-    pub(super) fn save_to(&mut self, path: String) {
+    pub(super) fn save_to(&mut self, mut path: String) {
+        if !is_rmed(&path) {
+            for old in [".med", ".mod"] {
+                let end = path.len().saturating_sub(old.len());
+                if path.get(end..).is_some_and(|e| e.eq_ignore_ascii_case(old)) {
+                    path.truncate(end);
+                }
+            }
+            path += ".rmed";
+            // The dialog asked about the name typed, not about this one.
+            if Path::new(&path).exists() {
+                self.status = format!("not saved: {path} is there already");
+                return;
+            }
+        }
         // The song's take comes along, unless there is one there already.
         let (old, new) = (
             rocktamed::take::path(&self.path),
@@ -540,8 +542,8 @@ impl Editor {
     }
 
     pub(super) fn save(&mut self) {
-        // A MOD is only read: its song is saved as something else.
-        if self.path.is_empty() || self.module.format == Format::Mod && !is_rmed(&self.path) {
+        // The older formats are only read, so a song from one asks where its .rmed goes.
+        if !is_rmed(&self.path) {
             self.save_as();
         } else {
             self.save_here();
@@ -557,19 +559,8 @@ impl Editor {
         }
         self.saved = Some(self.applied);
         self.status = format!("saved {path}");
-        if !is_rmed(&path) && self.extras.licence.is_some() {
-            self.status += " without its licence, which only an .rmed holds";
-        }
-        if !is_rmed(&path) && self.module.blocks.iter().any(|b| !b.events.is_empty()) {
-            self.status += " without its MIDI 2.0 events, which only an .rmed holds";
-        }
         #[cfg(feature = "vst3")]
-        {
-            if !is_rmed(&path) && self.plugins_changed() {
-                self.status += " without its plugins' sounds, which only an .rmed holds";
-            }
-            self.plugins_saved();
-        }
+        self.plugins_saved();
         #[cfg(feature = "audio")]
         if let Some(take) = self.unsaved_take.take() {
             self.keep_take(take);
@@ -789,23 +780,30 @@ mod tests {
         assert_eq!(read.extras.track_names[&0], "Lead");
     }
 
-    /// A song that has no `.med` behind it is not written as one, and nothing is lost trying.
+    /// A song from a `.med` is saved as an `.rmed` beside it, which is not touched.
     #[test]
-    fn an_rmed_is_not_saved_as_a_med() {
-        let path = std::env::temp_dir()
-            .join(format!("rocktamed-never-{}.med", std::process::id()))
-            .to_string_lossy()
-            .into_owned();
-        let song = rmed::write(&Module::new_song().unwrap(), &Extras::default()).unwrap();
-        let mut editor = Editor::new(rmed::read(&song).unwrap().module, "a.rmed".into());
-        editor.save_to(path.clone());
-        assert!(
-            editor.status.starts_with("cannot save"),
-            "{}",
-            editor.status
-        );
-        assert_eq!(editor.path, "a.rmed");
-        assert!(!Path::new(&path).exists());
+    fn a_med_is_saved_as_an_rmed() {
+        let dir = std::env::temp_dir().join(format!("rocktamed-from-med-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let old = Module::new_song().unwrap().save().unwrap();
+        std::fs::write(path("song.med"), &old).unwrap();
+        std::fs::write(path("song.med.instruments"), "track 1 Bass\ncolor 1 2\n").unwrap();
+
+        let mut editor = open(&path("song.med"));
+        assert_eq!(editor.track_names[&1], "Bass");
+        editor.save_to(path("song.med"));
+        assert_eq!(editor.path, path("song.rmed"));
+        assert_eq!(editor.status, format!("saved {}", path("song.rmed")));
+        assert_eq!(std::fs::read(path("song.med")).unwrap(), old);
+        let opened = open(&path("song.rmed"));
+        assert_eq!(opened.track_names, editor.track_names);
+        assert_eq!(opened.colors, editor.colors);
+
+        // One that is there already is not written over without being asked about.
+        editor.save_to(path("song.MED"));
+        assert!(editor.status.starts_with("not saved"), "{}", editor.status);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A font that moved is found by its name only where fonts are kept and only if it is the
