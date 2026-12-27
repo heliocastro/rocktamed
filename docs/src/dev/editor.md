@@ -567,7 +567,7 @@ A keyboard that speaks MIDI 2.0 is read in it, on macOS, and the toolbar says wh
 input speaks. Its 16-bit velocity, and the bend and controllers of a single note, reach a device
 that takes MIDI 2.0 whole. Plugins and MIDI 1.0 devices get the MIDI 1.0 messages that say the
 same, without what MIDI 1.0 cannot say, such as one note's bend. SoundFonts and samples play the
-velocity in 7 bits, and that is what is recorded into a block.
+velocity in 7 bits.
 
 Live notes get voices of their own: eight past the song's tracks (`replay::JAM_VOICES`), so
 playing along never cuts off a note of the song. With the song stopped, the audio stream stays
@@ -592,8 +592,22 @@ with the current instrument, and the cursor steps down by the edit step, exactly
 So it undoes like one. The note entered is the one that plays back what was heard: C-3 on key 48,
 moved by *transpose*, and an octave higher on a MIDI instrument, where live notes play an octave
 up. A key past the notes the module holds (63 in `MMD0`, 127 otherwise) is not entered. Chords
-go in one note after another, down the track, not across tracks, and the cursor does not follow
-the playhead while recording.
+go in one note after another, down the track, not across tracks.
+
+While the song plays with *follow* on, keys go into the block being played instead, on the line
+nearest to when they were pressed. A chord goes across tracks: from the cursor's track, each key
+takes the next one to the right that holds no other key. Everything between one time all keys are
+up and the next is one undo. The song being played is a copy, so what is recorded is heard the
+next time it is started. With *follow* off, keys go in at the cursor as above.
+
+On a MIDI instrument of an `.rmed` song the key's velocity is recorded too, in 16 bits, times the
+instrument's volume, whose place it takes. While the song plays so are the release, and bends,
+controllers and pressure, each as long after its note as it was played, to the tick. They are the MIDI 2.0
+events of [RMED §5.5.4](../spec/rmed-format.md), and a MIDI 1.0 keyboard's are scaled up into
+them. Program changes are not recorded. A cell with events beside it has a dot at its right-hand end, which lists them when
+pointed at. Deleting the cell's note deletes its events, typing another drops the recorded velocity, and
+a cell with events alone is emptied the same way. A `.med` cannot hold events: none are
+recorded into one, and saving as one says they were left out.
 
 Keys go down on the instrument current at that moment, and changing instrument while holding one
 does not move it.

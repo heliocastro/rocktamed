@@ -6,8 +6,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # RMED song format
 
-**Status:** draft of version 1.0. Rocktamed reads and writes it, except MIDI 2.0
-events (§5.5.4), which it only keeps. Until version 1.0 is released any part of it may change. The reasons behind it are in [The design of RMED](../dev/rmed-design.md).
+**Status:** draft of version 1.0. Rocktamed reads, writes and plays it. Until version 1.0 is released any part of it may change. The reasons behind it are in [The design of RMED](../dev/rmed-design.md).
 
 RMED is Rocktamed's own song format. It holds everything a [MMD module](mmd-format.md) holds that
 affects how the song plays, and what MMD has no place for: track colours, SoundFont instruments,

@@ -14,7 +14,8 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
 use midir::{MidiInput, MidiInputConnection};
-use rocktamed::ump::Packet;
+use rocktamed::replay::Playhead;
+use rocktamed::ump::{Packet, Upgrade};
 
 use crate::midiout::OWN;
 use crate::transport::Live;
@@ -26,12 +27,15 @@ enum Connection {
     Midi2(#[allow(dead_code)] crate::ump_port::Input),
 }
 
+/// A message as it came, in MIDI 2.0, and where the song was then.
+pub type Heard = (Packet, Option<Playhead>);
+
 #[derive(Default)]
 pub struct Keyboard {
     ports: Vec<String>,
     connection: Option<(String, Connection)>,
-    /// Keys that went down, for the editor, and how to wake it to read them.
-    keys: Option<Receiver<(u8, u8)>>,
+    /// What came, for the editor to record, and how to wake it to read it.
+    heard: Option<Receiver<Heard>>,
     wake: Option<eframe::egui::Context>,
 }
 
@@ -44,11 +48,11 @@ impl Keyboard {
         self.wake = Some(ctx);
     }
 
-    /// The keys that went down since the last call, with their velocities.
-    pub fn keys(&self) -> Vec<(u8, u8)> {
-        self.keys
+    /// The channel messages that came since the last call.
+    pub fn heard(&self) -> Vec<Heard> {
+        self.heard
             .as_ref()
-            .map(|keys| keys.try_iter().collect())
+            .map(|heard| heard.try_iter().collect())
             .unwrap_or_default()
     }
 
@@ -77,28 +81,34 @@ impl Keyboard {
             .unwrap_or_default();
     }
 
-    pub fn connect(&mut self, name: &str, live: Arc<Live>) -> Result<(), String> {
+    pub fn connect(
+        &mut self,
+        name: &str,
+        live: Arc<Live>,
+        clock: impl Fn() -> Option<Playhead> + Clone + Send + 'static,
+    ) -> Result<(), String> {
         self.disconnect();
-        let (send, keys) = channel();
+        let (send, heard) = channel();
         let wake = self.wake.clone();
-        let pressed = move |key| {
+        let tell = move |packet: Packet| {
             // A closed receiver is an editor that went away; nothing to do.
-            let _ = send.send(key);
+            let _ = send.send((packet, clock()));
             if let Some(ctx) = &wake {
                 ctx.request_repaint();
             }
         };
         #[cfg(target_os = "macos")]
         {
-            let (live, pressed) = (Arc::clone(&live), pressed.clone());
+            let (live, tell) = (Arc::clone(&live), tell.clone());
             let input = crate::ump_port::listen(name, move |packet| {
-                if let Some(key) = handle_packet(&packet, &live) {
-                    pressed(key);
+                if packet.kind() == 4 {
+                    handle_packet(&packet, &live);
+                    tell(packet);
                 }
             });
             if let Some(input) = input {
                 self.connection = Some((name.to_string(), Connection::Midi2(input)));
-                self.keys = Some(keys);
+                self.heard = Some(heard);
                 return Ok(());
             }
         }
@@ -108,20 +118,21 @@ impl Keyboard {
             .into_iter()
             .find(|p| input.port_name(p).is_ok_and(|n| n == name))
             .ok_or_else(|| format!("{name} is gone"))?;
+        let mut upgrade = Upgrade::default();
         let connection = input
             .connect(
                 &port,
                 "rocktamed-in",
                 move |_, message, _| {
-                    if let Some(key) = handle(message, &live) {
-                        pressed(key);
+                    if handle(message, &live) {
+                        upgrade.send(0, message, &tell);
                     }
                 },
                 (),
             )
             .map_err(|e| e.to_string())?;
         self.connection = Some((name.to_string(), Connection::Midi1(connection)));
-        self.keys = Some(keys);
+        self.heard = Some(heard);
         Ok(())
     }
 
@@ -131,35 +142,30 @@ impl Keyboard {
 }
 
 /// One message from the keyboard. A note-on with velocity zero is a note-off, as the MIDI
-/// specification has it. Returns the key and velocity of a key that went down.
-fn handle(message: &[u8], live: &Live) -> Option<(u8, u8)> {
+/// specification has it. False for a message that is not a channel's, which is ignored.
+fn handle(message: &[u8], live: &Live) -> bool {
     match *message {
         [status, key, velocity] if status & 0xF0 == 0x90 && velocity > 0 => {
             live.note_on(key & 0x7F, velocity & 0x7F);
-            Some((key & 0x7F, velocity & 0x7F))
         }
         [status, key, _] if matches!(status & 0xF0, 0x80 | 0x90) => {
             live.note_off(key & 0x7F);
-            None
         }
         // Everything else a channel sends — pressure, controllers, program changes, pitch bend —
         // goes to the instrument as it is. System messages (clock, SysEx) do not.
         [status, first, ref rest @ ..] if (0xA0..0xF0).contains(&status) => {
             let second = rest.first().copied().unwrap_or(0);
             live.message([status, first & 0x7F, second & 0x7F]);
-            None
         }
-        _ => None,
+        _ => return false,
     }
+    true
 }
 
 /// The same for a packet from a MIDI 2.0 keyboard. A velocity of zero is a note-on there, as soft
 /// as they come.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn handle_packet(packet: &Packet, live: &Live) -> Option<(u8, u8)> {
-    if packet.kind() != 4 {
-        return None;
-    }
+fn handle_packet(packet: &Packet, live: &Live) {
     let words = packet.pair();
     let [_, status, key, _] = words[0].to_be_bytes();
     let (key, fine) = (key & 0x7F, ((words[1] >> 16) as u16).max(1));
@@ -167,16 +173,9 @@ fn handle_packet(packet: &Packet, live: &Live) -> Option<(u8, u8)> {
         0x90 => {
             let velocity = ((fine >> 9) as u8).max(1);
             live.note_on_fine(key, velocity, fine);
-            Some((key, velocity))
         }
-        0x80 => {
-            live.note_off_fine(key, fine);
-            None
-        }
-        _ => {
-            live.packet(words);
-            None
-        }
+        0x80 => live.note_off_fine(key, fine),
+        _ => live.packet(words),
     }
 }
 
@@ -201,7 +200,9 @@ mod tests {
             let mut keyboard = Keyboard::default();
             // The system takes a moment to list a new port, and to know what it speaks.
             for _ in 0..50 {
-                if keyboard.connect(&name, Arc::clone(&live)).is_ok() && keyboard.midi2() == midi2 {
+                if keyboard.connect(&name, Arc::clone(&live), || None).is_ok()
+                    && keyboard.midi2() == midi2
+                {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
@@ -233,18 +234,22 @@ mod tests {
             if midi2 {
                 assert_eq!(next().and_then(|k| k.packet), Some(bend));
             }
-            assert_eq!(keyboard.keys(), [(64, 9)]);
+            let heard: Vec<_> = keyboard.heard().iter().map(|(p, _)| p.pair()).collect();
+            if midi2 {
+                assert_eq!(heard, [[0x4090_4000, 0x1234_0000], bend]);
+            } else {
+                assert_eq!(heard, [[0x4090_4000, 0x1200_0000]], "scaled up");
+            }
         }
     }
 
     #[test]
     fn note_ons_and_offs_on_any_channel_become_live_notes() {
         let live = Live::default();
-        assert_eq!(handle(&[0x93, 64, 90], &live), Some((64, 90)));
-        assert_eq!(handle(&[0x83, 64, 40], &live), None);
-        assert_eq!(handle(&[0x9F, 65, 1], &live), Some((65, 1)));
-        assert_eq!(handle(&[0x9F, 65, 0], &live), None);
-        assert_eq!(handle(&[0xF8], &live), None, "clock: ignored");
+        for message in [[0x93, 64, 90], [0x83, 64, 40], [0x9F, 65, 1], [0x9F, 65, 0]] {
+            assert!(handle(&message, &live));
+        }
+        assert!(!handle(&[0xF8], &live), "clock: ignored");
         let got: Vec<_> = std::iter::from_fn(|| live.pop())
             .filter(|k| k.message.is_none())
             .map(|k| (k.on, k.key, k.velocity))

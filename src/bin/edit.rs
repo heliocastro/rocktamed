@@ -60,6 +60,10 @@ compile_error!("a MIDI keyboard plays through the audio device: build with gui,a
 #[path = "edit/keyboard.rs"]
 mod keyboard;
 
+#[cfg(feature = "midi-input")]
+#[path = "edit/record.rs"]
+mod record;
+
 #[cfg(feature = "midi-output")]
 #[path = "edit/midiout.rs"]
 mod midiout;
@@ -260,6 +264,13 @@ type SampleChange = (
 enum Change {
     /// A cell typed into: small, and the common case.
     Cell(Edit),
+    /// One block, before and after. `key` is as for a module's.
+    Block {
+        at: usize,
+        before: Box<Block>,
+        after: Box<Block>,
+        key: Option<String>,
+    },
     /// Anything else, as the module's parts before and after it. `key` names a text field whose
     /// keystrokes merge into one step, so typing a name is one undo and not one per letter.
     Module {
@@ -325,6 +336,8 @@ struct Editor {
     /// Keys played on the MIDI keyboard go into the block at the cursor, as typed notes do.
     #[cfg(feature = "midi-input")]
     record: bool,
+    #[cfg(feature = "midi-input")]
+    recording: record::Recording,
     /// A window title waiting for the next frame, which has the context to set it.
     retitle: Option<String>,
     /// What is remembered between runs, and where; no path, as in tests, remembers nothing.
@@ -415,6 +428,8 @@ impl Editor {
             discard: false,
             #[cfg(feature = "midi-input")]
             record: false,
+            #[cfg(feature = "midi-input")]
+            recording: Default::default(),
             retitle: None,
             settings: settings::Settings::default(),
             settings_path: None,
@@ -783,10 +798,11 @@ impl Editor {
         }
         match picked {
             Some(Some(port)) => {
-                match self
-                    .keyboard
-                    .connect(&port, std::sync::Arc::clone(&self.transport.live))
-                {
+                match self.keyboard.connect(
+                    &port,
+                    std::sync::Arc::clone(&self.transport.live),
+                    self.transport.clock(),
+                ) {
                     Ok(()) => {
                         self.status = format!("MIDI in: {port}");
                         self.settings.midi_input = Some(port);
@@ -1020,7 +1036,7 @@ impl Editor {
     /// by the keyboard's transpose, and for a MIDI instrument the octave higher a live note on one
     /// plays. A key the module's notes cannot reach is not entered.
     #[cfg(feature = "midi-input")]
-    fn record_key(&mut self, key: u8) {
+    fn recorded_note(&mut self, key: u8) -> Option<u8> {
         let transpose = self
             .transport
             .live
@@ -1045,13 +1061,40 @@ impl Editor {
         };
         if !(1..=top).contains(&note) {
             self.status = format!("key {key} is outside the notes this module holds");
-            return;
+            return None;
         }
+        Some(note as u8)
+    }
+
+    /// Enter a key at the cursor, with the velocity of the note-on in `words` where the song and
+    /// the instrument can have one.
+    #[cfg(feature = "midi-input")]
+    fn record_key(&mut self, key: u8, words: Option<[u32; 2]>) {
+        let Some(note) = self.recorded_note(key) else {
+            return;
+        };
         let instrument = self.instrument;
-        self.edit(|cell| {
-            cell.note = note as u8;
-            cell.instrument = instrument;
-        });
+        let (line, track) = (self.cursor.line, self.cursor.track);
+        match words.and_then(|words| self.velocity_event(words)) {
+            Some(event) => self.change_block(self.block, None, |block| {
+                if let Some(cell) = block.note_mut(line, track) {
+                    cell.note = note;
+                    cell.instrument = instrument;
+                    record::drop_events(block, line, track);
+                    block.insert_event(rocktamed::mmd::Event {
+                        line: line as u32,
+                        track: track as u16,
+                        ..event
+                    });
+                }
+            }),
+            None => {
+                self.edit(|cell| {
+                    cell.note = note;
+                    cell.instrument = instrument;
+                });
+            }
+        }
         self.step_cursor(self.step as isize, 0);
     }
 
@@ -1786,6 +1829,7 @@ impl Editor {
         block
             .notes
             .resize(block.tracks as usize * lines as usize, Note::default());
+        block.events.retain(|e| e.line < lines as u32);
         self.cursor.line = self.cursor.line.min(lines as usize - 1);
         self.record(before, Some(format!("lines of block {}", self.block)));
     }
@@ -1798,12 +1842,28 @@ impl Editor {
         let Some(block) = self.module.blocks.get_mut(at) else {
             return false;
         };
-        let Some(note) = block.note_mut(cursor.line, cursor.track) else {
+        let Some(before) = block.note(cursor.line, cursor.track) else {
             return false;
         };
-        let before = *note;
-        f(note);
-        let after = *note;
+        let mut after = before;
+        f(&mut after);
+        // A recorded velocity is the note's it was recorded with.
+        let (line, track) = (cursor.line as u32, cursor.track as u16);
+        let stale = |e: &rocktamed::mmd::Event| {
+            (e.line, e.track) == (line, track) && e.is_velocity() && before.note != after.note
+        };
+        if block.events.iter().any(stale) {
+            self.change_block(at, None, |block| {
+                if let Some(note) = block.note_mut(cursor.line, cursor.track) {
+                    *note = after;
+                }
+                block.events.retain(|e| !stale(e));
+            });
+            return true;
+        }
+        if let Some(note) = block.note_mut(cursor.line, cursor.track) {
+            *note = after;
+        }
         // Typing what is already there is not an edit, and should not cost an undo.
         if before == after {
             return true;
@@ -1816,6 +1876,49 @@ impl Editor {
             after,
         }));
         true
+    }
+
+    /// Change block `at` as one undo step, merged into the last if that has the same `key`, as
+    /// [`Editor::record`] does.
+    fn change_block(&mut self, at: usize, key: Option<String>, f: impl FnOnce(&mut Block)) {
+        let Some(block) = self.module.blocks.get_mut(at) else {
+            return;
+        };
+        let before = block.clone();
+        f(block);
+        if *block == before {
+            return;
+        }
+        let new = Box::new(block.clone());
+        if key.is_some() && self.applied == self.history.len() && self.saved != Some(self.applied) {
+            if let Some(Change::Block {
+                at: last_at,
+                after,
+                key: last,
+                ..
+            }) = self.history.last_mut()
+            {
+                if (*last_at, &*last) == (at, &key) {
+                    *after = new;
+                    return;
+                }
+            }
+        }
+        self.push(Change::Block {
+            at,
+            before: Box::new(before),
+            after: new,
+            key,
+        });
+    }
+
+    /// Put a block back to a recorded state, and show it.
+    fn restore_block(&mut self, at: usize, to: Block) {
+        if let Some(block) = self.module.blocks.get_mut(at) {
+            *block = to;
+        }
+        self.block = at;
+        self.follow = false;
     }
 
     fn push(&mut self, change: Change) {
@@ -1948,6 +2051,7 @@ impl Editor {
         self.applied -= 1;
         match change {
             Change::Cell(edit) => self.revert(edit, edit.before),
+            Change::Block { at, before, .. } => self.restore_block(at, *before),
             Change::Module { before, sample, .. } => {
                 self.restore_parts(&before, sample.map(|s| (s.0, s.1)))
             }
@@ -1963,6 +2067,7 @@ impl Editor {
         self.applied += 1;
         match change {
             Change::Cell(edit) => self.revert(edit, edit.after),
+            Change::Block { at, after, .. } => self.restore_block(at, *after),
             Change::Module { after, sample, .. } => {
                 self.restore_parts(&after, sample.map(|s| (s.0, s.2)))
             }
@@ -2011,10 +2116,11 @@ impl Editor {
         #[cfg(feature = "midi-input")]
         if let Some(name) = self.settings.midi_input.clone() {
             if self.keyboard.ports().contains(&name) {
-                match self
-                    .keyboard
-                    .connect(&name, std::sync::Arc::clone(&self.transport.live))
-                {
+                match self.keyboard.connect(
+                    &name,
+                    std::sync::Arc::clone(&self.transport.live),
+                    self.transport.clock(),
+                ) {
                     Ok(()) => self.status = format!("MIDI in: {name}"),
                     Err(e) => self.status = format!("cannot open {name}: {e}"),
                 }
@@ -2179,6 +2285,21 @@ impl Editor {
             Key::Tab => return self.step_cursor(0, 4),
             Key::Backspace | Key::Delete => {
                 let field = self.cursor.field;
+                let (line, track) = (self.cursor.line, self.cursor.track);
+                // A note deleted takes the events beside it along, and events alone go too.
+                let beside = |e: &rocktamed::mmd::Event| {
+                    (e.line as usize, e.track as usize) == (line, track)
+                };
+                let block = self.module.blocks.get(self.block);
+                if field == Field::Note && block.is_some_and(|b| b.events.iter().any(beside)) {
+                    self.change_block(self.block, None, |block| {
+                        if let Some(note) = block.note_mut(line, track) {
+                            (note.note, note.instrument) = (0, 0);
+                        }
+                        block.events.retain(|e| !beside(e));
+                    });
+                    return self.step_cursor(self.step as isize, 0);
+                }
                 self.edit(|note| match field {
                     // Clearing a note takes its instrument with it: an instrument number with no
                     // note is a thing MED allows but almost never what a delete meant.
@@ -2562,6 +2683,41 @@ fn name_field(
     }
 }
 
+/// The events beside a cell, in words, for the tracker to show; `None` when there are none.
+fn describe(events: &[rocktamed::mmd::Event], track: usize) -> Option<String> {
+    let mut kinds: Vec<(String, usize)> = Vec::new();
+    for event in events.iter().filter(|e| e.track as usize == track) {
+        let [_, _, high, low] = event.words[0].to_be_bytes();
+        let kind = match event.opcode() {
+            Some(0x0 | 0x1) => format!("note controller {low}"),
+            Some(0x2 | 0x4) => format!("parameter {high}:{low}"),
+            Some(0x3 | 0x5) => format!("assignable parameter {high}:{low}"),
+            Some(0x6) => "note bend".into(),
+            Some(0x8) => "release".into(),
+            Some(0x9) => format!(
+                "velocity {:.1}",
+                (event.words[1] >> 16) as f32 / 65535.0 * 127.0
+            ),
+            Some(0xA) => "note pressure".into(),
+            Some(0xB) => format!("controller {high}"),
+            Some(0xD) => "pressure".into(),
+            Some(0xE) => "bend".into(),
+            Some(0xF) => "note management".into(),
+            _ => "unknown message".into(),
+        };
+        match kinds.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, count)) => *count += 1,
+            None => kinds.push((kind, 1)),
+        }
+    }
+    let words = kinds.into_iter().map(|(kind, count)| match count {
+        1 => kind,
+        _ => format!("{kind} ×{count}"),
+    });
+    let words: Vec<String> = words.collect();
+    (!words.is_empty()).then(|| format!("MIDI 2.0: {}", words.join(", ")))
+}
+
 /// The block as a grid of cells, under a row of track heads with a mute and a solo switch each.
 /// The heads stay put while the lines scroll under them, and move sideways with them: both rows
 /// are laid out in columns of the same fixed width.
@@ -2696,6 +2852,7 @@ fn grid(
                                     ui.label(number);
                                 });
 
+                                let events = &block.events[block.events_of(line)];
                                 for track in 0..tracks {
                                     let note = block.note(line, track).unwrap_or_default();
                                     let fields = cells(note);
@@ -2749,6 +2906,20 @@ fn grid(
                                         .response
                                         .rect;
                                     paint(ui, at, rect, color_of(track));
+                                    if let Some(text) = describe(events, track) {
+                                        let mark = egui::Rect::from_center_size(
+                                            rect.right_center() - egui::vec2(3.0, 0.0),
+                                            egui::vec2(8.0, row_height),
+                                        );
+                                        ui.painter().circle_filled(
+                                            mark.center(),
+                                            2.5,
+                                            ui.visuals().hyperlink_color,
+                                        );
+                                        let id = ui.id().with(("events", line, track));
+                                        ui.interact(mark, id, egui::Sense::hover())
+                                            .on_hover_text(text);
+                                    }
                                 }
                                 ui.end_row();
                             }
@@ -2857,9 +3028,10 @@ impl Editor {
             }
         }
         #[cfg(feature = "midi-input")]
-        for (key, _) in self.keyboard.keys() {
+        {
+            let heard = self.keyboard.heard();
             if self.record {
-                self.record_key(key);
+                self.record_heard(heard);
             }
         }
         #[cfg(feature = "vst3")]
@@ -3555,7 +3727,7 @@ mod tests {
     fn a_recorded_key_is_entered_at_the_cursor() {
         let mut editor = editor();
         editor.instrument = 3;
-        editor.record_key(48);
+        editor.record_key(48, None);
         assert_eq!(cell(&editor, 0, 0).note, 25, "key 48 is C-3");
         assert_eq!(cell(&editor, 0, 0).instrument, 3);
         assert_eq!(editor.cursor.line, 1);
@@ -3564,7 +3736,7 @@ mod tests {
             .live
             .transpose
             .store(12, std::sync::atomic::Ordering::Relaxed);
-        editor.record_key(48);
+        editor.record_key(48, None);
         assert_eq!(cell(&editor, 1, 0).note, 37, "transposed an octave: C-4");
         editor.undo();
         assert!(
@@ -3585,7 +3757,7 @@ mod tests {
             .resize(63, Default::default());
         editor.module.song.instruments[0].midi_channel = 1;
         editor.instrument = 1;
-        editor.record_key(60);
+        editor.record_key(60, None);
         assert_eq!(
             cell(&editor, 0, 0).note,
             49,
@@ -4355,6 +4527,48 @@ mod screens {
         editor.undo();
         assert!(editor.track_names.is_empty(), "typing a name is one step");
         assert!(!editor.dirty());
+    }
+
+    /// A cell with MIDI 2.0 events beside it has a dot, which says what they are.
+    #[test]
+    fn a_cells_events_are_marked() {
+        let mut editor = Editor::new(Module::new_song().unwrap(), String::new());
+        let block = &mut editor.module.blocks[0];
+        *block.note_mut(2, 1).unwrap() = Note {
+            note: 25,
+            instrument: 1,
+            ..Note::default()
+        };
+        for (position, words) in [
+            (0, [0x4090_0000, 0x8000_0000]),
+            (0x4000, [0x4060_0000, 1]),
+            (0x8000, [0x4060_0000, 2]),
+        ] {
+            block.insert_event(rocktamed::mmd::Event {
+                line: 2,
+                track: 1,
+                position,
+                words,
+            });
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1100.0, 400.0))
+            .wgpu()
+            .build_ui_state(|ui, editor: &mut Editor| editor.draw(ui), editor);
+        harness.run_steps(4);
+        let note = harness.get_by_label("C-3").rect();
+        let text = "MIDI 2.0: velocity 63.5, note bend ×2";
+        assert!(harness.query_by_label(text).is_none());
+        // Along the cell to its right-hand end, where the dot is.
+        let found = (90..140).step_by(3).any(|dx| {
+            harness.hover_at(egui::pos2(note.left() + dx as f32, note.center().y));
+            harness.run_steps(40);
+            harness.query_by_label(text).is_some()
+        });
+        std::fs::create_dir_all("target/screens").unwrap();
+        let image = harness.render().unwrap();
+        image.save("target/screens/events.png").unwrap();
+        assert!(found, "the dot says what is there");
     }
 
     /// The swatch opens the palette, a colour in it is taken, and *default* takes it away again.

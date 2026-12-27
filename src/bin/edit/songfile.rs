@@ -560,6 +560,9 @@ impl Editor {
         if !is_rmed(&path) && self.extras.licence.is_some() {
             self.status += " without its licence, which only an .rmed holds";
         }
+        if !is_rmed(&path) && self.module.blocks.iter().any(|b| !b.events.is_empty()) {
+            self.status += " without its MIDI 2.0 events, which only an .rmed holds";
+        }
         #[cfg(feature = "vst3")]
         {
             if !is_rmed(&path) && self.plugins_changed() {

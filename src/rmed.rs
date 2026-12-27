@@ -722,12 +722,13 @@ fn pattern(block: &Block) -> Result<List> {
     let events: Vec<u8> = block
         .events
         .iter()
-        .filter(|e| {
-            (u32::from_le_bytes([e[0], e[1], e[2], e[3]]) as usize) < lines
-                && (u16::from_le_bytes([e[4], e[5]]) as usize) < tracks
+        .filter(|e| (e.line as usize) < lines && (e.track as usize) < tracks)
+        .flat_map(|e| {
+            let place = e.line as u64 | (e.track as u64) << 32 | (e.position as u64) << 48;
+            let words = e.words[0] as u64 | (e.words[1] as u64) << 32;
+            [place.to_le_bytes(), words.to_le_bytes()]
         })
         .flatten()
-        .copied()
         .collect();
     if !events.is_empty() {
         list.put(6, &events);
@@ -1434,7 +1435,24 @@ fn read_pattern(id: u32, data: &[u8], cells: &mut usize) -> Result<Block> {
                 .collect(),
         );
     }
-    block.events = f.get(6).unwrap_or_default().as_chunks::<16>().0.to_vec();
+    block.events = f
+        .get(6)
+        .unwrap_or_default()
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|raw| {
+            let word = |at: usize| u32::from_le_bytes(std::array::from_fn(|i| raw[at + i]));
+            crate::mmd::Event {
+                line: word(0),
+                track: word(4) as u16,
+                position: (word(4) >> 16) as u16,
+                words: [word(8), word(12)],
+            }
+        })
+        .collect();
+    // In order already, or the file is wrong and this is the order it should have had.
+    block.events.sort_by_key(|e| (e.line, e.position));
     Ok(block)
 }
 
@@ -1820,9 +1838,12 @@ mod tests {
             data: 4,
         };
         block.pages = vec![(0..256).map(|i| (i as u8, !i as u8)).collect()];
-        let mut event = [7; 16];
-        event[..6].copy_from_slice(&[63, 0, 0, 0, 3, 0]);
-        block.events = vec![event];
+        block.events = vec![crate::mmd::Event {
+            line: 63,
+            track: 3,
+            position: 0x0102,
+            words: [0x4060_0000, 0x0304_0506],
+        }];
 
         let place = Location {
             name: "a.sf2".into(),

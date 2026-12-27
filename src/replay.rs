@@ -463,6 +463,8 @@ pub struct Playhead {
     pub block: Option<u16>,
     pub line: usize,
     pub tick: u8,
+    /// Ticks the line has.
+    pub ticks: u8,
 }
 
 /// The blocks a song plays, in order.
@@ -506,6 +508,9 @@ struct Channel {
     midi_held: u8,
     /// The MIDI channel, 0–15, of the note in `midi_held` — `0x03(a5)`.
     midi_channel: u8,
+    /// The key of the last MIDI note this track started, held or not: what a MIDI 2.0 event about
+    /// one note is about.
+    midi_key: Option<u8>,
     /// The SoundFont note this track holds: its slot and key. See [`Player::set_font_slots`].
     font_held: Option<(u8, u8)>,
     /// Pitch as an Amiga period. Spec §1.4 requires a declared representation; this is ours.
@@ -744,6 +749,11 @@ pub struct Player {
     /// for the controller: the original's first `00` went out as `B0 00`.
     bends: [u16; 16],
     controllers: [u8; 16],
+    /// The MIDI 2.0 events of the line playing: their block, their places in it, and how many of
+    /// them have been sent.
+    line_events: (usize, std::ops::Range<usize>, usize),
+    /// The tick being heard and the ticks of its line, which `tick` and `line` are already past.
+    heard: (u32, u32),
     /// MIDI messages made during the current flush, handed to the sink at its end.
     midi_out: Outbox<(u64, [u8; 8], u8)>,
     /// Slots played by a SoundFont of their own, one bit each (slot 0 is bit 0), and the notes
@@ -1034,6 +1044,8 @@ impl Player {
             programs: [0; 16],
             bends: [0; 16],
             controllers: [0; 16],
+            line_events: (0, 0..0, 0),
+            heard: (0, 1),
             midi_out: Outbox::new(),
             midi_queue: Outbox::new(),
             frames_done: 0,
@@ -1201,6 +1213,7 @@ impl Player {
     /// MIDI keyboard with no song running.
     pub fn stop(&mut self) {
         self.stopped = true;
+        self.line_events = (0, 0..0, 0);
         self.midi_out.append(&mut self.midi_queue);
         for track in 0..self.channels.len() {
             self.midi_release(track);
@@ -1371,6 +1384,19 @@ impl Player {
         let Some(slot) = (slot as usize).checked_sub(1) else {
             return;
         };
+        let key = (words[0] >> 8) as u8;
+        let index = self.jam_keys.iter().position(|k| *k == Some(key));
+        let note = index
+            .map(|index| &self.channels[self.song_tracks + index])
+            .filter(|voice| voice.midi_held != 0 && voice.midi_held & 0x80 == 0)
+            .map(|voice| (voice.midi_held, voice.midi_channel));
+        self.now = self.frames_done;
+        self.place_packet(slot, words, note);
+    }
+
+    /// Send a MIDI 2.0 message to instrument `slot` (0-based), on its channel, or for a message
+    /// about one note, to `note`: a key and the channel it went out on.
+    fn place_packet(&mut self, slot: usize, words: [u32; 2], note: Option<(u8, u8)>) {
         let instrument = self.instrument(slot).unwrap_or_default();
         if !instrument.is_midi() {
             return;
@@ -1382,14 +1408,10 @@ impl Player {
         match status & 0xF0 {
             // Per-note controllers, bend and management, and poly pressure.
             0x00 | 0x10 | 0x60 | 0xF0 | 0xA0 => {
-                let Some(index) = self.jam_keys.iter().position(|k| *k == Some(key)) else {
+                let Some(note) = note else {
                     return;
                 };
-                let voice = &self.channels[self.song_tracks + index];
-                if voice.midi_held == 0 || voice.midi_held & 0x80 != 0 {
-                    return;
-                }
-                (key, channel) = (voice.midi_held, voice.midi_channel);
+                (key, channel) = note;
             }
             0xC0 => {
                 let preset = (words[1] >> 24) as u16 + 1;
@@ -1402,10 +1424,8 @@ impl Player {
             0x20..=0x50 | 0xB0 | 0xD0 => {}
             _ => return,
         }
-        self.now = self.frames_done;
         let first = u32::from_be_bytes([0x40, status & 0xF0 | channel, key, last]);
-        self.midi_out
-            .push((self.now, pair([first, words[1]]), PACKET));
+        self.send_packet([first, words[1]]);
     }
 
     fn send_midi(&mut self, message: &[u8]) {
@@ -1474,7 +1494,16 @@ impl Player {
             }
         }
 
-        if velocity == 0 {
+        // An event's velocity goes in place of the instrument's volume, scaled as that is.
+        let given = self.given_velocity(track).map(|[first, second]| {
+            let full = (second >> 16).max(1) * self.volume_scale(track) / 256;
+            (first as u8, full.min(0xFFFF), second & 0xFFFF)
+        });
+        if let Some((kind, velocity @ 1.., attribute)) = given {
+            let first = u32::from_be_bytes([0x40, 0x90 | channel, key, kind]);
+            let words = [first, velocity << 16 | attribute];
+            self.midi_queue.push((self.now, pair(words), PACKET));
+        } else if velocity == 0 || given.is_some() {
             // `st.b $4(a5)`: marked as held so nothing tries to release it, and nothing sent.
             held = 0xFF;
         } else {
@@ -1484,6 +1513,7 @@ impl Player {
         let ch = &mut self.channels[track];
         ch.midi_held = held;
         ch.midi_channel = channel;
+        ch.midi_key = Some(key);
     }
 
     /// Where playback has reached.
@@ -1493,6 +1523,7 @@ impl Player {
             block: self.order.get(self.position).copied(),
             line: self.line,
             tick: self.tick,
+            ticks: self.ticks_per_line,
         }
     }
 
@@ -2561,6 +2592,10 @@ impl Player {
             return;
         }
         if self.tick == 0 {
+            self.line_events = self.block().map_or((0, 0..0, 0), |block| {
+                let range = block.events_of(self.line);
+                (self.order[self.position] as usize, range, 0)
+            });
             self.start_line();
         }
         let tracks = self
@@ -2593,6 +2628,7 @@ impl Player {
         }
         self.commit();
 
+        self.heard = (self.tick as u32, (self.ticks_per_line as u32).max(1));
         self.tick += 1;
         if self.tick >= self.ticks_per_line {
             self.tick = 0;
@@ -2674,9 +2710,19 @@ impl Player {
                 self.midi_out.append(&mut self.midi_queue);
                 self.frames_left += self.frames_per_tick;
             }
-            let run = (self.frames_left.ceil() as usize)
+            let mut run = (self.frames_left.ceil() as usize)
                 .min(frames - frame)
                 .max(1);
+            // An event is sent on its own frame, which may be inside a tick: mix up to it.
+            while let Some(due) = self.event_due() {
+                let wait = due - (self.frames_per_tick - self.frames_left);
+                if wait > 0.0 {
+                    run = run.min(wait.ceil() as usize);
+                    break;
+                }
+                self.now = self.frames_done + frame as u64;
+                self.send_event();
+            }
             self.mix(&mut out[frame * 2..(frame + run) * 2]);
             if let Some(echo) = &mut self.echo {
                 let shift = self.echo_shift.unwrap_or(self.module.song.mix_echo_depth);
@@ -2688,6 +2734,71 @@ impl Player {
             self.frames_left -= run as f64;
             frame += run;
         }
+    }
+
+    /// The next MIDI 2.0 event of the line, if there is one left.
+    fn next_event(&self) -> Option<crate::mmd::Event> {
+        let (block, range, sent) = &self.line_events;
+        let at = range.start + sent;
+        let events = &self.module.blocks.get(*block)?.events;
+        range.contains(&at).then(|| events.get(at).copied())?
+    }
+
+    /// How many frames into the tick being heard the next event is; `None` if it is not in it.
+    fn event_due(&self) -> Option<f64> {
+        let event = self.next_event()?;
+        let (tick, ticks) = self.heard;
+        let at = event.position as f64 * ticks as f64 / 65536.0 - tick as f64;
+        (at < 1.0).then_some(at * self.frames_per_tick)
+    }
+
+    /// Send the next event to the instrument its track plays (RMED §5.5.4).
+    fn send_event(&mut self) {
+        let Some(event) = self.next_event() else {
+            return;
+        };
+        self.line_events.2 += 1;
+        let track = event.track as usize;
+        // A note-on is the cell's note's, which has had it; a program is the instrument's.
+        let Some(opcode) = event.opcode().filter(|o| !matches!(o, 0x7 | 0x9 | 0xC)) else {
+            return;
+        };
+        if track >= self.song_tracks || self.is_silenced(track) {
+            return;
+        }
+        let channel = &mut self.channels[track];
+        let slot = channel.instrument;
+        if opcode == 0x8 {
+            let held = std::mem::take(&mut channel.midi_held);
+            if held == 0 || held & 0x80 != 0 {
+                channel.midi_held = held;
+                return;
+            }
+            let status = 0x80 | channel.midi_channel;
+            let attribute = event.words[0] as u8;
+            let first = u32::from_be_bytes([0x40, status, held, attribute]);
+            self.send_packet([first, event.words[1]]);
+            return;
+        }
+        let note = channel.midi_key.map(|key| (key, channel.midi_channel));
+        if !self.is_font(slot) {
+            self.place_packet(slot, event.words, note);
+        }
+    }
+
+    /// The velocity the block's events give the note of a song track's cell on this line, as the
+    /// words of a note-on.
+    fn given_velocity(&self, track: usize) -> Option<[u32; 2]> {
+        let (block, range, _) = &self.line_events;
+        let events = self.module.blocks.get(*block)?.events.get(range.clone())?;
+        events
+            .iter()
+            .rfind(|e| e.track as usize == track && track < self.song_tracks && e.is_velocity())
+            .map(|e| e.words)
+    }
+
+    fn send_packet(&mut self, words: [u32; 2]) {
+        self.midi_out.push((self.now, pair(words), PACKET));
     }
 
     fn mix(&mut self, out: &mut [f32]) {
@@ -3910,6 +4021,95 @@ pub(crate) mod tests {
             vec![vec![0xC2, 4], vec![0x92, 48, 63], vec![0x92, 48, 0]],
             "middle C sends 48"
         );
+    }
+
+    /// The packets a song sends, with their frames; MIDI 1.0 messages as they are, in one word.
+    #[derive(Default)]
+    struct Sent(Vec<(u64, [u32; 2])>);
+
+    impl MidiSink for Sent {
+        fn event(&mut self, frame: u64, m: &[u8]) {
+            let at = |i| m.get(i).copied().unwrap_or(0);
+            self.0
+                .push((frame, [u32::from_be_bytes([0, at(0), at(1), at(2)]), 0]));
+        }
+        fn packet(&mut self, frame: u64, packet: &crate::ump::Packet) {
+            self.0.push((frame, packet.pair()));
+        }
+    }
+
+    fn event(line: u32, position: u16, words: [u32; 2]) -> crate::mmd::Event {
+        crate::mmd::Event {
+            line,
+            track: 0,
+            position,
+            words,
+        }
+    }
+
+    /// A block's MIDI 2.0 events: the cell's velocity in 16 bits under the master volume, a bend of
+    /// that note half a line in, a release, a bend in the release, and none that is not allowed.
+    #[test]
+    fn a_blocks_midi_2_events_play_in_place() {
+        let mut module = midi_module();
+        module.song.master_volume = 32; // half
+        module.blocks[0].events = vec![
+            event(0, 0, [0x4090_0000, 0x8000_0000]),
+            event(0, 0, [0x40C0_0000, 0x0100_0000]), // a program: not allowed
+            event(0, 0x8000, [0x4060_0000, 0x9000_1234]),
+            event(0, 0xC000, [0x4080_0000, 0x4321_0000]),
+            event(0, 0xE000, [0x4060_0000, 0x7000_0000]),
+            event(0, 0xF000, [0x40B0_4A00, 5]),
+            event(9999, 0, [0x40B0_4A00, 5]),
+        ];
+        let mut player = Player::new(module, 48_000);
+        let line = (player.frames_per_tick * player.ticks_per_line as f64) as u64;
+        let mut render = |piece: usize| {
+            let mut sent = Sent::default();
+            let mut left = line as usize - 2;
+            while left > 0 {
+                let run = piece.min(left);
+                player.render_midi(&mut vec![0.0; 2 * run], &mut sent);
+                left -= run;
+            }
+            sent.0
+        };
+        let sent = render(64);
+        let words: Vec<_> = sent.iter().map(|(_, w)| *w).collect();
+        assert_eq!(
+            words,
+            [
+                [0x00C2_0400, 0],
+                [0x4092_1800, 0x4000_0000],
+                [0x4062_1800, 0x9000_1234],
+                [0x4082_1800, 0x4321_0000],
+                [0x4062_1800, 0x7000_0000],
+                [0x40B2_4A00, 5],
+            ],
+            "{words:08X?}"
+        );
+        for ((frame, _), part) in sent[2..].iter().zip([0.5, 0.75, 0.875, 0.9375]) {
+            let due = line as f64 * part;
+            assert!((*frame as f64 - due).abs() <= 1.5, "{frame} for {due}");
+        }
+    }
+
+    /// A muted track's events stay quiet, and so do those on a sampled instrument.
+    #[test]
+    fn events_need_a_midi_track_that_is_heard() {
+        for (muted, midi) in [(1, 3), (0, 0)] {
+            let mut module = midi_module();
+            module.song.instruments[0].midi_channel = midi;
+            module.blocks[0].events = vec![
+                event(0, 0, [0x4090_0000, 0x8000_0000]),
+                event(0, 0x8000, [0x40B0_4A00, 5]),
+            ];
+            let mut player = Player::new(module, 48_000);
+            player.set_silenced(muted);
+            let mut sent = Sent::default();
+            player.render_midi(&mut vec![0.0; 2 * 4000], &mut sent);
+            assert!(sent.0.is_empty(), "{:08X?}", sent.0);
+        }
     }
 
     /// A MIDI 2.0 keyboard's note goes out with its 16-bit velocity, scaled by the volume, and
