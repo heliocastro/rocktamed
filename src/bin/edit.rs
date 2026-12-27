@@ -109,6 +109,9 @@ struct Plugins {
     loading: Option<(usize, String, bool)>,
     /// By slot: each VST3 slot plays an instance of its own.
     loaded: std::collections::BTreeMap<usize, Loaded>,
+    /// By slot and path, what each plugin was and remembered when the song was last saved or the
+    /// instance dropped: newer than what `Editor::voices` says of it.
+    states: std::collections::BTreeMap<(usize, String), rocktamed::rmed::Plugin>,
     /// By slot, the plugin that would not load, so it is not tried again every frame.
     failed: std::collections::BTreeMap<usize, String>,
     /// The one plugin window open, and the slot whose plugin it shows.
@@ -132,6 +135,10 @@ struct Loaded {
     patches: Vec<rocktamed::vst3::Patch>,
     /// The patch picked here last, into `patches`; the plugin's own window may have moved on.
     patch: Option<usize>,
+    /// It did not take the state the song has for it, which is kept until its sound is changed.
+    refused: bool,
+    /// Its state before the user first had a hand in it since the last save, to tell a change by.
+    before: Option<rocktamed::vst3::State>,
 }
 
 /// A loaded SoundFont, with its presets listed once rather than every frame.
@@ -154,6 +161,7 @@ fn main() -> eframe::Result {
                 name: info.name,
                 vendor: info.vendor,
                 path: info.path.to_string_lossy().into_owned(),
+                uid: info.uid,
             };
             // Flushed a line at a time, so what was found survives a plugin crashing the scan.
             let _ = writeln!(out, "{}", found.line());
@@ -567,6 +575,10 @@ impl Editor {
             // `poll_plugins` loads what is missing.
             let wanted = self.vst_wanted();
             let rate = self.transport.device_rate();
+            // What goes may come back, by an undo or at another rate.
+            self.capture_plugins(|slot, loaded| {
+                !wanted.contains(&(slot, loaded.path.clone())) || Some(loaded.rate) != rate
+            });
             self.plugins.loaded.retain(|slot, loaded| {
                 wanted.contains(&(*slot, loaded.path.clone())) && Some(loaded.rate) == rate
             });
@@ -1120,11 +1132,16 @@ impl Editor {
         // the thread that initialises them for their message thread.
         if let Some((slot, path)) = due {
             self.plugins.loading = None;
+            let known = self.known_plugin(slot, &path).cloned();
             let result = self
                 .transport
                 .device_rate()
                 .ok_or_else(|| "no audio device to load a plugin for".to_string())
-                .and_then(|rate| Ok((rate, rocktamed::vst3::Synth::load(&path, rate)?)));
+                .and_then(|rate| {
+                    let class = known.as_ref().and_then(|k| k.class_id.as_deref());
+                    let synth = rocktamed::vst3::Synth::load_class(&path, class, rate)?;
+                    Ok((rate, synth))
+                });
             match result {
                 Ok((rate, synth)) => {
                     if self
@@ -1147,6 +1164,22 @@ impl Editor {
                         .lock()
                         .map(|p| rocktamed::vst3::patches(&p))
                         .unwrap_or_default();
+                    let restored = match known.as_ref().and_then(songfile::state_of) {
+                        Some(state) => handle
+                            .lock()
+                            .map_err(|e| e.to_string())
+                            .and_then(|mut plugin| state.restore(&mut plugin)),
+                        None => Ok(()),
+                    };
+                    if let Err(e) = &restored {
+                        self.status = format!(
+                            "{name}, instrument {:02X}, did not take its saved sound, which the song keeps: {e}",
+                            slot + 1
+                        );
+                    }
+                    let patch = known
+                        .and_then(|k| k.patch)
+                        .and_then(|name| patches.iter().position(|p| p.name() == name));
                     let loaded = Loaded {
                         stop: synth.stopper(),
                         handle,
@@ -1155,7 +1188,9 @@ impl Editor {
                         name,
                         rate,
                         patches,
-                        patch: None,
+                        patch,
+                        refused: restored.is_err(),
+                        before: None,
                     };
                     self.plugins.loaded.insert(slot, loaded);
                     self.idle();
@@ -1279,6 +1314,7 @@ impl Editor {
                 if let Some((_, mut window)) = self.plugins.window.take() {
                     window.close();
                 }
+                self.about_to_change(slot);
                 let mut window = rocktamed::vst3::PluginWindow::new(handle.clone());
                 match window.open() {
                     Ok(()) => self.plugins.window = Some((slot, window)),
@@ -1374,6 +1410,7 @@ impl Editor {
     /// Set a slot's plugin to one of its patches.
     #[cfg(feature = "vst3")]
     fn pick_patch(&mut self, slot: usize, index: usize) {
+        self.about_to_change(slot);
         let Some(loaded) = self.plugins.loaded.get_mut(&slot) else {
             return;
         };
@@ -1966,7 +2003,11 @@ impl Editor {
 
     /// Unsaved edits are only dropped on the second ask: false the first time.
     fn may_discard(&mut self, what: &str) -> bool {
-        if self.dirty() && !self.discard {
+        #[cfg(feature = "vst3")]
+        let dirty = self.dirty() || self.plugins_changed();
+        #[cfg(not(feature = "vst3"))]
+        let dirty = self.dirty();
+        if dirty && !self.discard {
             self.discard = true;
             self.status = format!("unsaved edits: {what} again to discard them");
             return false;
@@ -2029,6 +2070,17 @@ impl Editor {
         self.saved = Some(0);
         self.extras = Default::default();
         self.voices.clear();
+        // Another song's plugins, even where it names the same ones: they have its sounds.
+        #[cfg(feature = "vst3")]
+        {
+            if let Some((_, mut window)) = self.plugins.window.take() {
+                window.close();
+            }
+            self.plugins.loaded.clear();
+            self.plugins.states.clear();
+            self.plugins.failed.clear();
+            self.plugins.loading = None;
+        }
         self.load_sidecar();
         #[cfg(feature = "audio")]
         self.idle();

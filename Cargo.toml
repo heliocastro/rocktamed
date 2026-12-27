@@ -70,6 +70,10 @@ path = "src/bin/edit.rs"
 required-features = ["gui"]
 
 [[example]]
+name = "statetest"
+required-features = ["vst3", "rmed"]
+
+[[example]]
 name = "rmedtest"
 required-features = ["rmed"]
 

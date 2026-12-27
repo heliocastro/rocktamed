@@ -34,21 +34,27 @@ pub struct Found {
     pub name: String,
     pub vendor: String,
     pub path: String,
+    /// Its class ID, empty in a list kept from before scans reported it.
+    pub uid: String,
 }
 
 impl Found {
-    /// One line of a scan's output: name, vendor and path, tab-separated.
+    /// One line of a scan's output: name, vendor, path and class ID, tab-separated.
     pub fn line(&self) -> String {
-        format!("{}\t{}\t{}", self.name, self.vendor, self.path)
+        format!(
+            "{}\t{}\t{}\t{}",
+            self.name, self.vendor, self.path, self.uid
+        )
     }
 
     pub fn parse(line: &str) -> Option<Self> {
-        let mut parts = line.splitn(3, '\t');
+        let mut parts = line.splitn(4, '\t');
         let (name, vendor, path) = (parts.next()?, parts.next()?, parts.next()?);
         Some(Found {
             name: name.into(),
             vendor: vendor.into(),
             path: path.into(),
+            uid: parts.next().unwrap_or_default().into(),
         })
     }
 }
@@ -84,6 +90,66 @@ pub fn instruments() -> Vec<PluginInfo> {
         .collect();
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found
+}
+
+/// What a plugin remembers: the bytes its two halves wrote, and nothing else.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct State {
+    pub component: Vec<u8>,
+    /// None for a plugin that is one object, or whose controller keeps nothing.
+    pub controller: Option<Vec<u8>>,
+}
+
+/// How vst3-host 0.9 hands a state over: this, a version, the two lengths (the second all ones for
+/// no controller state), and the two states. A song has only the states.
+const ENVELOPE: &[u8; 20] = b"VST3HOST_STATE\0\0\x01\0\0\0";
+
+impl State {
+    fn unwrap(bytes: &[u8]) -> Option<Self> {
+        let (sizes, states) = bytes.strip_prefix(ENVELOPE)?.split_at_checked(8)?;
+        let size = |at: usize| u32::from_le_bytes([0, 1, 2, 3].map(|i| sizes[at + i]));
+        let (component, controller) = states.split_at_checked(size(0) as usize)?;
+        let controller = match size(4) {
+            u32::MAX if controller.is_empty() => None,
+            n if n as usize == controller.len() => Some(controller.to_vec()),
+            _ => return None,
+        };
+        Some(State {
+            component: component.to_vec(),
+            controller,
+        })
+    }
+
+    fn wrap(&self) -> Result<Vec<u8>, String> {
+        let size = |n: usize| {
+            u32::try_from(n)
+                .ok()
+                .filter(|n| *n != u32::MAX)
+                .ok_or("the state is too large")
+        };
+        let controller = self.controller.as_deref();
+        let mut out = ENVELOPE.to_vec();
+        out.extend(size(self.component.len())?.to_le_bytes());
+        out.extend(
+            controller
+                .map_or(Ok(u32::MAX), |c| size(c.len()))?
+                .to_le_bytes(),
+        );
+        out.extend(&self.component);
+        out.extend(controller.unwrap_or_default());
+        Ok(out)
+    }
+
+    /// What `plugin` remembers now. On the main thread.
+    pub fn of(plugin: &Plugin) -> Result<Self, String> {
+        let bytes = plugin.save_state().map_err(|e| e.to_string())?;
+        Self::unwrap(&bytes).ok_or_else(|| "its state came in a form not known here".into())
+    }
+
+    /// Give it back to a plugin of the same class, as a project does. On the main thread.
+    pub fn restore(&self, plugin: &mut Plugin) -> Result<(), String> {
+        plugin.load_state(&self.wrap()?).map_err(|e| e.to_string())
+    }
 }
 
 /// A sound a plugin can be set to: one of the programs it lists itself (VST3's `IUnitInfo`), or a
@@ -269,8 +335,28 @@ pub struct Synth {
 impl Synth {
     /// Load the plugin at `path` and start it processing at `rate`.
     pub fn load(path: impl AsRef<Path>, rate: u32) -> Result<Self, String> {
-        let mut plugin = vst3_host::simple::load_plugin_with_settings(path, rate as f64, SCRATCH)
+        Self::load_class(path, None, rate)
+    }
+
+    /// The same, and only if the plugin there has this class ID, or declares that it replaces the
+    /// one that had: another would be given a state that means nothing to it.
+    pub fn load_class(
+        path: impl AsRef<Path>,
+        class: Option<&str>,
+        rate: u32,
+    ) -> Result<Self, String> {
+        let mut host = vst3_host::Vst3Host::builder()
+            .sample_rate(rate as f64)
+            .block_size(SCRATCH)
+            .input_channels(2)
+            .output_channels(2)
+            .build()
             .map_err(|e| e.to_string())?;
+        let mut plugin = match class {
+            Some(class) => host.load_plugin_class(path, class),
+            None => host.load_plugin(path),
+        }
+        .map_err(|e| e.to_string())?;
         plugin.start_processing().map_err(|e| e.to_string())?;
         Ok(Synth {
             plugin: Arc::new(Mutex::new(plugin)),
@@ -286,6 +372,11 @@ impl Synth {
     /// Play only `channels`, one bit per MIDI channel (bit 0 is channel 1).
     pub fn set_channels(&mut self, channels: u16) {
         self.channels = channels;
+    }
+
+    /// Frames played since it was loaded or [`Synth::reset`].
+    pub fn frame(&self) -> u64 {
+        self.frame
     }
 
     /// Silence the plugin before a new player starts on it: every note off, every sound off, on
@@ -461,6 +552,25 @@ mod tests {
     }
 
     #[test]
+    fn a_state_comes_out_of_its_envelope_and_goes_back() {
+        for controller in [None, Some(vec![]), Some(vec![9, 8])] {
+            let state = State {
+                component: vec![1, 2, 3],
+                controller,
+            };
+            let bytes = state.wrap().unwrap();
+            assert_eq!(State::unwrap(&bytes), Some(state));
+            for cut in 0..bytes.len() {
+                assert_eq!(State::unwrap(&bytes[..cut]), None, "cut at {cut}");
+            }
+        }
+        assert_eq!(
+            State::unwrap(b"VST3HOST_STATE\0\0\x02\0\0\0\0\0\0\0\0\0\0\0"),
+            None
+        );
+    }
+
+    #[test]
     fn preset_folders_are_by_vendor_then_plugin() {
         let dirs = preset_dirs("Arturia", "Mini V3");
         assert!(!dirs.is_empty());
@@ -473,7 +583,11 @@ mod tests {
             name: "Mini V3".into(),
             vendor: "Arturia".into(),
             path: "/Library/Audio/Plug-Ins/VST3/Mini V3.vst3".into(),
+            uid: "0123456789ABCDEF0123456789ABCDEF".into(),
         };
+        let old = "Mini V3\tArturia\t/Library/Audio/Plug-Ins/VST3/Mini V3.vst3";
+        assert_eq!(Found::parse(old).unwrap().path, found.path);
+        assert_eq!(Found::parse(old).unwrap().uid, "");
         assert_eq!(Found::parse(&found.line()), Some(found));
         assert_eq!(Found::parse("not a line"), None);
     }

@@ -483,7 +483,7 @@ result is handed over for testing before step 2 starts.
      0.00319 to 0.00258 RMS; the same bytes without `F0`/`F7` changed nothing, so the framing
      stays. Queued in storage made once (64 dumps, 64 KiB a buffer); handing one to vst3-host
      allocates, marked `ponytail:`. MIDI devices still do not send dumps.
-   - **state saved with the song** — the plugin's component and controller state beside it.
+   - **state saved with the song** — in an `.rmed`: Phase 8 step 3, *done 2026-12-27*.
 
 **Plugin scan comes with it, not before.** Scanning (`--scan-vst3` run out of process, already
 in) gets a cache, so the picker in steps 2–4 does not wait on every plugin each time. CLAP scanning
@@ -501,7 +501,7 @@ justify here. `rocktamed-play` still plays on the default.
 already was: the slot's sample before and after, beside the module's parts. Two slots never share
 a plugin instance: each gets its own, which costs memory and never steals a voice.
 
-### Phase 8 — RMED, a song format of our own (in progress: steps 1 and 2 in)
+### Phase 8 — RMED, a song format of our own (in progress: steps 1 to 3 in)
 
 Asked for on 2026-12-26: a new default format, `.rmed`, an evolution of `.med` that does not have to be
 readable by OctaMED. It holds in one file what now takes a module and a sidecar, and what neither has:
@@ -509,7 +509,7 @@ track colours, plugins with their state, SoundFonts with their patch and tone, M
 2.0 data. It is compressed. A SoundFont stays outside the song unless the user asks for it inside.
 
 The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reasons in
-[The design of RMED](docs/src/dev/rmed-design.md). The specification is a draft until step 3 is in.
+[The design of RMED](docs/src/dev/rmed-design.md). The specification is a draft until step 5 is in.
 
 **Steps, each shippable and checked on its own:**
 
@@ -524,10 +524,12 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
    `.rmed` first. Track colours, SoundFonts, tones, devices and the take come from the sidecar on import.
    The song's licence is picked from the SPDX list, which the editor carries, or is *Custom* with a
    text. A track's name is typed in its header, 64 characters at most, and is *Track #n* without one.
-3. **Plugin state.** The component's and controller's bytes for each slot. `vst3-host` gives both in a
-   wrapper of its own, which has to be taken off and put back; its `.vstpreset` functions do that, but
-   only through a file, and restore as a preset where the specification asks for a project. Checked by saving, reopening and rendering the same samples. This is Phase 7
-   step 4's *state saved with the song*, and replaces it.
+3. **Plugin state** — *done 2026-12-27.* The component's and controller's bytes for each slot, out of
+   `vst3-host`'s in-memory envelope, whose layout `src/vst3.rs` checks and refuses if it changes. Given back as a
+   project state, to a plugin with the same class ID. Checked with `examples/statetest.rs` on three plugins: every parameter comes
+   back. The same samples were asked for here and are not to be had from a synth whose oscillators run
+   freely: setting the parameters by hand 21 ms later changes more samples than the round trip does. This is Phase 7 step 4's *state saved with the song*, and replaces it.
+   Left: `rocktamed-render` still plays the one plugin `--vst3` names, not the song's own.
 4. **Embedding a SoundFont,** by a switch for each font, and finding one that has moved.
 5. **MIDI 2.0 events** in patterns: recorded from a keyboard, played to a device, a plugin or CLAP. Needs
    steps 2 and 3 of MIDI 2.0, below.
@@ -574,11 +576,10 @@ carry a pad as well.
    by block number. It is specified with this step, once step 3 has shown what a pad needs.
 5. **Pads from a MIDI controller,** with its notes assigned to pads by pressing them.
 
-**Open, for the user to settle before step 2:** whether a press takes effect at the end of the block
-(proposed), at the next beat, or at once; what pressing the playing pad does (proposed: stop at the end
-of the block); and whether several blocks should ever sound together. The player has one position in the
-song, so the steps above play one block at a time; layering needs a position for each block and a rule for
-which tracks it may take, and would be a step of its own.
+**Left for later (2026-12-27):** a pad will play a block or a single sample. How each behaves is to be
+described before step 2: whether a press takes effect at the end of the block, at the next beat or at
+once; what pressing the playing pad does; and whether several blocks may sound together, which needs a
+position in the song for each and a rule for the tracks it may take.
 
 ## MIDI 2.0 — step 1 of 3 done (2026-12-21)
 
@@ -692,7 +693,7 @@ module under Xvfb and the tests pass, but for two that open a MIDI port and need
 - [x] Phase 5 — editor UI
 - [ ] Phase 6 — external instruments (in progress: steps 1–5 in; CLAP unheard)
 - [ ] Phase 7 — instrument window (in progress: steps 1–3 in, step 4 partly in)
-- [ ] Phase 8 — RMED, a song format of our own (in progress: steps 1 and 2 in)
+- [ ] Phase 8 — RMED, a song format of our own (in progress: steps 1 to 3 in)
 - [ ] Phase 9 — live pads (planned; block names in)
 
 ## Where to pick up
@@ -704,8 +705,8 @@ strip, and a colour per track from a palette of 64, over the panel's background 
 mixes them at zero gain rather than skipping them, so they stay in time.
 
 **Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
-instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; saving the plugin's state with the song is next, and is now step 3 of Phase 8: a song format of our
-own, of which steps 1 and 2 are in. **Phase 8 step 3 is the next piece of work**, and Phase 9, live pads, is planned after it. The list below is what was open before it.
+instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; the plugin's state is saved with the song, as step 3 of Phase 8: a song format of our
+own, of which steps 1 to 3 are in. **Phase 8 step 4, embedding a SoundFont, is the next piece of work**, and Phase 9, live pads, is planned after it. The list below is what was open before it.
 
 Phases 3 and 5 are closed. Ranked.
 
