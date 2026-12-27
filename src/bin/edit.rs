@@ -1266,7 +1266,7 @@ impl Editor {
                         .lock()
                         .map(|p| rocktamed::vst3::patches(&p))
                         .unwrap_or_default();
-                    let restored = match known.as_ref().and_then(songfile::state_of) {
+                    let restored = match known.as_ref().and_then(rocktamed::voices::state_of) {
                         Some(state) => handle
                             .lock()
                             .map_err(|e| e.to_string())

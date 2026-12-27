@@ -25,6 +25,8 @@ pub mod sloop;
 pub mod take;
 pub mod tone;
 pub mod ump;
+#[cfg(feature = "rmed")]
+pub mod voices;
 #[cfg(feature = "vst3")]
 pub mod vst3;
 pub mod wav;
