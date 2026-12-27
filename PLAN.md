@@ -534,7 +534,7 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
    named by the user. Embedding one, first part of this step, is dropped: a song refers to its fonts only, as to
    its plugins.
 5. **MIDI 2.0 events** in patterns: recorded from a keyboard, played to a device, a plugin or CLAP. Needs
-   steps 2 and 3 of MIDI 2.0, below.
+   step 3 of MIDI 2.0, below; step 2 is in.
 
 6. **MOD, and the MED formats before OctaMED.** Asked for with step 1: every older format has to be
    readable. `src/protracker.rs` reads MOD, *done 2026-12-26*, checked only on songs its tests make:
@@ -609,7 +609,7 @@ and vendor.
 holds several songs; how the licence of each font is shown to whoever makes the bundle and whoever
 gets it; and which other kinds of file come first.
 
-## MIDI 2.0 — step 1 of 3 done (2026-12-21)
+## MIDI 2.0 — steps 1 and 2 of 3 done (2026-12-27)
 
 **Priority since 2026-12-26: MIDI 2.0 comes first.** Where a device takes it, it is what is sent, and
 MIDI 1.0 is the translation for one that does not. RMED is laid out for it (Phase 8): 14-bit banks,
@@ -661,7 +661,23 @@ controllers. `cargo run --release --example ump_roundtrip -- <folder>` turns eac
 into MIDI instruments and sends 30 s of its stream there and back: over the 41 modules of `mods/`
 that parse, 29,521 messages — note-ons, controllers, program changes, channel pressure, pitch
 bends — came back as sent, except 11,048 velocity-zero note-ons, back as the note-offs they mean.
-Not yet run over `tracks/`, which is not on this machine. Nothing uses it yet: step 2 will.
+Not yet run over `tracks/`, which is not on this machine.
+
+**Step 2, input and output — done (2026-12-27), on macOS.** CoreMIDI says which protocol each endpoint
+takes (`kMIDIPropertyProtocolID`). One that takes MIDI 2.0 is opened through `coremidi`, any other
+through `midir` in MIDI 1.0 as before; so is every port on Linux and Windows.
+
+- *Out:* `ump::Upgrade` puts the player's MIDI 1.0 together into MIDI 2.0, a bank into its program change
+  and a parameter number into its value. Checked against the words CoreMIDI itself makes of the
+  same messages; it passes the controllers on beside them, which is not done here. The song's group and *MIDI 1.0
+  only* (§5.6.2 of the format) are honoured, but the editor does not set them yet.
+- *In:* 16-bit velocities, one note's bend and controllers, and 32-bit values cross to the audio thread
+  whole. A device that takes MIDI 2.0 is sent them; plugins and MIDI 1.0 devices are sent the MIDI 1.0 that says
+  the same, and SoundFonts and samples play the 7-bit velocity. Recording into a block keeps 7 bits, until Phase 8 step 5.
+- *Dependency:* `coremidi` 0.9.2 (MIT), named directly because `midir` hides it. It was already
+  built.
+- *Tested on virtual ports only*, of both protocols, end to end: no MIDI 2.0 device is at hand. A note's
+  attribute (Pitch 7.9, say) is dropped.
 
 ## Documentation
 
@@ -735,7 +751,7 @@ mixes them at zero gain rather than skipping them, so they stay in time.
 
 **Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
 instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; the plugin's state is saved with the song, as step 3 of Phase 8: a song format of our
-own, of which steps 1 to 4 are in. **Step 2 of MIDI 2.0, input and output, is the next piece of work**, as Phase 8 step 5 needs it, and Phase 9, live pads, is planned after it. The list below is what was open before it.
+own, of which steps 1 to 4 are in. Step 2 of MIDI 2.0, input and output, is in; **its step 3, CLAP's events, and then Phase 8 step 5 come next**, and Phase 9, live pads, is planned after it. The list below is what was open before it.
 
 Phases 3 and 5 are closed. Ranked.
 

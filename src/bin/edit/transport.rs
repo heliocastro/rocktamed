@@ -44,7 +44,7 @@ fn extend_capped(samples: &mut Vec<f32>, data: &[f32], cap: usize) -> bool {
 
 /// Notes on their way from the MIDI thread to the audio thread, and what the UI says they play.
 pub struct Live {
-    ring: [AtomicU64; LIVE],
+    ring: [[AtomicU64; 2]; LIVE],
     written: AtomicUsize,
     read: AtomicUsize,
     /// The instrument slot a note plays, 1-based: the editor's current instrument.
@@ -62,7 +62,7 @@ pub struct Live {
 impl Default for Live {
     fn default() -> Self {
         Live {
-            ring: std::array::from_fn(|_| AtomicU64::new(0)),
+            ring: std::array::from_fn(|_| [AtomicU64::new(0), AtomicU64::new(0)]),
             written: AtomicUsize::new(0),
             read: AtomicUsize::new(0),
             slot: AtomicU8::new(1),
@@ -76,25 +76,34 @@ impl Default for Live {
 /// A live note as it crosses: on or off, the MIDI key, its velocity, and — fixed when the key
 /// went down, so changing instrument does not change a held note — the slot and MED note. The
 /// note can fall outside 1-63: what that means is the player's to decide, per instrument.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Key {
     pub on: bool,
     pub key: u8,
     pub velocity: u8,
     pub slot: u8,
     pub note: i16,
+    /// The velocity in 16 bits, from a MIDI 2.0 keyboard, a release's too; 0 from any other.
+    pub fine: u16,
     /// Anything else the keyboard sent — a controller, pitch bend, a program change, pressure —
     /// for the instrument in `slot` to have. `on`, `key` and the rest mean nothing then.
     pub message: Option<[u8; 3]>,
+    /// The same from a MIDI 2.0 keyboard: a message's two words.
+    pub packet: Option<[u32; 2]>,
 }
 
 impl Key {
-    fn pack(self) -> u64 {
+    fn pack(self) -> [u64; 2] {
+        if let Some([first, second]) = self.packet {
+            let head = u64::from_le_bytes([3, 0, 0, self.slot, 0, 0, 0, 0]);
+            return [head, (first as u64) << 32 | second as u64];
+        }
         if let Some([status, first, second]) = self.message {
-            return u64::from_le_bytes([2, status, first, self.slot, second, 0, 0, 0]);
+            let head = u64::from_le_bytes([2, status, first, self.slot, second, 0, 0, 0]);
+            return [head, 0];
         }
         let [low, high] = self.note.to_le_bytes();
-        u64::from_le_bytes([
+        let head = u64::from_le_bytes([
             self.on as u8,
             self.key,
             self.velocity,
@@ -103,19 +112,24 @@ impl Key {
             high,
             0,
             0,
-        ])
+        ]);
+        [head, self.fine as u64]
     }
 
-    fn unpack(v: u64) -> Self {
-        let [tag, key, velocity, slot, low, high, ..] = v.to_le_bytes();
+    fn unpack([head, tail]: [u64; 2]) -> Self {
+        let [tag, key, velocity, slot, low, high, ..] = head.to_le_bytes();
+        if tag == 3 {
+            return Key {
+                slot,
+                packet: Some([(tail >> 32) as u32, tail as u32]),
+                ..Key::default()
+            };
+        }
         if tag == 2 {
             return Key {
-                on: false,
-                key: 0,
-                velocity: 0,
                 slot,
-                note: 0,
                 message: Some([key, velocity, low]),
+                ..Key::default()
             };
         }
         Key {
@@ -124,7 +138,8 @@ impl Key {
             velocity,
             slot,
             note: i16::from_le_bytes([low, high]),
-            message: None,
+            fine: tail as u16,
+            ..Key::default()
         }
     }
 }
@@ -132,6 +147,11 @@ impl Key {
 impl Live {
     /// A key went down.
     pub fn note_on(&self, key: u8, velocity: u8) {
+        self.note_on_fine(key, velocity, 0);
+    }
+
+    /// A key of a MIDI 2.0 keyboard went down, its velocity in 7 bits and in 16.
+    pub fn note_on_fine(&self, key: u8, velocity: u8, fine: u16) {
         self.received.fetch_add(1, Ordering::Relaxed);
         self.last_key.store(key, Ordering::Relaxed);
         let note = key as i16 + self.transpose.load(Ordering::Relaxed) as i16 - C3_KEY + 25;
@@ -141,7 +161,18 @@ impl Live {
             velocity,
             slot: self.slot.load(Ordering::Relaxed),
             note,
-            message: None,
+            fine,
+            ..Key::default()
+        });
+    }
+
+    /// Any message of a MIDI 2.0 keyboard but a note, for the current instrument.
+    #[cfg_attr(not(feature = "midi-input"), allow(dead_code))]
+    pub fn packet(&self, words: [u32; 2]) {
+        self.push(Key {
+            slot: self.slot.load(Ordering::Relaxed),
+            packet: Some(words),
+            ..Key::default()
         });
     }
 
@@ -149,23 +180,22 @@ impl Live {
     #[cfg_attr(not(feature = "midi-input"), allow(dead_code))]
     pub fn message(&self, message: [u8; 3]) {
         self.push(Key {
-            on: false,
-            key: 0,
-            velocity: 0,
             slot: self.slot.load(Ordering::Relaxed),
-            note: 0,
             message: Some(message),
+            ..Key::default()
         });
     }
 
     pub fn note_off(&self, key: u8) {
+        self.note_off_fine(key, 0);
+    }
+
+    /// A key of a MIDI 2.0 keyboard was let go, at this velocity.
+    pub fn note_off_fine(&self, key: u8, fine: u16) {
         self.push(Key {
-            on: false,
             key,
-            velocity: 0,
-            slot: 0,
-            note: 0,
-            message: None,
+            fine,
+            ..Key::default()
         });
     }
 
@@ -176,7 +206,9 @@ impl Live {
         if at - self.read.load(Ordering::Acquire) >= LIVE {
             return;
         }
-        self.ring[at % LIVE].store(key.pack(), Ordering::Relaxed);
+        for (cell, half) in self.ring[at % LIVE].iter().zip(key.pack()) {
+            cell.store(half, Ordering::Relaxed);
+        }
         self.written.store(at + 1, Ordering::Release);
     }
 
@@ -186,7 +218,11 @@ impl Live {
         if at == self.written.load(Ordering::Acquire) {
             return None;
         }
-        let key = Key::unpack(self.ring[at % LIVE].load(Ordering::Relaxed));
+        let key = Key::unpack(
+            self.ring[at % LIVE]
+                .each_ref()
+                .map(|c| c.load(Ordering::Relaxed)),
+        );
         self.read.store(at + 1, Ordering::Release);
         Some(key)
     }
@@ -540,10 +576,12 @@ impl Transport {
                 while let Some(key) = live.pop().or_else(|| screen.pop()) {
                     if let Some(message) = key.message {
                         player.jam_message(key.slot, message);
+                    } else if let Some(words) = key.packet {
+                        player.jam_packet(key.slot, words);
                     } else if key.on {
-                        player.jam_on(key.key, key.note, key.slot, key.velocity);
+                        player.jam_on_fine(key.key, key.note, key.slot, key.velocity, key.fine);
                     } else {
-                        player.jam_off(key.key);
+                        player.jam_off_fine(key.key, key.fine);
                     }
                 }
                 let frames = out.len() / channels;
@@ -717,12 +755,8 @@ struct Rig<'a, 'b> {
     _rig: std::marker::PhantomData<(&'a mut (), &'b ())>,
 }
 
-impl MidiSink for Rig<'_, '_> {
-    fn event(&mut self, _frame: u64, _message: &[u8]) {
-        #[cfg(feature = "midi-output")]
-        for device in self.devices.iter_mut() {
-            device.event(_frame, _message);
-        }
+impl Rig<'_, '_> {
+    fn plugin_event(&mut self, _frame: u64, _message: &[u8]) {
         #[cfg(feature = "vst3")]
         for (i, plugin) in self.plugins.iter_mut().enumerate() {
             match plugin {
@@ -734,6 +768,25 @@ impl MidiSink for Rig<'_, '_> {
                 }
             }
         }
+    }
+}
+
+impl MidiSink for Rig<'_, '_> {
+    fn event(&mut self, _frame: u64, _message: &[u8]) {
+        #[cfg(feature = "midi-output")]
+        for device in self.devices.iter_mut() {
+            device.event(_frame, _message);
+        }
+        self.plugin_event(_frame, _message);
+    }
+
+    /// Whole to the devices, which know what each takes; in MIDI 1.0 to the plugins.
+    fn packet(&mut self, frame: u64, packet: &rocktamed::ump::Packet) {
+        #[cfg(feature = "midi-output")]
+        for device in self.devices.iter_mut() {
+            device.packet(frame, packet);
+        }
+        rocktamed::ump::as_midi1(packet, |message| self.plugin_event(frame, message));
     }
 
     fn slot_event(&mut self, _frame: u64, _slot: u8, _message: &[u8]) {
@@ -862,7 +915,7 @@ mod tests {
                 velocity: 100,
                 slot: 7,
                 note: 27,
-                message: None,
+                ..Key::default()
             }),
             "D under middle C is D-3, on the slot current when it went down"
         );
@@ -877,6 +930,24 @@ mod tests {
         live.message([0xE3, 0x00, 0x60]);
         let key = live.pop().unwrap();
         assert_eq!((key.message, key.slot), (Some([0xE3, 0x00, 0x60]), 4));
+    }
+
+    #[test]
+    fn what_a_midi_2_keyboard_sends_crosses_the_ring_whole() {
+        let live = Live::default();
+        live.slot.store(4, Ordering::Relaxed);
+        live.note_on_fine(60, 9, 0x1234);
+        live.packet([0x4060_3C00, 0x9000_1234]);
+        live.note_off_fine(60, 0xFFFF);
+        let on = live.pop().unwrap();
+        assert_eq!((on.on, on.velocity, on.fine), (true, 9, 0x1234));
+        let bend = live.pop().unwrap();
+        assert_eq!(
+            (bend.packet, bend.slot),
+            (Some([0x4060_3C00, 0x9000_1234]), 4)
+        );
+        let off = live.pop().unwrap();
+        assert_eq!((off.on, off.key, off.fine), (false, 60, 0xFFFF));
     }
 
     /// A full ring drops notes instead of overwriting ones not yet read, and keeps working.

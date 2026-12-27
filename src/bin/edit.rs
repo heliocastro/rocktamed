@@ -64,6 +64,10 @@ mod keyboard;
 #[path = "edit/midiout.rs"]
 mod midiout;
 
+#[cfg(all(feature = "midi-output", target_os = "macos"))]
+#[path = "edit/ump_port.rs"]
+mod ump_port;
+
 #[cfg(feature = "midi-output")]
 #[path = "edit/sloop.rs"]
 mod sloop;
@@ -527,7 +531,7 @@ impl Editor {
         #[cfg(feature = "midi-output")]
         {
             // One device per port in use, with every channel routed to it and its bank.
-            let wanted: Vec<(String, u8, Option<u8>)> = self
+            let wanted: Vec<(String, u8, Option<u8>, midiout::Route)> = self
                 .dests
                 .iter()
                 .filter_map(|(slot, dest)| {
@@ -540,11 +544,11 @@ impl Editor {
                     let channel = self.module.song.instruments.get(*slot)?.midi_channel;
                     (1..=16)
                         .contains(&channel)
-                        .then(|| (port.clone(), channel - 1, bank))
+                        .then(|| (port.clone(), channel - 1, bank, self.midi_route(*slot)))
                 })
                 .collect();
             let mut devices: Vec<(String, midiout::Device)> = Vec::new();
-            for (name, channel, bank) in wanted {
+            for (name, channel, bank, route) in wanted {
                 let Some(port) = self.port(&name) else {
                     continue;
                 };
@@ -557,6 +561,7 @@ impl Editor {
                             midiout::Device {
                                 channels: 0,
                                 banks: [None; 16],
+                                routes: Default::default(),
                                 queue,
                             },
                         ));
@@ -566,6 +571,7 @@ impl Editor {
                 let device = &mut devices[at].1;
                 device.channels |= 1 << channel;
                 device.banks[channel as usize] = bank;
+                device.routes[channel as usize] = route;
             }
             self.transport.devices = devices.into_iter().map(|(_, d)| d).collect();
         }
@@ -763,6 +769,11 @@ impl Editor {
             } else {
                 format!("{received} notes, last key {}", live.last_key.load(Relaxed))
             });
+            ui.weak(if self.keyboard.midi2() {
+                "MIDI 2.0"
+            } else {
+                "MIDI 1.0"
+            });
             // The count moves without any input to the window, so keep drawing while connected.
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
@@ -926,6 +937,22 @@ impl Editor {
             }
         }
         self.fonts.get(path)
+    }
+
+    /// The group and protocol the song has for the device a slot (0-based) plays through.
+    #[cfg(feature = "midi-output")]
+    fn midi_route(&self, slot: usize) -> midiout::Route {
+        match self.voices.get(&slot) {
+            Some((dest, rocktamed::rmed::Voice::Device { address, .. }))
+                if self.dests.get(&slot) == Some(dest) =>
+            {
+                midiout::Route {
+                    group: address.group.saturating_sub(1),
+                    midi1: address.midi1,
+                }
+            }
+            _ => midiout::Route::default(),
+        }
     }
 
     /// The MIDI output port `name`, opened once and kept. One that will not open says so on the
