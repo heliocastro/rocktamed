@@ -21,83 +21,31 @@ use std::sync::{Arc, Mutex};
 
 use vst3_host::audio::AudioBuffers;
 use vst3_host::midi::MidiEvent;
-pub use vst3_host::{Plugin, PluginInfo, PluginWindow};
+pub use vst3_host::{Plugin, PluginWindow};
 
 use crate::midi::{MidiSink, Voice};
+use crate::plugin::Dumps;
+pub use crate::plugin::{Found, Patch, State};
 use crate::replay::Player;
 
-use crate::limits::{DUMPS, DUMP_BYTES, EVENTS, PIECE as SCRATCH};
-
-/// An installed instrument, as a scan reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Found {
-    pub name: String,
-    pub vendor: String,
-    pub path: String,
-    /// Its class ID, empty in a list kept from before scans reported it.
-    pub uid: String,
-}
-
-impl Found {
-    /// One line of a scan's output: name, vendor, path and class ID, tab-separated.
-    pub fn line(&self) -> String {
-        format!(
-            "{}\t{}\t{}\t{}",
-            self.name, self.vendor, self.path, self.uid
-        )
-    }
-
-    pub fn parse(line: &str) -> Option<Self> {
-        let mut parts = line.splitn(4, '\t');
-        let (name, vendor, path) = (parts.next()?, parts.next()?, parts.next()?);
-        Some(Found {
-            name: name.into(),
-            vendor: vendor.into(),
-            path: path.into(),
-            uid: parts.next().unwrap_or_default().into(),
-        })
-    }
-}
-
-/// Scan for instruments in a process of its own: `program` run with `--scan-vst3`, which is
-/// expected to print [`Found::line`]s and exit.
-///
-/// Scanning loads and unloads every plugin, and a plugin that leaves something behind when it
-/// is unloaded takes down whatever process it was loaded in. Arturia's Wurli V2 does: it leaves a
-/// run-loop callback that fires after the plugin is gone, and crashed the editor twice. Only the
-/// scanning process dies now, and whatever it listed before dying is kept.
-pub fn scan_isolated(program: &Path) -> Vec<Found> {
-    let Ok(output) = std::process::Command::new(program)
-        .arg("--scan-vst3")
-        .stderr(std::process::Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(Found::parse)
-        .collect()
-}
+use crate::limits::{EVENTS, PIECE as SCRATCH};
 
 /// The installed VST3 plugins that are instruments. Slow: every plugin is loaded to be read, in
-/// this process — see [`scan_isolated`] for why the editor does not call this itself.
-pub fn instruments() -> Vec<PluginInfo> {
+/// this process — see [`crate::plugin::scan_isolated`] for why the editor does not call this itself.
+pub fn instruments() -> Vec<Found> {
     let mut found: Vec<_> = vst3_host::simple::discover_plugins()
         .unwrap_or_default()
         .into_iter()
         .filter(|p| p.category.contains("Instrument"))
+        .map(|p| Found {
+            name: p.name,
+            vendor: p.vendor,
+            path: p.path.to_string_lossy().into_owned(),
+            uid: p.uid,
+        })
         .collect();
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found
-}
-
-/// What a plugin remembers: the bytes its two halves wrote, and nothing else.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct State {
-    pub component: Vec<u8>,
-    /// None for a plugin that is one object, or whose controller keeps nothing.
-    pub controller: Option<Vec<u8>>,
 }
 
 /// How vst3-host 0.9 hands a state over: this, a version, the two lengths (the second all ones for
@@ -149,22 +97,6 @@ impl State {
     /// Give it back to a plugin of the same class, as a project does. On the main thread.
     pub fn restore(&self, plugin: &mut Plugin) -> Result<(), String> {
         plugin.load_state(&self.wrap()?).map_err(|e| e.to_string())
-    }
-}
-
-/// A sound a plugin can be set to: one of the programs it lists itself (VST3's `IUnitInfo`), or a
-/// `.vstpreset` file installed for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Patch {
-    Program { unit: i32, index: i32, name: String },
-    File { path: PathBuf, name: String },
-}
-
-impl Patch {
-    pub fn name(&self) -> &str {
-        match self {
-            Patch::Program { name, .. } | Patch::File { name, .. } => name,
-        }
     }
 }
 
@@ -270,45 +202,6 @@ pub fn preset_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// System exclusive messages — a song's MIDI dumps — waiting for the plugin, kept in storage
-/// made once so that queueing one allocates nothing on the audio thread.
-struct Dumps {
-    /// Frame, then where its bytes start and how many there are in `bytes`.
-    at: Vec<(u64, usize, usize)>,
-    bytes: Vec<u8>,
-}
-
-// The dump queue's capacity is [`DUMPS`] entries and [`DUMP_BYTES`] bytes, both in `limits`.
-
-impl Dumps {
-    fn new() -> Self {
-        Dumps {
-            at: Vec::with_capacity(DUMPS),
-            bytes: Vec::with_capacity(DUMP_BYTES),
-        }
-    }
-
-    /// Queue `message` whole, `F0` to `F7`: Osirus took a Virus parameter change so and ignored
-    /// it without them. False when it does not fit.
-    fn push(&mut self, frame: u64, message: &[u8]) -> bool {
-        if self.at.len() == DUMPS || self.bytes.len() + message.len() > DUMP_BYTES {
-            return false;
-        }
-        self.at.push((frame, self.bytes.len(), message.len()));
-        self.bytes.extend_from_slice(message);
-        true
-    }
-
-    /// Hand every waiting dump to `send`, in order, and empty the queue.
-    fn drain(&mut self, mut send: impl FnMut(u64, &[u8])) {
-        for &(frame, start, len) in &self.at {
-            send(frame, &self.bytes[start..start + len]);
-        }
-        self.at.clear();
-        self.bytes.clear();
-    }
-}
-
 /// Every note off and every sound off, on all sixteen channels, at `frame`, in place of what was
 /// waiting: `events` keeps its capacity, so this allocates nothing on the audio thread.
 fn silence(events: &mut Vec<(u64, [u8; 3], u8)>, frame: u64) {
@@ -383,7 +276,7 @@ impl Synth {
     /// all sixteen channels, sent with the next piece.
     pub fn reset(&mut self) {
         self.frame = 0;
-        self.dumps.drain(|_, _| {});
+        self.dumps.clear();
         silence(&mut self.events, 0);
     }
 
@@ -420,13 +313,14 @@ impl Voice for Synth {
                 continue;
             };
             // Dumps before the notes of the same piece: a dump sets a sound up for what follows.
-            self.dumps.drain(|frame, bytes| {
+            for (frame, bytes) in self.dumps.iter() {
                 let offset = crate::midi::offset(frame, start, frames) as i32;
                 // ponytail: vst3-host takes a dump as an owned Vec, so each one allocates here,
                 // on the audio thread. Dumps are rare; a pool of buffers handed back by the
                 // plugin would need vst3-host to give them back.
                 let _ = plugin.send_sysex_at(bytes.to_vec(), offset);
-            });
+            }
+            self.dumps.clear();
             for (frame, bytes, len) in self.events.drain(..) {
                 if let Some(event) = MidiEvent::from_midi_bytes(&bytes[..len as usize]) {
                     // A message held over from a piece the UI had the plugin for goes in at the
@@ -477,37 +371,6 @@ impl MidiSink for Synth {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dumps_wait_whole_and_in_order_until_drained() {
-        let mut dumps = Dumps::new();
-        assert!(dumps.push(3, &[0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7]));
-        assert!(dumps.push(9, &[0xF0, 0x41, 0xF7]));
-        let mut sent = Vec::new();
-        dumps.drain(|frame, bytes| sent.push((frame, bytes.to_vec())));
-        assert_eq!(
-            sent,
-            [
-                (3, vec![0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7]),
-                (9, vec![0xF0, 0x41, 0xF7]),
-            ]
-        );
-        let mut again = 0;
-        dumps.drain(|_, _| again += 1);
-        assert_eq!(again, 0, "drained");
-    }
-
-    #[test]
-    fn dumps_that_do_not_fit_are_dropped_without_growing() {
-        let mut dumps = Dumps::new();
-        assert!(!dumps.push(0, &vec![0xF0; DUMP_BYTES + 1]), "too long");
-        for frame in 0..DUMPS as u64 {
-            assert!(dumps.push(frame, &[0xF0, 0xF7]));
-        }
-        assert!(!dumps.push(0, &[0xF0, 0xF7]), "too many");
-        assert_eq!(dumps.at.capacity(), DUMPS);
-        assert_eq!(dumps.bytes.capacity(), DUMP_BYTES);
-    }
 
     #[test]
     fn silencing_replaces_what_waits_with_every_note_and_sound_off() {
@@ -575,20 +438,5 @@ mod tests {
         let dirs = preset_dirs("Arturia", "Mini V3");
         assert!(!dirs.is_empty());
         assert!(dirs.iter().all(|d| d.ends_with("Arturia/Mini V3")));
-    }
-
-    #[test]
-    fn a_scan_line_survives_the_round_trip() {
-        let found = Found {
-            name: "Mini V3".into(),
-            vendor: "Arturia".into(),
-            path: "/Library/Audio/Plug-Ins/VST3/Mini V3.vst3".into(),
-            uid: "0123456789ABCDEF0123456789ABCDEF".into(),
-        };
-        let old = "Mini V3\tArturia\t/Library/Audio/Plug-Ins/VST3/Mini V3.vst3";
-        assert_eq!(Found::parse(old).unwrap().path, found.path);
-        assert_eq!(Found::parse(old).unwrap().uid, "");
-        assert_eq!(Found::parse(&found.line()), Some(found));
-        assert_eq!(Found::parse("not a line"), None);
     }
 }

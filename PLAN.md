@@ -240,7 +240,7 @@ The viewer comes first deliberately: it puts every part of the parser in front o
 which is the one kind of check 679 automated renders cannot give. Nothing in it edits anything, so
 a bug in it cannot damage a module.
 
-### Phase 6 — external instruments: SoundFont and plugins (in progress)
+### Phase 6 — external instruments: SoundFont and plugins (done 2026-12-27)
 
 OctaMED already has the idea this needs. An instrument slot with a MIDI channel set is a voice the
 module does not carry: `Player_midi` turns its notes into MIDI bytes and pushes them out of Paula's
@@ -311,16 +311,21 @@ of it.
    feature, through [vst3-host](https://github.com/HelgeSverre/rust-vst3-host) (MIT), which keeps
    VST3's COM behind a safe API. `vst3::Synth` is a `MidiSink` shaped like the SoundFont one. It
    plays a song's MIDI instruments in `rocktamed-render --vst3` and in the editor, which scans,
-   loads and remembers a plugin and opens its own window. Still to do: a plugin per MIDI channel
-   (the sidecar mapping below), saving a plugin's state with the song, and out-of-process hosting.
+   loads and remembers a plugin and opens its own window. A plugin for
+   each slot and its state in the song came with Phases 7 and 8. Not done: out-of-process hosting.
 5. **CLAP, behind a `clap` feature, with [Clack](https://github.com/prokopyl/clack)'s
    `clack-host`** (0.2) — *done in its first form.* `clap::Synth` is a `MidiSink` shaped like the
    VST3 one and plays a song's MIDI instruments in `rocktamed-render --clap synth.clap`: it loads
    the first plugin of the file, sends the messages as CLAP MIDI events at their sample offsets
    and adds the output to the mix. Osirus, a CLAP synth, played a song's slots turned into MIDI
-   instruments (2026-12-27): it sounds, by its level; nobody has listened. Still to do: a plugin picker and scan, the editor,
-   and a plugin's window and state. `Synth` is `Send` by an `unsafe impl` (the instance is only
-   held); deactivate it on the main thread if a plugin objects. **VST2 is out of scope for
+   instruments (2026-12-27): it sounds, by its level; nobody has listened. **In the editor — done (2026-12-27).**
+   `src/plugin.rs` makes one thing of both kinds: scan, picker, window, state, and `api` 2 in an `.rmed`. A
+   plugin is loaded in two halves, a `Synth` for the audio thread and a `Plugin` that stays on the main
+   one, so nothing is `Send` by force; an instance let go of while a stream still plays it is destroyed on
+   the main thread once the stream is gone. A plugin's window on macOS wants an `NSWindow`, made with `objc2` and its
+   AppKit crates (MIT), which `eframe` and `vst3-host` already build. Not done: embedding a view on Linux
+   and Windows, CLAP's timers and file descriptors, which Linux plugins may want for their windows, presets
+   outside a plugin's own window, and a restart a plugin asks for. **VST2 is out of scope for
    good:** its SDK has not been licensable since 2018.
 
 **Where the mapping lives.** A MIDI slot says "channel 3, preset 12"; something has to say "channel
@@ -492,9 +497,8 @@ result is handed over for testing before step 2 starts.
    - **state saved with the song** — in an `.rmed`: Phase 8 step 3, *done 2026-12-27*.
 
 **Plugin scan comes with it, not before.** Scanning (`--scan-vst3` run out of process, already
-in) gets a cache, so the picker in steps 2–4 does not wait on every plugin each time. CLAP scanning
-is added to the same picker when the CLAP host of Phase 6 step 5 has been heard on a real plugin;
-until then it stays unverified.
+in) gets a cache, so the picker in steps 2–4 does not wait on every plugin each time. CLAP
+plugins are in the same picker since 2026-12-27.
 
 **Before step 1 is tested: the audio output is picked**, in the toolbar, and remembered; the
 default is always the system's ([The editor](docs/src/dev/editor.md)). On macOS the list was checked
@@ -515,7 +519,7 @@ track colours, plugins with their state, SoundFonts with their patch and tone, M
 2.0 data. It is compressed. SoundFonts, plugins and the recorded take stay outside the song, which only refers to them.
 
 The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reasons in
-[The design of RMED](docs/src/dev/rmed-design.md). The specification is a draft until step 5 is in.
+[The design of RMED](docs/src/dev/rmed-design.md). The specification stays a draft until version 1.0 is released.
 
 **Steps, each shippable and checked on its own:**
 
@@ -690,7 +694,7 @@ through `midir` in MIDI 1.0 as before; so is every port on Linux and Windows.
 writing the FFI), and sends the first of these it has: MIDI 2.0, MIDI 1.0, CLAP's own notes. The last was silent
 before. A plugin that says nothing gets MIDI 1.0. Checked with a throwaway plugin that logs its events: for each of the
 three, a song's 93 messages arrived as expected, and in MIDI 2.0 a live note's 16-bit velocity and its bend. The editor
-does not host CLAP yet, so only `rocktamed-render` gains from it.
+hosts CLAP since the same day, and hands its plugins the packets whole.
 
 ## Documentation
 
@@ -748,11 +752,11 @@ module under Xvfb and the tests pass, but for two that open a MIDI port and need
 - [x] Phase 3 — replay core
 - [x] Phase 4 — audio output
 - [x] Phase 5 — editor UI
-- [ ] Phase 6 — external instruments (in progress: steps 1–5 in; CLAP unheard)
-- [ ] Phase 7 — instrument window (in progress: steps 1–3 in, step 4 partly in)
-- [ ] Phase 8 — RMED, a song format of our own (in progress: steps 1 to 4 in)
-- [ ] Phase 9 — live pads (planned; block names in)
-- [ ] Phase 10 — bundles: a song with all it needs (planned, the last phase)
+- [x] Phase 6 — external instruments
+- [x] Phase 7 — instrument window
+- [x] Phase 8 — RMED, a song format of our own
+- [ ] Phase 9 — live pads (for the future; block names in)
+- [ ] Phase 10 — bundles: a song with all it needs (for the future, the last phase)
 
 ## Where to pick up
 
@@ -762,11 +766,10 @@ strip, and a colour per track from a palette of 64, over the panel's background 
 `F12` for a picture of the window. The player takes a mask of silenced tracks and
 mixes them at zero gain rather than skipping them, so they stay in time.
 
-**Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
-instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; the plugin's state is saved with the song, as step 3 of Phase 8: a song format of our
-own, of which steps 1 to 5 are in. MIDI 2.0 is in, and so are its events in patterns, Phase 8 step 5, and Phase 9, live pads, is planned after it. The list below is what was open before it.
+**Phases 1 to 8 are done.** 9 and 10, live pads and bundles, were put off by the user on 2026-12-27. The list below is
+what is open besides them.
 
-Phases 3 and 5 are closed. Ranked.
+Ranked.
 
 1. **Verification against the original is done** ([29](docs/src/re/29-original-verification.md)).
    `emu/check.sh` measures the tempo of eleven click tracks and `emu/batch.sh` compares the
@@ -788,7 +791,7 @@ Phases 3 and 5 are closed. Ranked.
    not.
 5. **Phase 6, external instruments** — steps 1 to 3 are done: the MIDI stream matches the original
    byte for byte, `rocktamed-render` writes it as a Standard MIDI File, and SoundFonts play it
-   in render and the editor. VST3 instruments play too (step 4), and CLAP ones in render (step 5, unheard). Next is CLAP in the editor, and a plugin per MIDI channel. The MIDI pass is complete: `31`–`3F` send the
+   in render and the editor. VST3 instruments play too (step 4), and so do CLAP ones (step 5). The MIDI pass is complete: `31`–`3F` send the
    song's controllers, matching the original byte for byte, and `10` sends MIDI dumps
    ([28](docs/src/re/28-midi-cmd3x.md)). Program changes, bends and pressure still want captured
    modules of their own. MIDI input is in: with `midi-input`, a keyboard plays the

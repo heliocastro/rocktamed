@@ -53,8 +53,8 @@ mod picture;
 #[cfg(all(feature = "sf2", not(feature = "audio")))]
 compile_error!("the editor plays SoundFonts through the audio device: build with gui,audio,sf2");
 
-#[cfg(all(feature = "vst3", not(feature = "audio")))]
-compile_error!("a VST3 instrument plays through the audio device: build with gui,audio,vst3");
+#[cfg(all(feature = "plugins", not(feature = "audio")))]
+compile_error!("a plugin plays through the audio device: build with gui,audio,vst3,clap");
 
 #[cfg(all(feature = "midi-input", not(feature = "audio")))]
 compile_error!("a MIDI keyboard plays through the audio device: build with gui,audio,midi-input");
@@ -107,49 +107,49 @@ const OUTPUT: i8 = 6;
 /// need the extension block's long preset.
 const HEADER_PRESETS: u16 = 127;
 
-/// The VST3 side of the editor: the instruments found, one instance loaded per VST3 slot, and
+/// The plugins, VST3 and CLAP: the instruments found, one instance loaded per plugin slot, and
 /// the window of one of them. Scanning runs in a process of its own and is collected here.
-#[cfg(feature = "vst3")]
+#[cfg(feature = "plugins")]
 #[derive(Default)]
 struct Plugins {
-    found: Vec<rocktamed::vst3::Found>,
-    scanning: Option<std::sync::mpsc::Receiver<Vec<rocktamed::vst3::Found>>>,
+    found: Vec<rocktamed::plugin::Found>,
+    scanning: Option<std::sync::mpsc::Receiver<Vec<rocktamed::plugin::Found>>>,
     /// A slot's plugin to load, and whether a frame showing that has been drawn yet. Loading
     /// blocks for a second or so and has to happen on the main thread (see `poll_plugins`), so it
     /// waits one frame for the status line to say why the window is about to stop. One at a time.
-    loading: Option<(usize, String, bool)>,
-    /// By slot: each VST3 slot plays an instance of its own.
+    loading: Option<(usize, sidecar::Which, bool)>,
+    /// By slot: each plugin slot plays an instance of its own.
     loaded: std::collections::BTreeMap<usize, Loaded>,
-    /// By slot and path, what each plugin was and remembered when the song was last saved or the
+    /// By slot and plugin, what each was and remembered when the song was last saved or the
     /// instance dropped: newer than what `Editor::voices` says of it.
-    states: std::collections::BTreeMap<(usize, String), rocktamed::rmed::Plugin>,
+    states: std::collections::BTreeMap<(usize, sidecar::Which), rocktamed::rmed::Plugin>,
     /// By slot, the plugin that would not load, so it is not tried again every frame.
-    failed: std::collections::BTreeMap<usize, String>,
+    failed: std::collections::BTreeMap<usize, sidecar::Which>,
     /// The one plugin window open, and the slot whose plugin it shows.
-    window: Option<(usize, rocktamed::vst3::PluginWindow)>,
+    window: Option<(usize, rocktamed::plugin::Window)>,
 }
 
 /// A slot's plugin instance.
-#[cfg(feature = "vst3")]
+#[cfg(feature = "plugins")]
 struct Loaded {
-    path: String,
+    which: sidecar::Which,
     name: String,
     /// The device rate it was loaded at: it has to be loaded again for another.
     rate: u32,
-    synth: std::sync::Arc<std::sync::Mutex<rocktamed::vst3::Synth>>,
+    synth: std::sync::Arc<std::sync::Mutex<rocktamed::plugin::Synth>>,
     /// The plugin itself, for its window, kept apart from the synth so the UI never takes the
     /// lock the audio thread renders under.
-    handle: std::sync::Arc<std::sync::Mutex<rocktamed::vst3::Plugin>>,
-    /// Silences the plugin at its next buffer: see `rocktamed::vst3::Synth::stopper`.
+    handle: rocktamed::plugin::Handle,
+    /// Silences the plugin at its next buffer: see `rocktamed::plugin::Synth::stopper`.
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Its programs and preset files, read when it loads and again on *reread*.
-    patches: Vec<rocktamed::vst3::Patch>,
+    patches: Vec<rocktamed::plugin::Patch>,
     /// The patch picked here last, into `patches`; the plugin's own window may have moved on.
     patch: Option<usize>,
     /// It did not take the state the song has for it, which is kept until its sound is changed.
     refused: bool,
     /// Its state before the user first had a hand in it since the last save, to tell a change by.
-    before: Option<rocktamed::vst3::State>,
+    before: Option<rocktamed::plugin::State>,
 }
 
 /// A loaded SoundFont, with its presets listed once rather than every frame.
@@ -162,22 +162,9 @@ struct Font {
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The editor runs itself this way to scan for plugins in a process of its own: see
-    // rocktamed::vst3::scan_isolated.
-    #[cfg(feature = "vst3")]
-    if args.first().map(String::as_str) == Some("--scan-vst3") {
-        use std::io::Write;
-        let mut out = std::io::stdout().lock();
-        for info in rocktamed::vst3::instruments() {
-            let found = rocktamed::vst3::Found {
-                name: info.name,
-                vendor: info.vendor,
-                path: info.path.to_string_lossy().into_owned(),
-                uid: info.uid,
-            };
-            // Flushed a line at a time, so what was found survives a plugin crashing the scan.
-            let _ = writeln!(out, "{}", found.line());
-            let _ = out.flush();
-        }
+    // rocktamed::plugin::scan_isolated.
+    #[cfg(feature = "plugins")]
+    if args.first().is_some_and(|a| rocktamed::plugin::scan(a)) {
         std::process::exit(0);
     }
     // No module on the command line starts a new song.
@@ -373,7 +360,7 @@ struct Editor {
     >,
     #[cfg(feature = "midi-input")]
     keyboard: keyboard::Keyboard,
-    #[cfg(feature = "vst3")]
+    #[cfg(feature = "plugins")]
     plugins: Plugins,
     /// The screen shown, and the instrument window's own state.
     window: instruments::Window,
@@ -451,7 +438,7 @@ impl Editor {
             sloop: None,
             #[cfg(feature = "sf2")]
             synths: Default::default(),
-            #[cfg(feature = "vst3")]
+            #[cfg(feature = "plugins")]
             plugins: Plugins::default(),
             window: instruments::Window::default(),
             events_open: false,
@@ -607,24 +594,22 @@ impl Editor {
             }
             self.transport.devices = devices.into_iter().map(|(_, d)| d).collect();
         }
-        #[cfg(feature = "vst3")]
+        #[cfg(feature = "plugins")]
         {
             // A slot keeps its instance while its plugin and the device's rate stay the same;
             // `poll_plugins` loads what is missing.
-            let wanted = self.vst_wanted();
+            let wanted = self.plugins_wanted();
             let rate = self.transport.device_rate();
             // What goes may come back, by an undo or at another rate.
             self.capture_plugins(|slot, loaded| {
-                !wanted.contains(&(slot, loaded.path.clone())) || Some(loaded.rate) != rate
+                !wanted.contains(&(slot, loaded.which.clone())) || Some(loaded.rate) != rate
             });
             self.plugins.loaded.retain(|slot, loaded| {
-                wanted.contains(&(*slot, loaded.path.clone())) && Some(loaded.rate) == rate
+                wanted.contains(&(*slot, loaded.which.clone())) && Some(loaded.rate) == rate
             });
             if let Some((slot, _)) = &self.plugins.window {
                 if !self.plugins.loaded.contains_key(slot) {
-                    if let Some((_, mut window)) = self.plugins.window.take() {
-                        window.close();
-                    }
+                    self.plugins.window = None;
                 }
             }
             let instruments = &self.module.song.instruments;
@@ -957,7 +942,7 @@ impl Editor {
             }
             // A plugin runs at the rate it was loaded at, and the new device's may differ: routing
             // drops those, and `poll_plugins` loads them again.
-            #[cfg(feature = "vst3")]
+            #[cfg(feature = "plugins")]
             self.route();
         }
     }
@@ -1134,19 +1119,19 @@ impl Editor {
 
     /// Where the last scan's list is kept, beside the settings: scanning takes a while, and the
     /// installed plugins seldom change.
-    #[cfg(feature = "vst3")]
+    #[cfg(feature = "plugins")]
     fn plugin_cache(&self) -> Option<std::path::PathBuf> {
-        Some(self.settings_path.as_ref()?.with_file_name("vst3-cache"))
+        Some(self.settings_path.as_ref()?.with_file_name("plugin-cache"))
     }
 
-    /// Scan for instruments in a process of its own (see `rocktamed::vst3::scan_isolated`).
-    #[cfg(feature = "vst3")]
+    /// Scan for instruments in a process of its own (see `rocktamed::plugin::scan_isolated`).
+    #[cfg(feature = "plugins")]
     fn scan_plugins(&mut self) {
         match std::env::current_exe() {
             Ok(program) => {
                 let (send, receive) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = send.send(rocktamed::vst3::scan_isolated(&program));
+                    let _ = send.send(rocktamed::plugin::scan_isolated(&program));
                 });
                 self.plugins.scanning = Some(receive);
             }
@@ -1154,31 +1139,33 @@ impl Editor {
         }
     }
 
-    /// The plugin each VST3 slot plays, by slot. A slot from a sidecar older than a plugin per
+    /// The plugin each plugin slot plays, by slot. A slot from a sidecar older than a plugin per
     /// slot names none, and plays the one picked last.
-    #[cfg(feature = "vst3")]
-    fn vst_wanted(&self) -> Vec<(usize, String)> {
+    #[cfg(feature = "plugins")]
+    fn plugins_wanted(&self) -> Vec<(usize, sidecar::Which)> {
         self.dests
             .iter()
             .filter_map(|(slot, dest)| match dest {
-                sidecar::Dest::Vst3 { path } if !path.is_empty() => Some((*slot, path.clone())),
-                sidecar::Dest::Vst3 { .. } => Some((*slot, self.settings.vst3.clone()?)),
+                sidecar::Dest::Plugin(which) if !which.path.is_empty() => {
+                    Some((*slot, which.clone()))
+                }
+                sidecar::Dest::Plugin(_) => Some((*slot, self.settings.plugin.clone()?)),
                 _ => None,
             })
             .collect()
     }
 
-    /// Give a VST3 slot the plugin at `path`, as one undo; it loads on a later frame.
-    #[cfg(feature = "vst3")]
-    fn pick_plugin(&mut self, slot: usize, path: String) {
-        self.set_dest(slot, Some(sidecar::Dest::Vst3 { path: path.clone() }));
-        self.settings.vst3 = Some(path);
+    /// Give a slot a plugin, as one undo; it loads on a later frame.
+    #[cfg(feature = "plugins")]
+    fn pick_plugin(&mut self, slot: usize, which: sidecar::Which) {
+        self.set_dest(slot, Some(sidecar::Dest::Plugin(which.clone())));
+        self.settings.plugin = Some(which);
         self.remember();
     }
 
     /// Collect what the scanning and loading threads have finished, and keep the plugin's
     /// window alive. Called every frame.
-    #[cfg(feature = "vst3")]
+    #[cfg(feature = "plugins")]
     fn poll_plugins(&mut self, ctx: &egui::Context) {
         if let Some(found) = self
             .plugins
@@ -1186,7 +1173,7 @@ impl Editor {
             .as_ref()
             .and_then(|r| r.try_recv().ok())
         {
-            self.status = format!("{} VST3 instruments", found.len());
+            self.status = format!("{} plugin instruments", found.len());
             if let Some(cache) = self.plugin_cache() {
                 let text: String = found.iter().map(|f| f.line() + "\n").collect();
                 if let Err(e) = std::fs::create_dir_all(cache.parent().unwrap_or(Path::new(".")))
@@ -1200,15 +1187,15 @@ impl Editor {
         }
         // What the slots want and is not loaded, failed or on its way: the next one to load.
         // An instance no slot wants any more goes, through routing.
-        let wanted = self.vst_wanted();
+        let wanted = self.plugins_wanted();
         let plugins = &mut self.plugins;
         plugins
             .failed
-            .retain(|slot, path| wanted.contains(&(*slot, path.clone())));
+            .retain(|slot, which| wanted.contains(&(*slot, which.clone())));
         if plugins
             .loaded
             .iter()
-            .any(|(slot, l)| !wanted.contains(&(*slot, l.path.clone())))
+            .any(|(slot, l)| !wanted.contains(&(*slot, l.which.clone())))
         {
             self.idle();
         }
@@ -1216,66 +1203,59 @@ impl Editor {
         if plugins.loading.is_none() {
             plugins.loading = wanted
                 .into_iter()
-                .find(|(slot, path)| {
-                    plugins.loaded.get(slot).is_none_or(|l| l.path != *path)
-                        && plugins.failed.get(slot) != Some(path)
+                .find(|(slot, which)| {
+                    plugins.loaded.get(slot).is_none_or(|l| l.which != *which)
+                        && plugins.failed.get(slot) != Some(which)
                 })
-                .map(|(slot, path)| (slot, path, false));
-            if let Some((slot, path, _)) = &plugins.loading {
+                .map(|(slot, which)| (slot, which, false));
+            if let Some((slot, which, _)) = &plugins.loading {
+                let path = &which.path;
                 self.status = format!("loading {path} for instrument {:02X}…", slot + 1);
             }
         }
         let due = match &mut self.plugins.loading {
-            Some((slot, path, drawn)) if *drawn => Some((*slot, path.clone())),
+            Some((slot, which, drawn)) if *drawn => Some((*slot, which.clone())),
             Some((.., drawn)) => {
                 *drawn = true;
                 None
             }
             None => None,
         };
-        // On the main thread, as VST3 requires of everything but processing. It was loaded on a
+        // On the main thread, as both VST3 and CLAP require of everything but processing. It was loaded on a
         // thread of its own at first, and Arturia's ARP 2600 V3 then flooded the main run loop
         // with timers and callbacks until the editor never drew another frame: JUCE plugins take
         // the thread that initialises them for their message thread.
-        if let Some((slot, path)) = due {
+        if let Some((slot, which)) = due {
             self.plugins.loading = None;
-            let known = self.known_plugin(slot, &path).cloned();
+            let known = self.known_plugin(slot, &which).cloned();
+            let path = &which.path;
             let result = self
                 .transport
                 .device_rate()
                 .ok_or_else(|| "no audio device to load a plugin for".to_string())
                 .and_then(|rate| {
                     let class = known.as_ref().and_then(|k| k.class_id.as_deref());
-                    let synth = rocktamed::vst3::Synth::load_class(&path, class, rate)?;
-                    Ok((rate, synth))
+                    let class = class.or(Some(which.id.as_str()).filter(|id| !id.is_empty()));
+                    let (handle, synth) = rocktamed::plugin::load(path, class, rate)?;
+                    Ok((rate, handle, synth))
                 });
             match result {
-                Ok((rate, synth)) => {
+                Ok((rate, handle, synth)) => {
                     if self
                         .plugins
                         .window
                         .as_ref()
                         .is_some_and(|(s, _)| *s == slot)
                     {
-                        if let Some((_, mut window)) = self.plugins.window.take() {
-                            window.close();
-                        }
+                        self.plugins.window = None;
                     }
-                    let name = Path::new(&path)
+                    let name = Path::new(path)
                         .file_stem()
                         .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
                     self.status = format!("{name} plays instrument {:02X}", slot + 1);
-                    let handle = synth.plugin();
-                    // No stream has the plugin yet, so the lock is free.
-                    let patches = handle
-                        .lock()
-                        .map(|p| rocktamed::vst3::patches(&p))
-                        .unwrap_or_default();
+                    let patches = handle.patches();
                     let restored = match known.as_ref().and_then(rocktamed::voices::state_of) {
-                        Some(state) => handle
-                            .lock()
-                            .map_err(|e| e.to_string())
-                            .and_then(|mut plugin| state.restore(&mut plugin)),
+                        Some(state) => handle.restore(&state),
                         None => Ok(()),
                     };
                     if let Err(e) = &restored {
@@ -1291,7 +1271,7 @@ impl Editor {
                         stop: synth.stopper(),
                         handle,
                         synth: std::sync::Arc::new(std::sync::Mutex::new(synth)),
-                        path,
+                        which,
                         name,
                         rate,
                         patches,
@@ -1304,15 +1284,21 @@ impl Editor {
                 }
                 Err(e) => {
                     self.status = format!("cannot load {path}: {e}");
-                    self.plugins.failed.insert(slot, path);
+                    self.plugins.failed.insert(slot, which);
                 }
             }
         }
-        if let Some((_, window)) = &self.plugins.window {
-            let _ = window.service_platform_events();
-            if window.closed_by_user() {
-                self.plugins.window = None;
-            }
+        rocktamed::plugin::bury();
+        for loaded in self.plugins.loaded.values() {
+            loaded.handle.serve();
+        }
+        if self
+            .plugins
+            .window
+            .as_ref()
+            .is_some_and(|(_, w)| !w.serve())
+        {
+            self.plugins.window = None;
         }
         if self.plugins.scanning.is_some()
             || self.plugins.loading.is_some()
@@ -1322,22 +1308,22 @@ impl Editor {
         }
     }
 
-    /// Scan, pick and open a VST3 slot's plugin.
-    #[cfg(feature = "vst3")]
+    /// Scan, pick and open a slot's plugin.
+    #[cfg(feature = "plugins")]
     fn plugin_panel(&mut self, ui: &mut egui::Ui, slot: usize) {
         let wanted = self
-            .vst_wanted()
+            .plugins_wanted()
             .into_iter()
-            .find_map(|(s, path)| (s == slot).then_some(path));
+            .find_map(|(s, which)| (s == slot).then_some(which));
         let loaded = self.plugins.loaded.get(&slot).map(|l| l.name.clone());
         ui.horizontal(|ui| {
             if self.plugins.scanning.is_some() {
                 ui.spinner();
-                ui.label("scanning VST3…");
+                ui.label("scanning plugins…");
             } else if self.plugins.found.is_empty() {
                 if ui
-                    .button("scan VST3")
-                    .on_hover_text("find the installed VST3 instruments; takes a while")
+                    .button("scan plugins")
+                    .on_hover_text("find the installed VST3 and CLAP instruments; takes a while")
                     .clicked()
                 {
                     self.scan_plugins();
@@ -1345,26 +1331,36 @@ impl Editor {
             } else {
                 let current = match (loaded, &wanted) {
                     (Some(name), _) => name.clone(),
-                    (None, Some(path)) => Path::new(path)
+                    (None, Some(which)) => Path::new(&which.path)
                         .file_stem()
-                        .map_or(path.clone(), |n| n.to_string_lossy().into_owned()),
+                        .map_or(which.path.clone(), |n| n.to_string_lossy().into_owned()),
                     (None, None) => "pick a plugin".to_string(),
                 };
                 let mut picked = None;
-                egui::ComboBox::from_id_salt(("vst3", slot))
+                egui::ComboBox::from_id_salt(("plugin", slot))
                     .width(180.0)
                     .selected_text(current)
                     .show_ui(ui, |ui| {
                         for info in &self.plugins.found {
-                            let on = wanted.as_ref() == Some(&info.path);
-                            let label = format!("{} — {}", info.name, info.vendor);
+                            let clap = rocktamed::plugin::is_clap(&info.path);
+                            let which = sidecar::Which {
+                                path: info.path.clone(),
+                                id: if clap {
+                                    info.uid.clone()
+                                } else {
+                                    String::new()
+                                },
+                            };
+                            let on = wanted.as_ref() == Some(&which);
+                            let kind = if clap { "CLAP" } else { "VST3" };
+                            let label = format!("{} — {} ({kind})", info.name, info.vendor);
                             if ui.selectable_label(on, label).clicked() {
-                                picked = Some(info.path.clone());
+                                picked = Some(which);
                             }
                         }
                     });
-                if let Some(path) = picked.filter(|p| wanted.as_ref() != Some(p)) {
-                    self.pick_plugin(slot, path);
+                if let Some(which) = picked.filter(|p| wanted.as_ref() != Some(p)) {
+                    self.pick_plugin(slot, which);
                 }
                 if ui
                     .small_button("rescan")
@@ -1389,12 +1385,12 @@ impl Editor {
     }
 
     /// A loaded slot's plugin: its window, a stop for its sound, and its patches to browse.
-    #[cfg(feature = "vst3")]
+    #[cfg(feature = "plugins")]
     fn plugin_controls(&mut self, ui: &mut egui::Ui, slot: usize) {
         let Some(loaded) = self.plugins.loaded.get(&slot) else {
             return;
         };
-        let handle = std::sync::Arc::clone(&loaded.handle);
+        let handle = loaded.handle.clone();
         let stop = std::sync::Arc::clone(&loaded.stop);
         let open = self
             .plugins
@@ -1408,9 +1404,7 @@ impl Editor {
                     .on_hover_text("close the plugin's own window")
                     .clicked()
                 {
-                    if let Some((_, mut window)) = self.plugins.window.take() {
-                        window.close();
-                    }
+                    self.plugins.window = None;
                 }
             } else if ui
                 .button("open GUI")
@@ -1418,13 +1412,10 @@ impl Editor {
                 .clicked()
             {
                 // One plugin window at a time: another slot's closes.
-                if let Some((_, mut window)) = self.plugins.window.take() {
-                    window.close();
-                }
+                self.plugins.window = None;
                 self.about_to_change(slot);
-                let mut window = rocktamed::vst3::PluginWindow::new(handle.clone());
-                match window.open() {
-                    Ok(()) => self.plugins.window = Some((slot, window)),
+                match handle.open() {
+                    Ok(window) => self.plugins.window = Some((slot, window)),
                     Err(e) => self.status = format!("cannot open the plugin's window: {e}"),
                 }
             }
@@ -1443,6 +1434,10 @@ impl Editor {
         let Some(loaded) = self.plugins.loaded.get(&slot) else {
             return;
         };
+        if rocktamed::plugin::is_clap(&loaded.which.path) {
+            // CLAP has no list of programs to ask for: its patches are in its window.
+            return;
+        }
         let count = loaded.patches.len();
         let mut picked = None;
         let mut reread = false;
@@ -1464,13 +1459,13 @@ impl Editor {
                 let current = at
                     .and_then(|i| loaded.patches.get(i))
                     .map_or("—", |p| p.name());
-                egui::ComboBox::from_id_salt(("vst3 patch", slot))
+                egui::ComboBox::from_id_salt(("plugin patch", slot))
                     .width(220.0)
                     .height(400.0)
                     .selected_text(current)
                     .show_ui(ui, |ui| {
                         for (i, patch) in loaded.patches.iter().enumerate() {
-                            let file = matches!(patch, rocktamed::vst3::Patch::File { .. });
+                            let file = matches!(patch, rocktamed::plugin::Patch::File { .. });
                             let label = if file {
                                 format!("{} (file)", patch.name())
                             } else {
@@ -1500,10 +1495,7 @@ impl Editor {
         });
         if reread {
             // The audio thread only tries this lock: a buffer meanwhile goes without it.
-            let patches = handle
-                .lock()
-                .map(|p| rocktamed::vst3::patches(&p))
-                .unwrap_or_default();
+            let patches = handle.patches();
             if let Some(loaded) = self.plugins.loaded.get_mut(&slot) {
                 loaded.patch = None;
                 loaded.patches = patches;
@@ -1515,7 +1507,7 @@ impl Editor {
     }
 
     /// Set a slot's plugin to one of its patches.
-    #[cfg(feature = "vst3")]
+    #[cfg(feature = "plugins")]
     fn pick_patch(&mut self, slot: usize, index: usize) {
         self.about_to_change(slot);
         let Some(loaded) = self.plugins.loaded.get_mut(&slot) else {
@@ -1525,11 +1517,7 @@ impl Editor {
             return;
         };
         // The audio thread only tries this lock: a buffer meanwhile goes without the plugin.
-        let result = loaded
-            .handle
-            .lock()
-            .map_err(|e| e.to_string())
-            .and_then(|mut plugin| rocktamed::vst3::select(&mut plugin, &patch));
+        let result = loaded.handle.select(&patch);
         match result {
             Ok(()) => {
                 loaded.patch = Some(index);
@@ -2136,14 +2124,14 @@ impl Editor {
             self.settings.opened(&path);
             self.remember();
         }
-        #[cfg(feature = "vst3")]
+        #[cfg(feature = "plugins")]
         {
             self.plugins.found = self
                 .plugin_cache()
                 .and_then(|cache| std::fs::read_to_string(cache).ok())
                 .map(|text| {
                     text.lines()
-                        .filter_map(rocktamed::vst3::Found::parse)
+                        .filter_map(rocktamed::plugin::Found::parse)
                         .collect()
                 })
                 .unwrap_or_default();
@@ -2174,9 +2162,9 @@ impl Editor {
 
     /// Unsaved edits are only dropped on the second ask: false the first time.
     fn may_discard(&mut self, what: &str) -> bool {
-        #[cfg(feature = "vst3")]
+        #[cfg(feature = "plugins")]
         let dirty = self.dirty() || self.plugins_changed();
-        #[cfg(not(feature = "vst3"))]
+        #[cfg(not(feature = "plugins"))]
         let dirty = self.dirty();
         if dirty && !self.discard {
             self.discard = true;
@@ -2242,11 +2230,9 @@ impl Editor {
         self.extras = Default::default();
         self.voices.clear();
         // Another song's plugins, even where it names the same ones: they have its sounds.
-        #[cfg(feature = "vst3")]
+        #[cfg(feature = "plugins")]
         {
-            if let Some((_, mut window)) = self.plugins.window.take() {
-                window.close();
-            }
+            self.plugins.window = None;
             self.plugins.loaded.clear();
             self.plugins.states.clear();
             self.plugins.failed.clear();
@@ -3053,7 +3039,7 @@ impl Editor {
                 self.record_heard(heard);
             }
         }
-        #[cfg(feature = "vst3")]
+        #[cfg(feature = "plugins")]
         self.poll_plugins(root.ctx());
         if let Some(title) = self.retitle.take() {
             root.ctx()
@@ -3518,23 +3504,23 @@ mod tests {
             .unwrap()
     }
 
-    #[cfg(feature = "vst3")]
+    #[cfg(feature = "plugins")]
     #[test]
-    fn each_vst3_slot_wants_its_own_plugin() {
+    fn each_plugin_slot_wants_its_own_plugin() {
         let mut editor = editor();
-        let vst3 = |path: &str| sidecar::Dest::Vst3 { path: path.into() };
+        let vst3 = |path: &str| sidecar::Dest::Plugin(sidecar::Which::at(path));
         editor.dests.insert(1, vst3("/a.vst3"));
         editor.dests.insert(2, vst3("/a.vst3"));
         editor.dests.insert(3, vst3(""));
         assert_eq!(
-            editor.vst_wanted(),
-            [(1, "/a.vst3".to_string()), (2, "/a.vst3".to_string())],
+            editor.plugins_wanted(),
+            [1, 2].map(|slot| (slot, sidecar::Which::at("/a.vst3"))),
             "two slots, two instances; a slot naming none, with none picked, plays nothing"
         );
-        editor.settings.vst3 = Some("/b.vst3".into());
+        editor.settings.plugin = Some(sidecar::Which::at("/b.vst3"));
         assert_eq!(
-            editor.vst_wanted().last(),
-            Some(&(3, "/b.vst3".to_string())),
+            editor.plugins_wanted().last(),
+            Some(&(3, sidecar::Which::at("/b.vst3"))),
             "an old sidecar's bare slot plays the plugin picked last"
         );
     }
@@ -3951,9 +3937,10 @@ mod tests {
             .collect();
         assert_eq!(channels, [1, 2], "each on a channel of its own");
 
-        let dest = sidecar::Dest::Vst3 {
-            path: "/Plug-Ins/Synth.vst3".into(),
-        };
+        let dest = sidecar::Dest::Plugin(sidecar::Which {
+            path: "/Plug-Ins/Synths.clap".into(),
+            id: "org.example.second".into(),
+        });
         editor.set_dest(1, Some(dest.clone()));
         editor.undo();
         assert!(editor.dests.is_empty(), "undone");
@@ -4435,8 +4422,8 @@ mod snapshot {
             );
         harness.run();
         // The VST3 choice is greyed out in a build without it, so each build has its picture.
-        harness.snapshot(if cfg!(feature = "vst3") {
-            "midi_device_panel_vst3"
+        harness.snapshot(if cfg!(feature = "plugins") {
+            "midi_device_panel_plugins"
         } else {
             "midi_device_panel"
         });

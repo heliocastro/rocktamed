@@ -5,11 +5,13 @@
 //! What an `.rmed` says its instruments play through, found on this machine: its SoundFonts and
 //! plugins, for the editor, which asks about each, and for the renderer, which plays them all.
 
-#[cfg(feature = "vst3")]
+#[cfg(feature = "plugins")]
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "vst3")]
+#[cfg(feature = "plugins")]
+use crate::plugin::{self, is_clap};
+#[cfg(feature = "plugins")]
 use crate::rmed::Plugin;
 use crate::rmed::{Extras, Voice};
 use crate::{midi, mmd::Module};
@@ -20,8 +22,9 @@ pub fn folder(path: &str) -> PathBuf {
     std::path::absolute(parent.join(".")).unwrap_or_else(|_| parent.to_path_buf())
 }
 
-#[cfg(feature = "vst3")]
-/// The folders this system keeps VST3 plugins in, by Steinberg's published convention.
+/// The folders this system keeps plugins in, by Steinberg's published convention for VST3 and
+/// CLAP's for its own.
+#[cfg(feature = "plugins")]
 pub fn plugin_folders() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
@@ -40,33 +43,48 @@ pub fn plugin_folders() -> Vec<PathBuf> {
             home.map(|h| h.join(".vst3")),
         ]
     };
-    found.into_iter().flatten().collect()
+    let found = found.into_iter().flatten();
+    #[cfg(feature = "clap")]
+    let found = found.chain(crate::clap::folders());
+    found.collect()
 }
 
 /// Where the plugin a song names is on this machine: where the song says, or wherever the scan or
 /// the plugin folders have it (RMED §5.8.3). Loading it checks the class ID.
-#[cfg(feature = "vst3")]
+#[cfg(feature = "plugins")]
 pub fn find_plugin(
     plugin: &Plugin,
-    found: &[crate::vst3::Found],
+    found: &[plugin::Found],
     folders: &[PathBuf],
 ) -> Option<String> {
     let class = plugin.class_id.as_deref();
-    let own = plugin.path.as_deref().filter(|p| Path::new(p).exists());
-    let other = |uid: &str| !uid.is_empty() && class.is_some_and(|c| !c.eq_ignore_ascii_case(uid));
-    let replaced = |path: &str| found.iter().any(|f| f.path == path && other(&f.uid));
+    // One of another interface than the song names is another plugin, or damage.
+    let kind = match plugin.api {
+        1 if cfg!(feature = "vst3") => false,
+        2 if cfg!(feature = "clap") => true,
+        _ => return None,
+    };
+    let own = plugin.path.as_deref();
+    let own = own.filter(|p| is_clap(p) == kind && Path::new(p).exists());
+    let is = |uid: &str| uid.is_empty() || class.is_none_or(|c| c.eq_ignore_ascii_case(uid));
+    // A file may hold several.
+    let replaced = |path: &str| {
+        let mut there = found.iter().filter(|f| f.path == path).peekable();
+        there.peek().is_some() && !there.any(|f| is(&f.uid))
+    };
     if let Some(path) = own.filter(|p| !replaced(p)) {
         return Some(path.into());
     }
     let same = found
         .iter()
+        .filter(|f| is_clap(&f.path) == kind)
         .find(|f| class.is_some_and(|c| c.eq_ignore_ascii_case(&f.uid)));
     if let Some(found) = same.filter(|f| Path::new(&f.path).exists()) {
         return Some(found.path.clone());
     }
     // The file name, whichever system's path it was: not a folder of the song's choosing.
     let name = plugin.path.as_deref()?.rsplit(['/', '\\']).next()?;
-    if name.is_empty() || name == ".." {
+    if name.is_empty() || name == ".." || is_clap(name) != kind {
         return own.map(Into::into);
     }
     let moved = folders.iter().map(|f| f.join(name)).find(|p| p.exists());
@@ -76,17 +94,17 @@ pub fn find_plugin(
 }
 
 /// The state a song has for a plugin, if any.
-#[cfg(feature = "vst3")]
-pub fn state_of(plugin: &Plugin) -> Option<crate::vst3::State> {
+#[cfg(feature = "plugins")]
+pub fn state_of(plugin: &Plugin) -> Option<plugin::State> {
     let (component, controller) = (plugin.component.as_ref(), plugin.controller.as_ref());
     component.or(controller)?;
-    Some(crate::vst3::State {
+    Some(plugin::State {
         component: component.map(|c| c.to_vec()).unwrap_or_default(),
         controller: controller.map(|c| c.to_vec()),
     })
 }
 
-#[cfg(feature = "vst3")]
+#[cfg(feature = "plugins")]
 /// Whether a plugin a song names may be loaded without being asked for: a song comes from anyone,
 /// and a plugin is a program (RMED §7.2). `known` are those this machine's own scan found.
 pub fn may_load(path: &str, known: &[String]) -> bool {
@@ -118,16 +136,24 @@ pub struct Voices<'a> {
     pub font_slots: u64,
     /// What does not play, and why.
     pub warnings: Vec<String>,
+    /// The plugins' other halves, which outlive those in `voices`.
+    #[cfg(feature = "plugins")]
+    _plugins: Vec<plugin::Handle>,
 }
 
 /// Load what `extras` says the instruments of `module` play through, for a song in the folder
 /// `here`. Only a plugin in the system's plugin folders is loaded.
-#[cfg_attr(not(all(feature = "sf2", feature = "vst3")), allow(unused_variables))]
+#[cfg_attr(
+    not(all(feature = "sf2", feature = "plugins")),
+    allow(unused_variables)
+)]
 pub fn load(extras: &Extras, module: &Module, here: &Path, rate: u32) -> Voices<'static> {
     let mut out = Voices {
         voices: Vec::new(),
         font_slots: 0,
         warnings: Vec::new(),
+        #[cfg(feature = "plugins")]
+        _plugins: Vec::new(),
     };
     #[cfg(feature = "sf2")]
     let mut fonts = std::collections::BTreeMap::new();
@@ -167,12 +193,15 @@ pub fn load(extras: &Extras, module: &Module, here: &Path, rate: u32) -> Voices<
             })(),
             #[cfg(not(feature = "sf2"))]
             Voice::Font { .. } => Err("a SoundFont: rebuild with --features sf2".into()),
-            #[cfg(feature = "vst3")]
-            Voice::Plugin { plugin, .. } => load_plugin(plugin, slot, module, rate).map(|synth| {
-                out.voices.push(Box::new(synth));
-            }),
-            #[cfg(not(feature = "vst3"))]
-            Voice::Plugin { .. } => Err("a plugin: rebuild with --features vst3".into()),
+            #[cfg(feature = "plugins")]
+            Voice::Plugin { plugin, .. } => {
+                load_plugin(plugin, slot, module, rate).map(|(handle, synth)| {
+                    out.voices.push(Box::new(synth));
+                    out._plugins.push(handle);
+                })
+            }
+            #[cfg(not(feature = "plugins"))]
+            Voice::Plugin { .. } => Err("a plugin: rebuild with --features vst3,clap".into()),
             Voice::Device { name, .. } if name.is_empty() => Ok(()),
             Voice::Device { name, .. } => Err(format!("on the device {name}, not in a render")),
             Voice::Sloop { port, .. } => Err(format!("on the device {port}, not in a render")),
@@ -185,16 +214,15 @@ pub fn load(extras: &Extras, module: &Module, here: &Path, rate: u32) -> Voices<
     out
 }
 
-#[cfg(feature = "vst3")]
+#[cfg(feature = "plugins")]
 fn load_plugin(
     plugin: &Plugin,
     slot: usize,
     module: &Module,
     rate: u32,
-) -> Result<crate::vst3::Synth, String> {
+) -> Result<(plugin::Handle, plugin::Synth), String> {
     let name = plugin.name.as_deref().unwrap_or("a plugin");
     let path = find_plugin(plugin, &[], &plugin_folders())
-        .filter(|_| plugin.api == 1)
         .ok_or_else(|| format!("{name} is not installed"))?;
     if !may_load(&path, &[]) {
         return Err(format!("{path} is not in a plugin folder"));
@@ -203,17 +231,16 @@ fn load_plugin(
     let channel = channel
         .filter(|c| (1..=16).contains(c))
         .ok_or("no MIDI channel")?;
-    let mut synth = crate::vst3::Synth::load_class(&path, plugin.class_id.as_deref(), rate)
+    let (handle, mut synth) = plugin::load(&path, plugin.class_id.as_deref(), rate)
         .map_err(|e| format!("{name}: {e}"))?;
     synth.set_channels(1 << (channel - 1));
     if let Some(state) = state_of(plugin) {
-        let handle = synth.plugin();
-        let mut plugin = handle.lock().map_err(|e| e.to_string())?;
-        state
-            .restore(&mut plugin)
+        handle
+            .restore(&state)
             .map_err(|e| format!("{name} did not take its saved sound: {e}"))?;
     }
-    Ok(synth)
+    handle.serve();
+    Ok((handle, synth))
 }
 
 #[cfg(all(test, feature = "sf2"))]

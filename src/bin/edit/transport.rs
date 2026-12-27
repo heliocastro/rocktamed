@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rocktamed::limits::{LIVE, TAKE_SAMPLES as TAKE_MAX};
-#[cfg(any(feature = "sf2", feature = "vst3"))]
+#[cfg(any(feature = "sf2", feature = "plugins"))]
 use rocktamed::limits::{PENDING, SLOTS};
 use rocktamed::midi::{MidiSink, Voice};
 use rocktamed::mmd::Module;
@@ -256,11 +256,11 @@ pub struct Transport {
     pub fonts: Vec<Arc<std::sync::Mutex<rocktamed::sf2::Synth>>>,
     #[cfg(feature = "sf2")]
     pub font_slots: u64,
-    /// The VST3 slots' plugin instances, kept loaded by the editor across streams (loading one
+    /// The plugin slots' instances, kept loaded by the editor across streams (loading one
     /// takes seconds), each with the MIDI channels it plays, one bit each. Read when a stream
     /// opens.
-    #[cfg(feature = "vst3")]
-    pub plugins: Vec<(Arc<std::sync::Mutex<rocktamed::vst3::Synth>>, u16)>,
+    #[cfg(feature = "plugins")]
+    pub plugins: Vec<(Arc<std::sync::Mutex<rocktamed::plugin::Synth>>, u16)>,
     /// The MIDI devices the MIDI instruments play through, one per port in use, with the
     /// channels routed to each.
     #[cfg(feature = "midi-output")]
@@ -347,7 +347,6 @@ impl Transport {
     }
 
     /// The output device's rate, which a plugin or a SoundFont synth has to be made at.
-    #[cfg(any(feature = "vst3", feature = "sf2"))]
     pub fn device_rate(&self) -> Option<u32> {
         Some(self.device()?.default_output_config().ok()?.sample_rate())
     }
@@ -559,7 +558,7 @@ impl Transport {
                 Err(e) => eprintln!("cannot monitor the input: {e}"),
             }
         }
-        #[cfg(feature = "vst3")]
+        #[cfg(feature = "plugins")]
         let plugins: Vec<_> = self
             .plugins
             .iter()
@@ -589,7 +588,7 @@ impl Transport {
         for device in &mut devices {
             device.dumps = Arc::clone(&dumps);
         }
-        #[cfg(feature = "vst3")]
+        #[cfg(feature = "plugins")]
         let mut plugin_pending: Vec<Pending> = (0..plugins.len()).map(|_| Pending::new()).collect();
         #[cfg(feature = "sf2")]
         let mut font_pending: Vec<Pending> = (0..fonts.len()).map(|_| Pending::new()).collect();
@@ -631,14 +630,14 @@ impl Transport {
                     // A plugin's lock is the UI's only while it opens a stream or the plugin's
                     // window; a buffer in that moment plays without it, and its messages wait in
                     // the slot's pending queue for the next piece. On the stack, one per slot.
-                    #[cfg(feature = "vst3")]
+                    #[cfg(feature = "plugins")]
                     let mut plugged: [Option<
-                        std::sync::MutexGuard<rocktamed::vst3::Synth>,
+                        std::sync::MutexGuard<rocktamed::plugin::Synth>,
                     >; SLOTS] =
                         std::array::from_fn(|i| plugins.get(i).and_then(|p| p.try_lock().ok()));
-                    #[cfg(feature = "vst3")]
+                    #[cfg(feature = "plugins")]
                     let mut instances = plugged.each_mut().map(|g| g.as_deref_mut());
-                    #[cfg(feature = "vst3")]
+                    #[cfg(feature = "plugins")]
                     for (i, pending) in plugin_pending.iter_mut().enumerate() {
                         if let Some(Some(synth)) = instances.get_mut(i) {
                             pending.flush(|frame, bytes| synth.event(frame, bytes));
@@ -666,9 +665,9 @@ impl Transport {
                         fonts: &mut synths,
                         #[cfg(feature = "sf2")]
                         font_pending: &mut font_pending,
-                        #[cfg(feature = "vst3")]
+                        #[cfg(feature = "plugins")]
                         plugins: &mut instances,
-                        #[cfg(feature = "vst3")]
+                        #[cfg(feature = "plugins")]
                         plugin_pending: &mut plugin_pending,
                         _rig: std::marker::PhantomData,
                     };
@@ -752,14 +751,14 @@ struct Recording {
 /// instead of being lost. Fixed capacity ([`PENDING`]), so the audio thread never allocates and a
 /// burst past the cap drops and counts rather than growing. Only channel messages fit; a dump
 /// arriving while the lock is held is dropped.
-#[cfg(any(feature = "sf2", feature = "vst3"))]
+#[cfg(any(feature = "sf2", feature = "plugins"))]
 struct Pending {
     queue: [(u64, [u8; 3], u8); PENDING],
     len: usize,
     dropped: u64,
 }
 
-#[cfg(any(feature = "sf2", feature = "vst3"))]
+#[cfg(any(feature = "sf2", feature = "plugins"))]
 impl Pending {
     fn new() -> Self {
         Pending {
@@ -798,16 +797,31 @@ struct Rig<'a, 'b> {
     fonts: &'a mut [Option<&'b mut rocktamed::sf2::Synth>],
     #[cfg(feature = "sf2")]
     font_pending: &'a mut [Pending],
-    #[cfg(feature = "vst3")]
-    plugins: &'a mut [Option<&'b mut rocktamed::vst3::Synth>],
-    #[cfg(feature = "vst3")]
+    #[cfg(feature = "plugins")]
+    plugins: &'a mut [Option<&'b mut rocktamed::plugin::Synth>],
+    #[cfg(feature = "plugins")]
     plugin_pending: &'a mut [Pending],
     _rig: std::marker::PhantomData<(&'a mut (), &'b ())>,
 }
 
 impl Rig<'_, '_> {
+    /// A message for every plugin, whole to those that are free.
+    fn plugin_packet(&mut self, _frame: u64, _packet: &rocktamed::ump::Packet) {
+        #[cfg(feature = "plugins")]
+        for (i, plugin) in self.plugins.iter_mut().enumerate() {
+            match plugin {
+                Some(plugin) => plugin.packet(_frame, _packet),
+                None => {
+                    if let Some(pending) = self.plugin_pending.get_mut(i) {
+                        rocktamed::ump::as_midi1(_packet, |m| pending.push(_frame, m));
+                    }
+                }
+            }
+        }
+    }
+
     fn plugin_event(&mut self, _frame: u64, _message: &[u8]) {
-        #[cfg(feature = "vst3")]
+        #[cfg(feature = "plugins")]
         for (i, plugin) in self.plugins.iter_mut().enumerate() {
             match plugin {
                 Some(plugin) => plugin.event(_frame, _message),
@@ -830,13 +844,13 @@ impl MidiSink for Rig<'_, '_> {
         self.plugin_event(_frame, _message);
     }
 
-    /// Whole to the devices, which know what each takes; in MIDI 1.0 to the plugins.
+    /// Whole to the devices and the plugins, which know what each takes.
     fn packet(&mut self, frame: u64, packet: &rocktamed::ump::Packet) {
         #[cfg(feature = "midi-output")]
         for device in self.devices.iter_mut() {
             device.packet(frame, packet);
         }
-        rocktamed::ump::as_midi1(packet, |message| self.plugin_event(frame, message));
+        self.plugin_packet(frame, packet);
     }
 
     fn slot_event(&mut self, _frame: u64, _slot: u8, _message: &[u8]) {
@@ -860,7 +874,7 @@ impl Voice for Rig<'_, '_> {
         for font in self.fonts.iter_mut().flatten() {
             font.play(_piece);
         }
-        #[cfg(feature = "vst3")]
+        #[cfg(feature = "plugins")]
         for plugin in self.plugins.iter_mut().flatten() {
             plugin.play(_piece);
         }
@@ -913,7 +927,7 @@ mod tests {
 
     /// A locked slot keeps its messages in order and hands them over when the lock is free again;
     /// past the fixed cap they are counted, not stored.
-    #[cfg(any(feature = "sf2", feature = "vst3"))]
+    #[cfg(any(feature = "sf2", feature = "plugins"))]
     #[test]
     fn a_locked_slot_keeps_its_messages_for_the_next_piece() {
         let mut pending = Pending::new();

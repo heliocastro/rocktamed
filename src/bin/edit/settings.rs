@@ -11,6 +11,8 @@
 
 use std::path::PathBuf;
 
+use super::sidecar::Which;
+
 /// How many songs the recent list keeps.
 pub const RECENT: usize = 5;
 
@@ -20,7 +22,7 @@ pub struct Settings {
     pub recent: Vec<String>,
     pub midi_input: Option<String>,
     /// The VST3 instrument last picked for a slot, by path: what a slot newly set to VST3 plays.
-    pub vst3: Option<String>,
+    pub plugin: Option<Which>,
     /// The audio output picked, by cpal device id; none is the system default.
     pub audio_output: Option<String>,
     /// Its name, for the toolbar, which cannot list every device each frame to find it.
@@ -46,7 +48,14 @@ impl Settings {
                     settings.recent.push(path.to_string())
                 }
                 Some(("midi-input", name)) => settings.midi_input = Some(name.to_string()),
-                Some(("vst3", path)) => settings.vst3 = Some(path.to_string()),
+                // `vst3` from before there were CLAP ones.
+                Some(("plugin" | "vst3", which)) => {
+                    let (path, id) = which.split_once('\t').unwrap_or((which, ""));
+                    settings.plugin = Some(Which {
+                        path: path.into(),
+                        id: id.into(),
+                    });
+                }
                 Some(("audio-output", id)) => settings.audio_output = Some(id.to_string()),
                 Some(("audio-output-name", name)) => {
                     settings.audio_output_name = Some(name.to_string())
@@ -74,8 +83,9 @@ impl Settings {
         if let Some(name) = &self.midi_input {
             out += &format!("midi-input {name}\n");
         }
-        if let Some(path) = &self.vst3 {
-            out += &format!("vst3 {path}\n");
+        if let Some(Which { path, id }) = &self.plugin {
+            let tab = if id.is_empty() { "" } else { "\t" };
+            out += &format!("plugin {path}{tab}{id}\n");
         }
         if let Some(id) = &self.audio_output {
             out += &format!("audio-output {id}\n");
@@ -158,7 +168,10 @@ mod tests {
         settings.opened("/a/one.med");
         settings.opened("/b/with space.med");
         settings.midi_input = Some("KeyLab mkII 49 MIDI".into());
-        settings.vst3 = Some("/Library/Audio/Plug-Ins/VST3/Mini V3.vst3".into());
+        settings.plugin = Some(Which {
+            path: "/Library/Audio/Plug-Ins/CLAP/Two Synths.clap".into(),
+            id: "org.example.second".into(),
+        });
         settings.audio_output = Some("coreaudio:BuiltInSpeakerDevice".into());
         settings.audio_output_name = Some("MacBook Pro Speakers".into());
         settings.font_opened("/fonts/Activate.sf2");
