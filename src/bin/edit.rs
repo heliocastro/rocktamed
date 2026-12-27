@@ -42,6 +42,8 @@ const TOP_NOTE: u8 = 63;
 #[path = "edit/transport.rs"]
 mod transport;
 
+#[path = "edit/events.rs"]
+mod events;
 #[cfg(feature = "audio")]
 #[path = "edit/monitor.rs"]
 mod monitor;
@@ -318,6 +320,8 @@ struct Editor {
     /// Follow the playhead, rather than staying where the user scrolled to.
     follow: bool,
     cursor: Cursor,
+    /// Whether the window of the cursor's MIDI 2.0 events is open.
+    events_open: bool,
     /// Octave the piano keys land in, and the instrument a typed note gets.
     octave: u8,
     instrument: u8,
@@ -450,6 +454,7 @@ impl Editor {
             #[cfg(feature = "vst3")]
             plugins: Plugins::default(),
             window: instruments::Window::default(),
+            events_open: false,
             mute: 0,
             solo: 0,
             colors: [None; 64],
@@ -1109,7 +1114,7 @@ impl Editor {
                 if let Some(cell) = block.note_mut(line, track) {
                     cell.note = note;
                     cell.instrument = instrument;
-                    record::drop_events(block, line, track);
+                    events::drop_events(block, line, track);
                     block.insert_event(rocktamed::mmd::Event {
                         line: line as u32,
                         track: track as u16,
@@ -2729,7 +2734,8 @@ fn describe(events: &[rocktamed::mmd::Event], track: usize) -> Option<String> {
 
 /// The block as a grid of cells, under a row of track heads with a mute and a solo switch each.
 /// The heads stay put while the lines scroll under them, and move sideways with them: both rows
-/// are laid out in columns of the same fixed width.
+/// are laid out in columns of the same fixed width. Gives the cell clicked, and whether it was the
+/// dot of its events.
 fn grid(
     ui: &mut egui::Ui,
     block: &Block,
@@ -2741,7 +2747,7 @@ fn grid(
         &mut [Option<Rgb>; 64],
         &mut std::collections::BTreeMap<usize, String>,
     ),
-) -> Option<Cursor> {
+) -> Option<(Cursor, bool)> {
     let font = egui::FontId::monospace(CELL);
     let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 1.0;
     let rows = block.lines as usize;
@@ -2904,11 +2910,9 @@ fn grid(
                                                     )
                                                     .clicked()
                                                 {
-                                                    clicked = Some(Cursor {
-                                                        line,
-                                                        track,
-                                                        field: *field,
-                                                    });
+                                                    let field = *field;
+                                                    let at = Cursor { line, track, field };
+                                                    clicked = Some((at, false));
                                                 }
                                             }
                                         })
@@ -2926,8 +2930,14 @@ fn grid(
                                             ui.visuals().hyperlink_color,
                                         );
                                         let id = ui.id().with(("events", line, track));
-                                        ui.interact(mark, id, egui::Sense::hover())
-                                            .on_hover_text(text);
+                                        let field = Field::Note;
+                                        if ui
+                                            .interact(mark, id, egui::Sense::click())
+                                            .on_hover_text(text)
+                                            .clicked()
+                                        {
+                                            clicked = Some((Cursor { line, track, field }, true));
+                                        }
                                     }
                                 }
                                 ui.end_row();
@@ -3431,6 +3441,8 @@ impl Editor {
                 {
                     marks = (0, 0);
                 }
+                ui.toggle_value(&mut self.events_open, "events")
+                    .on_hover_text("the MIDI 2.0 events of the cell at the cursor");
             });
             ui.separator();
             let playing = self.playing_line();
@@ -3444,10 +3456,12 @@ impl Editor {
                 &mut marks,
                 (&mut colors, &mut names),
             );
-            if let Some(cursor) = clicked {
+            if let Some((cursor, events)) = clicked {
                 self.cursor = cursor;
+                self.events_open |= events;
             }
         });
+        self.events_window(root.ctx());
         (self.mute, self.solo) = marks;
         if (&colors, &names) != (&self.colors, &self.track_names) {
             let before = self.parts();
@@ -4567,6 +4581,38 @@ mod screens {
         let image = harness.render().unwrap();
         image.save("target/screens/events.png").unwrap();
         assert!(found, "the dot says what is there");
+
+        // A click on it opens the list, where each is changed, deleted and added to.
+        let dot = egui::pos2(note.left() + 200.0, note.center().y);
+        let dot = (90..140)
+            .map(|dx| egui::pos2(note.left() + dx as f32, dot.y))
+            .find(|at| {
+                harness.drag_at(*at);
+                harness.drop_at(*at);
+                harness.run_steps(3);
+                harness.state().events_open
+            });
+        assert!(dot.is_some(), "the dot opens the list");
+        harness.run_steps(4);
+        assert_eq!(harness.state().cursor.line, 2);
+        assert_eq!(harness.get_all_by_label("note bend").count(), 2);
+        let image = harness.render().unwrap();
+        image.save("target/screens/event_list.png").unwrap();
+        harness.get_all_by_label("🗑").nth(1).unwrap().click();
+        harness.run_steps(4);
+        let words = |h: &egui_kittest::Harness<Editor>| {
+            let events = &h.state().module.blocks[0].events;
+            events.iter().map(|e| e.words[1]).collect::<Vec<_>>()
+        };
+        assert_eq!(words(&harness), [0x8000_0000, 2]);
+        harness.get_by_label("add").click();
+        harness.run_steps(4);
+        harness.get_by_label("release").click();
+        harness.run_steps(4);
+        assert_eq!(words(&harness), [0x8000_0000, 0x8000_0000, 2]);
+        harness.state_mut().undo();
+        harness.state_mut().undo();
+        assert_eq!(words(&harness), [0x8000_0000, 1, 2], "one undo each");
     }
 
     /// The swatch opens the palette, a colour in it is taken, and *default* takes it away again.
