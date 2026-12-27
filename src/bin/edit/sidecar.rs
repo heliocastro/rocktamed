@@ -49,8 +49,9 @@ impl Which {
 /// What a slot plays that the module does not say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dest {
-    /// A SoundFont instrument: the slot plays this font's patch at `bank` and `program`. It is
-    /// not a MIDI instrument, has no channel, and in the module is an empty slot.
+    /// The slot plays this font's patch at `bank` and `program`. On a slot without a MIDI channel
+    /// it is a SoundFont instrument, in the module an empty slot; on a MIDI instrument the font is
+    /// what plays its channel, as a device would.
     Font { path: String, bank: u8, program: u8 },
     /// A MIDI instrument played by an instance of a VST3 or CLAP plugin, its own: two slots
     /// never share one. Without a path for a sidecar from before slots had a plugin each, written

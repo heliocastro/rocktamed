@@ -574,12 +574,15 @@ impl Transport {
         #[cfg(feature = "sf2")]
         let fonts = self.fonts.clone();
         #[cfg(feature = "sf2")]
-        for font in &fonts {
-            // The old stream is gone, so nothing else holds the lock.
-            if let Ok(mut synth) = font.lock() {
+        let hears: Vec<rocktamed::sf2::Hears> = fonts
+            .iter()
+            .map(|font| {
+                // The old stream is gone, so nothing else holds the lock.
+                let mut synth = font.lock().unwrap_or_else(|e| e.into_inner());
                 synth.reset();
-            }
-        }
+                synth.hears()
+            })
+            .collect();
         #[cfg(feature = "sf2")]
         player.set_font_slots(self.font_slots);
         #[cfg(feature = "midi-output")]
@@ -655,7 +658,7 @@ impl Transport {
                     #[cfg(feature = "sf2")]
                     for (i, pending) in font_pending.iter_mut().enumerate() {
                         if let Some(Some(synth)) = synths.get_mut(i) {
-                            pending.flush(|frame, bytes| synth.slot_event(frame, i as u8, bytes));
+                            pending.flush(|frame, bytes| synth.keep(frame, bytes));
                         }
                     }
                     let mut rig = Rig {
@@ -663,6 +666,8 @@ impl Transport {
                         devices: &mut devices,
                         #[cfg(feature = "sf2")]
                         fonts: &mut synths,
+                        #[cfg(feature = "sf2")]
+                        font_hears: &hears,
                         #[cfg(feature = "sf2")]
                         font_pending: &mut font_pending,
                         #[cfg(feature = "plugins")]
@@ -795,6 +800,9 @@ struct Rig<'a, 'b> {
     devices: &'a mut [crate::midiout::Device],
     #[cfg(feature = "sf2")]
     fonts: &'a mut [Option<&'b mut rocktamed::sf2::Synth>],
+    /// What each font plays, for when it is locked and cannot be asked.
+    #[cfg(feature = "sf2")]
+    font_hears: &'a [rocktamed::sf2::Hears],
     #[cfg(feature = "sf2")]
     font_pending: &'a mut [Pending],
     #[cfg(feature = "plugins")]
@@ -835,35 +843,62 @@ impl Rig<'_, '_> {
     }
 }
 
+#[cfg(feature = "sf2")]
+impl Rig<'_, '_> {
+    /// Keep a message for the fonts that are locked and would play it.
+    fn font_wait(
+        &mut self,
+        frame: u64,
+        message: &[u8],
+        hears: impl Fn(rocktamed::sf2::Hears) -> bool,
+    ) {
+        for (i, pending) in self.font_pending.iter_mut().enumerate() {
+            let locked = matches!(self.fonts.get(i), Some(None));
+            if locked && self.font_hears.get(i).is_some_and(|h| hears(*h)) {
+                pending.push(frame, message);
+            }
+        }
+    }
+
+    /// A message of the MIDI stream, for the fonts MIDI instruments play through.
+    fn font_event(&mut self, frame: u64, message: &[u8]) {
+        for font in self.fonts.iter_mut().flatten() {
+            font.event(frame, message);
+        }
+        self.font_wait(frame, message, |h| h.event(message));
+    }
+}
+
 impl MidiSink for Rig<'_, '_> {
     fn event(&mut self, _frame: u64, _message: &[u8]) {
         #[cfg(feature = "midi-output")]
         for device in self.devices.iter_mut() {
             device.event(_frame, _message);
         }
+        #[cfg(feature = "sf2")]
+        self.font_event(_frame, _message);
         self.plugin_event(_frame, _message);
     }
 
-    /// Whole to the devices and the plugins, which know what each takes.
+    /// Whole to the devices and the plugins, which know what each takes; a SoundFont is played in
+    /// MIDI 1.0.
     fn packet(&mut self, frame: u64, packet: &rocktamed::ump::Packet) {
         #[cfg(feature = "midi-output")]
         for device in self.devices.iter_mut() {
             device.packet(frame, packet);
         }
+        #[cfg(feature = "sf2")]
+        rocktamed::ump::as_midi1(packet, |message| self.font_event(frame, message));
         self.plugin_packet(frame, packet);
     }
 
     fn slot_event(&mut self, _frame: u64, _slot: u8, _message: &[u8]) {
         #[cfg(feature = "sf2")]
-        for (i, font) in self.fonts.iter_mut().enumerate() {
-            match font {
-                Some(font) => font.slot_event(_frame, _slot, _message),
-                None => {
-                    if let Some(pending) = self.font_pending.get_mut(i) {
-                        pending.push(_frame, _message);
-                    }
-                }
+        {
+            for font in self.fonts.iter_mut().flatten() {
+                font.slot_event(_frame, _slot, _message);
             }
+            self.font_wait(_frame, _message, |h| h.slot(_slot));
         }
     }
 }

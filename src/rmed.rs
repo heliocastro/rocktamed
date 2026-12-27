@@ -854,6 +854,9 @@ fn instrument(
             ..
         }) => {
             list.u32(48, link).u16(49, *bank).u8(50, *program);
+            if midi {
+                list.u8(52, 1);
+            }
             if *tone != Tone::default() {
                 list.list(51, |l| tone_list(tone, l));
             }
@@ -1479,9 +1482,9 @@ impl Slot<'_> {
     }
 
     fn read(&mut self, slot: usize, data: &[u8]) -> Result<Option<Voice>> {
-        const TAGS: [u16; 28] = [
+        const TAGS: [u16; 29] = [
             1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 32, 33, 34, 35, 36, 37, 38, 39, 40,
-            48, 49, 50, 51, 64,
+            48, 49, 50, 51, 52, 64,
         ];
         let what = format!("instrument {:02X}", slot + 1);
         let f = Fields::new(&what, data, &TAGS, &[])?;
@@ -1507,7 +1510,7 @@ impl Slot<'_> {
                 flags |= InstrumentExt::PING_PONG;
             }
         }
-        if matches!(kind, 4 | 6 | 7) {
+        if matches!(kind, 4 | 6 | 7) || kind == 5 && f.bool(52)?.unwrap_or(false) {
             header.midi_channel = f.u8(32)?.unwrap_or(1).clamp(1, 16);
             let preset = f.u16(35)?.unwrap_or(0);
             header.midi_preset = u8::try_from(preset).ok().filter(|p| *p < 128).unwrap_or(0);
@@ -1924,6 +1927,35 @@ mod tests {
         );
         assert_eq!(back.blocks[0].pages, module.blocks[0].pages);
         assert_eq!(back.blocks[0].events, module.blocks[0].events);
+    }
+
+    /// A MIDI instrument played by a SoundFont keeps its channel; a SoundFont slot has none.
+    #[test]
+    fn a_soundfont_on_a_channel_keeps_it() {
+        let mut module = Module::new_song().unwrap();
+        module.song.instruments[1].midi_channel = 3;
+        module
+            .instrument_ext
+            .resize(NUM_INSTRUMENTS, Default::default());
+        module.instrument_ext[1].hold = 20;
+        let font = Voice::Font {
+            location: Location {
+                name: "a.sf2".into(),
+                ..Location::default()
+            },
+            bank: 0,
+            program: 1,
+            tone: Tone::default(),
+        };
+        let extras = Extras {
+            voices: [(1, font.clone()), (2, font)].into(),
+            ..Extras::default()
+        };
+        let back = read(&write(&module, &extras).unwrap()).unwrap();
+        assert_eq!(back.extras.voices, extras.voices);
+        assert_eq!(back.module.song.instruments[1].midi_channel, 3);
+        assert_eq!(back.module.instrument_ext[1].hold, 20);
+        assert_eq!(back.module.song.instruments[2].midi_channel, 0);
     }
 
     /// §3.4: what a later version adds is refused, kept or dropped as its flags say.

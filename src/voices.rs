@@ -157,6 +157,8 @@ pub fn load(extras: &Extras, module: &Module, here: &Path, rate: u32) -> Voices<
     };
     #[cfg(feature = "sf2")]
     let mut fonts = std::collections::BTreeMap::new();
+    #[cfg(feature = "sf2")]
+    let mut parts = std::collections::BTreeSet::new();
     for (&slot, voice) in &extras.voices {
         let played: Result<(), String> = match voice {
             #[cfg(feature = "sf2")]
@@ -176,6 +178,13 @@ pub fn load(extras: &Extras, module: &Module, here: &Path, rate: u32) -> Voices<
                         location.name
                     ));
                 }
+                // A MIDI instrument's plays its channel; any other's, its slot's own notes.
+                let channel = module.song.instruments.get(slot).map(|i| i.midi_channel);
+                let channel = channel.filter(|c| (1..=16).contains(c));
+                // Two on one channel of one font are one part, as on any MIDI port.
+                if channel.is_some_and(|c| !parts.insert((path.clone(), c))) {
+                    return Ok(());
+                }
                 let font = match fonts.get(&path) {
                     Some(font) => std::sync::Arc::clone(font),
                     None => {
@@ -184,11 +193,16 @@ pub fn load(extras: &Extras, module: &Module, here: &Path, rate: u32) -> Voices<
                         font
                     }
                 };
-                let mut synth = crate::sf2::Synth::for_slot(&font, rate, slot as u8)?;
+                let mut synth = match channel {
+                    Some(c) => crate::sf2::Synth::for_channel(&font, rate, c - 1)?,
+                    None => crate::sf2::Synth::for_slot(&font, rate, slot as u8)?,
+                };
                 synth.set_patch(*bank as u8, *program);
                 synth.set_tone(*tone);
                 out.voices.push(Box::new(synth));
-                out.font_slots |= 1 << slot.min(63);
+                if channel.is_none() {
+                    out.font_slots |= 1 << slot.min(63);
+                }
                 Ok(())
             })(),
             #[cfg(not(feature = "sf2"))]
@@ -276,6 +290,41 @@ mod tests {
         assert_eq!(own.font_slots, 1 << 2);
         let mut player = crate::replay::Player::new(module, 44_100);
         player.set_font_slots(own.font_slots);
+        let mut out = vec![0.0; 44_100];
+        let mut voices: Vec<_> = own.voices.iter_mut().map(|v| &mut **v as _).collect();
+        midi::render(&mut player, &mut out, &mut voices);
+        assert!(out.iter().any(|s| s.abs() > 0.01), "it sounds");
+    }
+
+    /// Two MIDI instruments on one channel of one font are one part of it; on two, two.
+    #[test]
+    fn a_font_is_a_midi_port() {
+        let dir = std::env::temp_dir().join(format!("rocktamed-port-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.sf2"), crate::sf2::tiny_font(0)).unwrap();
+        let voice = Voice::Font {
+            location: Location {
+                name: "a.sf2".into(),
+                relative: Some("a.sf2".into()),
+                ..Location::default()
+            },
+            bank: 0,
+            program: 0,
+            tone: Default::default(),
+        };
+        let mut extras = Extras::default();
+        let mut module = Module::new_song().unwrap();
+        for (slot, channel) in [(2, 5), (3, 5), (4, 6)] {
+            extras.voices.insert(slot, voice.clone());
+            module.song.instruments[slot].midi_channel = channel;
+        }
+        module.blocks[0].notes[0].note = 49;
+        module.blocks[0].notes[0].instrument = 4;
+        let mut own = load(&extras, &module, &dir, 44_100);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(own.warnings.is_empty(), "{:?}", own.warnings);
+        assert_eq!((own.voices.len(), own.font_slots), (2, 0));
+        let mut player = crate::replay::Player::new(module, 44_100);
         let mut out = vec![0.0; 44_100];
         let mut voices: Vec<_> = own.voices.iter_mut().map(|v| &mut **v as _).collect();
         midi::render(&mut player, &mut out, &mut voices);
