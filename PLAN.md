@@ -501,12 +501,12 @@ justify here. `rocktamed-play` still plays on the default.
 already was: the slot's sample before and after, beside the module's parts. Two slots never share
 a plugin instance: each gets its own, which costs memory and never steals a voice.
 
-### Phase 8 — RMED, a song format of our own (in progress: steps 1 to 3 in)
+### Phase 8 — RMED, a song format of our own (in progress: steps 1 to 4 in)
 
 Asked for on 2026-12-26: a new default format, `.rmed`, an evolution of `.med` that does not have to be
 readable by OctaMED. It holds in one file what now takes a module and a sidecar, and what neither has:
 track colours, plugins with their state, SoundFonts with their patch and tone, MIDI devices, and MIDI
-2.0 data. It is compressed. A SoundFont stays outside the song unless the user asks for it inside.
+2.0 data. It is compressed. SoundFonts and plugins stay outside the song, which only refers to them.
 
 The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reasons in
 [The design of RMED](docs/src/dev/rmed-design.md). The specification is a draft until step 5 is in.
@@ -530,7 +530,9 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
    back. The same samples were asked for here and are not to be had from a synth whose oscillators run
    freely: setting the parameters by hand 21 ms later changes more samples than the round trip does. This is Phase 7 step 4's *state saved with the song*, and replaces it.
    Left: `rocktamed-render` still plays the one plugin `--vst3` names, not the song's own.
-4. **Embedding a SoundFont,** by a switch for each font, and finding one that has moved.
+4. **Finding a SoundFont that has moved** — *done 2026-12-27.* By name where fonts are kept, if size and checksum match, or
+   named by the user. Embedding one, first part of this step, is dropped: a song refers to its fonts only, as to
+   its plugins.
 5. **MIDI 2.0 events** in patterns: recorded from a keyboard, played to a device, a plugin or CLAP. Needs
    steps 2 and 3 of MIDI 2.0, below.
 
@@ -580,6 +582,32 @@ carry a pad as well.
 described before step 2: whether a press takes effect at the end of the block, at the next beat or at
 once; what pressing the playing pad does; and whether several blocks may sound together, which needs a
 position in the song for each and a rule for the tracks it may take.
+
+### Phase 10 — bundles: a song with all it needs (planned, the last phase)
+
+Asked for on 2026-12-27: a bundle to distribute, holding a set of files: songs, the SoundFonts they refer to, and
+whatever later kinds of file a song comes to need. It is what makes up for an `.rmed` only referring to its
+fonts: the song stays small, and the bundle is for giving it away.
+
+**What is there already:** an `.rmed` refers to a font by a path relative to itself, with its size and
+checksum. So a song and its fonts, unpacked together with the folders kept, are found without a change to
+the song format. A take is found the same way.
+
+**Steps, each shippable and checked on its own:**
+
+1. **The bundle's format,** specified first, as RMED was: the container, a list of what is inside with each file's kind, size
+   and checksum, and what a reader does with a kind it does not know, so that later ones can be added.
+2. **Making one** from the editor: the open song, its fonts and its take, with a list to
+   choose from and what is missing named. Fonts shared by several songs go in once.
+3. **Opening one:** unpacked to a folder the user picks, and the song opened from there. A bundle comes from
+   anyone, so no entry may be written outside that folder or over a file already there.
+
+**Not in a bundle:** plugins, which are programs with installers and licences of their own. The bundle lists those the songs need, by name
+and vendor.
+
+**To be described before step 1:** whether the container is an existing one, such as ZIP, or RMED's own chunks; whether one bundle
+holds several songs; how the licence of each font is shown to whoever makes the bundle and whoever
+gets it; and which other kinds of file come first.
 
 ## MIDI 2.0 — step 1 of 3 done (2026-12-21)
 
@@ -693,8 +721,9 @@ module under Xvfb and the tests pass, but for two that open a MIDI port and need
 - [x] Phase 5 — editor UI
 - [ ] Phase 6 — external instruments (in progress: steps 1–5 in; CLAP unheard)
 - [ ] Phase 7 — instrument window (in progress: steps 1–3 in, step 4 partly in)
-- [ ] Phase 8 — RMED, a song format of our own (in progress: steps 1 to 3 in)
+- [ ] Phase 8 — RMED, a song format of our own (in progress: steps 1 to 4 in)
 - [ ] Phase 9 — live pads (planned; block names in)
+- [ ] Phase 10 — bundles: a song with all it needs (planned, the last phase)
 
 ## Where to pick up
 
@@ -706,7 +735,7 @@ mixes them at zero gain rather than skipping them, so they stay in time.
 
 **Next: Phase 7, the instrument window.** Steps 1 to 3 (sample window, SoundFont
 instruments, MIDI device) are in; step 4 has an instance per VST3 slot and a patch picker; the plugin's state is saved with the song, as step 3 of Phase 8: a song format of our
-own, of which steps 1 to 3 are in. **Phase 8 step 4, embedding a SoundFont, is the next piece of work**, and Phase 9, live pads, is planned after it. The list below is what was open before it.
+own, of which steps 1 to 4 are in. **Step 2 of MIDI 2.0, input and output, is the next piece of work**, as Phase 8 step 5 needs it, and Phase 9, live pads, is planned after it. The list below is what was open before it.
 
 Phases 3 and 5 are closed. Ranked.
 

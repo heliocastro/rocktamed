@@ -142,8 +142,26 @@ impl Location {
     }
 
     /// The file this names, for a song in the folder `song`, and whether it is another than the
-    /// song was made with (§6.1, §6.2). `None` when there is none.
-    pub fn find(&self, song: &Path) -> Option<(PathBuf, bool)> {
+    /// song was made with (§6.1, §6.2). One found by its name in `folders` is always the same.
+    /// `None` when there is none.
+    pub fn find(&self, song: &Path, folders: &[PathBuf]) -> Option<(PathBuf, bool)> {
+        self.find_at_path(song).or_else(|| {
+            // Its last part alone: a song does not choose folders here.
+            let name = self
+                .name
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|n| *n != "..")?;
+            let (size, crc) = (self.size?, self.crc?);
+            let here = folders.iter().map(|f| f.join(name)).find(|p| {
+                std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == size)
+                    && std::fs::read(p).is_ok_and(|b| crc32(&[&b]) == crc)
+            })?;
+            Some((here, false))
+        })
+    }
+
+    fn find_at_path(&self, song: &Path) -> Option<(PathBuf, bool)> {
         let relative = self.relative.as_ref().map(|r| song.join(r));
         let absolute = self.absolute.as_ref().map(PathBuf::from);
         let path = [relative, absolute]
@@ -185,7 +203,7 @@ fn relative(path: &Path, from: &Path) -> Option<String> {
     Some(up.chain(down).collect::<Vec<_>>().join("/"))
 }
 
-/// A SoundFont or a take: a file outside the song, or its bytes inside, or both (§5.7).
+/// A take: a file outside the song, or its bytes inside, or both (§5.9).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct File {
     pub location: Option<Location>,
@@ -238,7 +256,7 @@ pub enum Voice {
         address: Address,
     },
     Font {
-        file: File,
+        location: Location,
         bank: u16,
         program: u8,
         tone: Tone,
@@ -477,23 +495,26 @@ pub fn write(module: &Module, extras: &Extras) -> Result<Vec<u8>> {
         ));
     }
 
-    let mut fonts: Vec<(&File, u32)> = Vec::new();
+    let mut fonts: Vec<(&Location, u32)> = Vec::new();
     let mut plugins = 0;
     let mut named = Vec::new();
     for slot in 0..NUM_INSTRUMENTS {
         let mut list = List::default();
         let voice = extras.voices.get(&slot);
         let link = match voice {
-            Some(Voice::Font { file, .. }) => match fonts.iter().find(|(f, _)| *f == file) {
-                Some((_, id)) => *id,
-                None => {
-                    let id = fonts.len() as u32 + 1;
-                    fonts.push((file, id));
-                    let list = font(file, &mut bulk)?;
-                    named.push(chunk(b"FONT", id, REQUIRED, 0, &list.0));
-                    id
+            Some(Voice::Font { location, .. }) => {
+                match fonts.iter().find(|(l, _)| *l == location) {
+                    Some((_, id)) => *id,
+                    None => {
+                        let id = fonts.len() as u32 + 1;
+                        fonts.push((location, id));
+                        let mut list = List::default();
+                        list.list(1, |l| self::location(location, l));
+                        named.push(chunk(b"FONT", id, REQUIRED, 0, &list.0));
+                        id
+                    }
                 }
-            },
+            }
             Some(Voice::Plugin { plugin, .. }) => {
                 plugins += 1;
                 let list = plugin_list(plugin, &mut bulk)?;
@@ -918,20 +939,6 @@ fn location(l: &Location, list: &mut List) {
     if let Some(crc) = l.crc {
         list.u32(5, crc);
     }
-}
-
-fn font(file: &File, bulk: &mut Bulk) -> Result<List> {
-    let mut list = List::default();
-    if let Some(l) = &file.location {
-        list.list(1, |list| location(l, list));
-    }
-    if let Some(data) = &file.data {
-        list.u32(2, bulk.add(2, data));
-    }
-    if list.0.is_empty() {
-        return Err(Error::Unwritable("a SoundFont with no file".into()));
-    }
-    Ok(list)
 }
 
 fn plugin_list(p: &Plugin, bulk: &mut Bulk) -> Result<List> {
@@ -1574,7 +1581,10 @@ impl Slot<'_> {
                 let id = f.always(48, f.u32(48)?)?;
                 match self.file.content.get(&(*b"FONT", id)) {
                     Some(font) => Some(Voice::Font {
-                        file: self.external(&format!("{what}'s SoundFont"), font)?,
+                        location: {
+                            let f = Fields::new(&format!("{what}'s SoundFont"), font, &[1], &[])?;
+                            read_location(f.always(1, f.get(1))?)?
+                        },
                         bank: f.u16(49)?.unwrap_or(0).min(128),
                         program: f.u8(50)?.unwrap_or(0).min(127),
                         tone: f.get(51).map_or(Ok(Tone::default()), read_tone)?,
@@ -1610,20 +1620,6 @@ impl Slot<'_> {
                 ));
                 None
             }
-        })
-    }
-
-    /// The content of a `FONT`, which a `TAKE` starts with too.
-    fn external(&mut self, what: &str, data: &[u8]) -> Result<File> {
-        let f = Fields::new(what, data, &[1, 2], &[])?;
-        let location = f.get(1).map(read_location).transpose()?;
-        let id = f.u32(2)?;
-        if location.is_none() && id.is_none() {
-            return malformed(format!("{what} names no file"));
-        }
-        Ok(File {
-            location,
-            data: self.data(what, id).map(Arc::new),
         })
     }
 
@@ -1849,10 +1845,7 @@ mod tests {
             crc: Some(7),
         };
         let font = |program| Voice::Font {
-            file: File {
-                location: Some(place.clone()),
-                data: Some(Arc::new(b"RIFF".to_vec())),
-            },
+            location: place.clone(),
             bank: 128,
             program,
             tone: Tone {

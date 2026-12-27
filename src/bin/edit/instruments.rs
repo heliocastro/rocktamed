@@ -1408,6 +1408,13 @@ impl Editor {
 
         let Some(presets) = self.font(path).map(|f| f.presets.clone()) else {
             ui.label("the font did not load: it plays nothing");
+            if ui
+                .button("find it…")
+                .on_hover_text("say where the font is now; the patches stay as they are")
+                .clicked()
+            {
+                self.locate_font(path);
+            }
             return;
         };
         let mut picked = None;

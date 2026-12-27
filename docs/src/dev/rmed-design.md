@@ -27,7 +27,7 @@ stays as it is, read and written for OctaMED, and RMED has no duty to be readabl
 | Track names | in the sidecar | up to 64 characters |
 | Licence | no | an SPDX identifier, or a text of one's own |
 | Plugins | a path | identity, path and state |
-| SoundFonts | an absolute path | relative and absolute, with a check, or embedded |
+| SoundFonts | an absolute path | relative and absolute, with a check |
 | MIDI | 1.0: 7-bit bank, port name | 2.0 first: groups, 14-bit banks, device identity, per-note data |
 | Damage | goes unnoticed | a checksum on every part |
 | Size of the corpus | 473 MB | 222 MB |
@@ -49,7 +49,7 @@ stays as it is, read and written for OctaMED, and RMED has no duty to be readabl
 │ MIDI     │  controllers, dumps                         │
 │ TAKE     │  a recording                                │
 ├──────────┤                                             │
-│ DATA × n │  ◄── samples, plugin states, embedded fonts ┘
+│ DATA × n │  ◄── samples, plugin states                 ┘
 ├──────────┤
 │ END      │  a count, so a cut file is noticed
 └──────────┘
@@ -138,15 +138,14 @@ still has a volume, which a line that names it sets.
 
 ## SoundFonts
 
-A font is outside the song unless the user asks for it inside. They are large, one font serves many songs,
-and giving away a song with a font in it is giving away the font, which its licence may not allow.
-The switch is on each font, so that a small one of one's own can go in while a library stays out.
+A song refers to its fonts, as it does to its plugins, and never holds one. Fonts are large, one serves many
+songs, and giving away a song with a font in it is giving away the font, which its licence may not allow.
+Embedding one by a switch was specified first, and dropped on 2026-12-27 before it was released: it would have made
+a song file as large as its fonts. Giving a song away with its fonts is a bundle's work, which is planned (Phase 10).
 
-Outside, the song has the file's name, two paths, its size and its CRC. The relative path survives
+The song has the file's name, two paths, its size and its CRC. The relative path survives
 moving a folder of songs with their fonts. The absolute one survives moving the song alone. The size
-and CRC tell the right font from another of the same name.
-
-How well a whole font compresses has not been measured: the test fonts are not on this machine.
+and CRC tell the right font from another of the same name, which is how one that has moved is found.
 
 ## Plugins
 

@@ -6,8 +6,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # RMED song format
 
-**Status:** draft of version 1.0. Rocktamed reads and writes it, except the embedding of a SoundFont (§5.7)
-and MIDI 2.0 events (§5.5.4), which it only keeps. Until version 1.0 is released any part of it may change. The reasons behind it are in [The design of RMED](../dev/rmed-design.md).
+**Status:** draft of version 1.0. Rocktamed reads and writes it, except MIDI 2.0
+events (§5.5.4), which it only keeps. Until version 1.0 is released any part of it may change. The reasons behind it are in [The design of RMED](../dev/rmed-design.md).
 
 RMED is Rocktamed's own song format. It holds everything a [MMD module](mmd-format.md) holds that
 affects how the song plays, and what MMD has no place for: track colours, SoundFont instruments,
@@ -162,7 +162,7 @@ where the text says otherwise.
 | [`SEQS`](#54-seqs--play-order) | 0 | yes | Play sequences and sections |
 | [`PATT`](#55-patt--a-block) | block number, plus 1 | yes | One block's notes |
 | [`INST`](#56-inst--an-instrument) | slot, from 1 | yes | One instrument's settings |
-| [`FONT`](#57-font--a-soundfont) | any but 0 | yes | A SoundFont, by reference or embedded |
+| [`FONT`](#57-font--a-soundfont) | any but 0 | yes | Which SoundFont, and where it is |
 | [`PLUG`](#58-plug--a-plugin-instance) | any but 0 | yes | A plugin instance and its state |
 | [`MIDI`](#59-midi-and-take) | 0 | yes | Controller assignments and dumps |
 | [`TAKE`](#59-midi-and-take) | 0 | no | An audio take |
@@ -480,14 +480,9 @@ Two instruments MUST NOT name the same `PLUG`: each has an instance of its own.
 
 | Tag | Type | Name |
 |---|---|---|
-| 1 | `list` | Where the font is, as a [location](#6-external-files) |
-| 2 | `id` | The `DATA` chunk with the whole `.sf2` or `.sf3` file, if it is embedded |
+| 1 | `list` | Where the font is, as a [location](#6-external-files). **Always** |
 
-5.7.1. **A font is external unless the user asks for it to be embedded.** A writer MUST NOT embed one
-otherwise, and SHOULD offer the choice for each font rather than for the song.
-
-5.7.2. At least one of the two MUST be present. When both are, the embedded font is the one played and
-the location records where it came from, so that it can be made external again.
+5.7.1. A SoundFont itself is never embedded in a song, as a plugin is not (5.8.5).
 
 ### 5.8 `PLUG` — a plugin instance
 
@@ -553,7 +548,8 @@ A dump:
 | 2 | `id` | The `DATA` chunk with the whole WAV file, if it is embedded | |
 | 3 | `i32` | How many milliseconds earlier it is mixed in | 0 |
 
-A take is external or embedded by the rules of §5.7.
+A take is external unless the user asks for it to be embedded. At least one of tags 1 and 2 MUST be
+present. When both are, the embedded one is played, and the location records where it came from.
 
 ### 5.10 `DATA` and `END `
 
