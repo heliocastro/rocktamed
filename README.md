@@ -6,7 +6,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Rocktamed
 
-A reimplementation of **OctaMED SoundStudio** (Amiga, 1996–1997) in Rust.
+Started as a port of **OctaMED SoundStudio** (Amiga, RBF Software, 1996–1997) and evolved into a
+tracker and live pad player of its own that still speaks OctaMED, in Rust.
 
 Not a decompilation. The original 1.7 MB editor is rewritten from observable behaviour; the four
 small, unpacked replay overlays are disassembled, because they hold the exact audio semantics a
