@@ -166,10 +166,6 @@ impl Editor {
                         port: name.clone(),
                         bank: address.bank.map(|b| (b >> 7) as u8),
                     },
-                    Voice::Sloop { port, track } => Dest::Sloop {
-                        port: port.clone(),
-                        track: *track,
-                    },
                     Voice::Font {
                         location,
                         bank,
@@ -323,10 +319,6 @@ impl Editor {
                         bank: bank.map(|b| (b as u16) << 7),
                         ..Address::default()
                     },
-                },
-                (Dest::Sloop { port, track }, None) => Voice::Sloop {
-                    port: port.clone(),
-                    track: *track,
                 },
                 (Dest::Plugin(which @ Which { path, id }), None) => Voice::Plugin {
                     plugin: Plugin {

@@ -258,11 +258,6 @@ pub enum Voice {
         plugin: Plugin,
         address: Address,
     },
-    /// One track of an FM-1 running SLOOP.
-    Sloop {
-        port: String,
-        track: u8,
-    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -765,7 +760,6 @@ fn instrument(
         (Some(Voice::Device { .. }), _) => 4,
         (Some(Voice::Font { .. }), _) => 5,
         (Some(Voice::Plugin { .. }), _) => 6,
-        (Some(Voice::Sloop { .. }), _) => 7,
         (None, _) if midi => 4,
         (None, None) => 0,
         (None, Some(SampleData::Synth(_))) => 2,
@@ -840,12 +834,6 @@ fn instrument(
         Some(Voice::Plugin { address: a, .. }) => {
             address(list, a);
             list.u32(64, link);
-        }
-        Some(Voice::Sloop { port, track }) => {
-            list.list(38, |l| {
-                l.text(1, port);
-            })
-            .u8(39, *track);
         }
         Some(Voice::Font {
             bank,
@@ -1621,14 +1609,6 @@ impl Slot<'_> {
                     None => return malformed(format!("{what}: there is no PLUG {id}")),
                 }
             }
-            7 => device
-                .map(|(port, _)| {
-                    Ok::<_, Error>(Voice::Sloop {
-                        port,
-                        track: f.u8(39)?.unwrap_or(0).min(3),
-                    })
-                })
-                .transpose()?,
             _ => {
                 self.warnings.push(format!(
                     "{what} is of kind {kind}, which this version does not know: it is silent, and saving loses it"

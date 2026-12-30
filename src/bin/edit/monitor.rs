@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Monitoring: an audio input — an FM-1's own USB audio, say — heard through the editor's output,
-//! with the song, so what a device plays and what the song plays come out of one place.
+//! Monitoring: an audio input heard through the editor's output with the song, so what a device
+//! plays and what the song plays come out of one place.
 //!
 //! The input and the output are two devices on two clocks, maybe at two rates. The input's
 //! thread pushes stereo frames into a [`Ring`] of atomics — one writer, one reader, neither ever

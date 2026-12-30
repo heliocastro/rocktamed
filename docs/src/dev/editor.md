@@ -338,69 +338,19 @@ A destination plays what arrives on its slot's channel, because that is all a MI
 So two MIDI slots on one channel hear each other's notes, and the window says so when they share
 one.
 
-## FM-1 SLOOP instruments
-
-An [M-VAVE FM-1](https://www.m-vave.com/) running [SLOOP](https://github.com/isod89/sloop-fm1) is a
-four-track groovebox — three synth parts on twelve engines, and the drums — with an editor
-protocol spoken as SysEx over its USB-MIDI port (`rocktamed::sloop`). A MIDI instrument's *plays
-through* has **FM-1 SLOOP**: the port, which SLOOP names "Felucca" though macOS may keep the
-name the device had before ("Melodee FM-1" here), and the track it plays, **T1**, **T2**, **T3** or
-**DRUMS**. The song's notes on that instrument go to the track's MIDI channel, the one SLOOP gives
-it (GLO > MIDI: CH1..CH3, and CH4 for the drums; 1, 2, 3 and 10 out of the box), as for a MIDI
-device; no program change is sent, which would change the sound under the editor.
-
-The panel copies SLOOP's web editor. **Sound** is the track's engine, its presets, and every
-parameter of the track in boxes grouped as the device's own pages are — Engine (titled with the
-engine's two pages, VOWL / TONE on VOICE), Envelope, Filter, LFO, Insert, Voice, Mix, Key,
-Arpeggiator, Pattern, Slicer — each on its own muted colour as the SoundFont panel's. None of it is
-built into the editor: the device describes each parameter (its label, range, format and value
-names) and the panel draws a knob for a number, written as SLOOP writes it ("HP 17%", "1/16",
-"+0 st"), and a menu for a list. So a newer firmware's parameters appear without a change here.
-The drum track shows what it uses: its kit, its pattern and its mix. Choosing a track selects it on
-the device too, since the device's pages edit the selected one.
-
-**Tracks** is SLOOP's mixer: a strip per track with its engine and preset, its level and pan,
-mute and solo, and its meter. **LIVE** drives the groovebox itself, each control doing what the
-FM-1's own buttons do: play and stop, REC, undo and redo, the tempo, the master level (and *knob*,
-which gives it back to the FM-1's MASTER knob), the four sections A..D — playing, next, stored or
-empty, a tap asking for one on the next bar — the fill while held and the fill on the next bar,
-the CPU load and the four meters. Both read SLOOP's LIVE state, asked for about eight times a
-second while one of them shows, as SLOOP's own page does. A meter is SLOOP's, 8 log2 of the peak:
-48 is -54 dB and 128 is +6 dB. Solo is GLO + white keys 5..8, as on the device: a tap toggles it.
-
-The link runs on a thread of its own: one request at a time (the device holds one incoming frame),
-each waiting for its reply; a value dragged makes a request a frame, and a newer one for the same
-parameter replaces the one still waiting. It watches the device and pings it every second, so a
-knob turned on the FM-1, or a preset loaded there, shows in the panel. On an FM-1 with SLOOP 2.8.5
-the link has the whole device — 121 descriptions, the sound, the tracks — in about a quarter of a
-second.
-
-Two tests reach a real device and are skipped unless asked for, both reading only (the panel's
-selects the instrument's track):
-
-```
-SLOOP_PORT="Melodee FM-1" cargo test --features snapshot --bin rocktamed -- --ignored sloop
-```
-
-`the_sloop_panel_on_a_real_device` draws the panel into `target/sloop_panel_<page>.png`, the page
-`SLOOP_PAGE` names: 0 Sound, 1 Tracks, 2 LIVE. Those pictures found two things before anyone saw
-them: a box laid its title beside its contents inside a row of boxes (a box now always stacks
-them), and egui's built-in font has no ● either — the LIVE page's *rec*, and the tracker's toolbar
-marker for unsaved edits, which has read *edited* in plain text since.
-
 ## Takes: recording an input into the song
 
-What a device plays — an FM-1, or anything on the MIDI cable — is in the room, not in the song's
+What a device plays — a hardware synth on the MIDI cable — is in the room, not in the song's
 render. A **take** puts it there: **take** in the toolbar picks an audio input (every input the
-system has, the FM-1's own USB audio among them, or the system's default) and arms it. The next
+system has, or the system's default) and arms it. The next
 time the song plays from its start, the input is recorded alongside it; when playback stops, the
 take is written beside the song as `song.med.take.wav`, 16-bit stereo at the input's rate (a song
 not saved yet keeps it until its first save). Only a song played from its start records one, so the
 take and the render share time zero; started anywhere else, the status line says so.
 
 **monitor**, in the same menu, plays that input through the editor's output with the song, so
-an FM-1 is heard where everything else is: the input on one device and clock (the FM-1's own USB
-audio is "Felucca", 2 channels at 48 kHz), the output on another. The input's thread pushes stereo
+a device on the input is heard where everything else is: the input on one device and clock, the
+output on another. The input's thread pushes stereo
 frames into a ring of atomics — one writer, one reader, neither ever waits — and the output's
 thread reads them, converting the rate as it goes and keeping a cushion of 20 ms against the two
 clocks drifting apart: an input running ahead is skipped back to it, one running dry waits for it
@@ -422,7 +372,7 @@ or by lining up a hit in the render against the same hit in the take.
 
 Checked offline: a one-second tone written as a take at 48 kHz, mixed into a 44.1 kHz render of
 Lorelie, changes the render by exactly the tone (RMS 0.1767 against 0.1768) for that second and by
-nothing after it. The recording itself has not been heard through the FM-1 yet.
+nothing after it. The recording itself has not been heard through a real device yet.
 
 ## The sidecar
 
@@ -438,7 +388,6 @@ sf2 05 0 12 /Users/me/fonts/Piano.sf2
 tone 05 -6 4400 2 1 4 2 1 30 60 0 0 0 20 40 0
 vst3 06 /Library/Audio/Plug-Ins/VST3/Mini V3.vst3
 midi 07 3 IAC Driver Bus 1
-sloop 08 1 Melodee FM-1
 take 25
 color 3 2
 track 3 Bass
