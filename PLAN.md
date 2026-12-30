@@ -617,28 +617,33 @@ so it cannot change blocks in a performance. Keys cross to the audio thread thro
    `the_last_block_pressed_before_the_end_wins`, `a_next_block_is_ignored_while_a_song_order_plays`,
    `a_block_switch_allocates_nothing` and `the_last_pad_pressed_reaches_the_audio_thread` cover the
    rest.
-3. **The audio adapter moves to the library** — the cpal stream, sample-format conversion and
-   output pick move out of the editor binary's `transport.rs` behind the `audio` feature, so
-   `rocktamed` and `rocktamed-live` share them; the editor behaves as before.
-4. **The pad and setup model, and Live's settings** — `rocktamed::live`: setups A and B (module
-   and its source pads), the main grid (kind, source, block or slot and note, group, gate/one-shot,
-   colour, key and MIDI-pad bindings), live-only samples with locations and checksums, named
-   groups; parsed and written in Live's settings, unknown lines skipped; a pad naming a missing
-   block or sample is reported, not fatal.
-5. **The Live player** — an independent `Player` per setup in the callback: block pads use
-   `play_block`/`next_block`, with the hand-off when a queued block is from the other setup; sample
-   and note pads sound at once (gate and one-shot, long press ignored); live-only samples mix in;
-   stop-all silences everything; the unload rule is enforced against what is running; none of it
-   allocates. Checked by rendering.
-6. **The Live screen**, in its own `rocktamed-live` binary — the main grid (ideas A and B) with
-   source tags and states (PLAY / NEXT / LOOP / HIT, the hold ring), the setup A/B cards with
-   running counts and unload/load gating, the live-samples card, dragging from the sources into
-   the grid (idea D), the pad inspector and the groups/colour editor; snapshot pictures beside the
-   editor's.
-7. **Inputs** — computer keys per main-grid pad with Esc and Space reserved, pointer and touch
-   release, and MIDI pad learn on a virtual port.
-8. **Later, not yet:** pads saved in an RMED chunk (non-required, copyable); controller light
-   feedback; the questions left open in [live.md](docs/src/dev/live.md).
+3. **The Live model, the sample pool and the engine** — *done 2026-12-30, first approach.*
+   `rocktamed::live`, standard library only: setups A and B (module paths and the pads derived
+   from them), the main grid (block, instrument slot and note, or live sample, with gate/one-shot,
+   group and key), six starter groups, and the settings text file `rocktamed/live` beside the
+   editor's. The **sample pool** scans folders recursively for WAV/AIFF/AIFC/8SVX/16SV/IFF,
+   keeps its folders and entries between runs and shows them in a searchable browser. `Engine`
+   drives one `Player` whose second module is swapped in place at a block end
+   (`Player::set_second_module`, `play_block_from`, `queue_block_from`), plus a fixed bank of
+   voices for sample, note and live-sample pads; commands cross a packed `u32` ring and state
+   comes back through atomics. Tests: settings round trip, recursive scan, tap/queue/loop,
+   gate against one-shot, stop-all, command packing.
+4. **Rocktamed Live, the binary** — *done 2026-12-30, first approach.* `rocktamed-live` with the
+   `gui,audio` features: the 4×4 main grid (source tag, key, PLAY / NEXT / LOOP / HIT, hold ring),
+   setup A/B cards whose pads drag into it and whose *load…* and *unload* refuse while running,
+   the sample-pool card (add folder, rescan, search, drag), the pad inspector (gate/one-shot,
+   group, clear) and Esc/Space stop-all; its own cpal output. Not yet shared with the editor's
+   `transport.rs`, and the Live screen writes a render to `target/screens/` under `snapshot`
+   rather than a kept snapshot.
+5. **Still to do in Live** — MIDI pad learn on a virtual port; the group editor (rename, recolour,
+   add a group, a pad's own colour) and editing key bindings; what an unloaded setup leaves in the
+   main grid (kept greyed until reloaded for now); cross-setup hand-off keeping tempo and echo as
+   the player does it today; full Amiga-period pitch and MIDI-instrument pads (the first engine
+   sampler plays PCM at 2^((note-25)/12) around C-3 and leaves MIDI slots silent); sharing one
+   audio adapter with the editor; and the questions left open in
+   [live.md](docs/src/dev/live.md).
+6. **Later, not yet:** pads saved in an RMED chunk (non-required, copyable); controller light
+   feedback; fullscreen touchscreen; loading a module by drag and drop.
 
 ### Phase 10 — bundles: a song with all it needs (for the future, the last phase)
 

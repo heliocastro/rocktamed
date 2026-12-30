@@ -77,6 +77,8 @@ jobs:
           fi
           out="dist/rocktamed-${version}-${{ matrix.target }}${ext}"
           cp "target/${{ matrix.target }}/release/rocktamed${ext}" "$out"
+          live="dist/rocktamed-live-${version}-${{ matrix.target }}${ext}"
+          cp "target/${{ matrix.target }}/release/rocktamed-live${ext}" "$live"
           ls -l dist
 
       - uses: actions/upload-artifact@v4

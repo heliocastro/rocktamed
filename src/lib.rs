@@ -12,6 +12,7 @@ pub mod clap;
 pub mod flac;
 pub mod import;
 pub mod limits;
+pub mod live;
 pub mod load;
 pub mod med;
 pub mod midi;
