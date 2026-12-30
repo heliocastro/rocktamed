@@ -78,8 +78,13 @@ if [ -n "$module" ]; then
     argument="\"DH2:$module\""
 fi
 
-# The cask puts the emulator in an application bundle, not on the PATH.
-emulate=$(command -v fs-uae || echo /Applications/FS-UAE.app/Contents/MacOS/fs-uae)
+# The cask puts the emulator in an application bundle with OpenAL Soft of its own, whose wave
+# driver writes the recording. A fs-uae on the PATH may be linked to the system's OpenAL, which
+# ignores ALSOFT_CONF and records nothing, so the bundle is preferred where it is installed.
+emulate=/Applications/FS-UAE.app/Contents/MacOS/fs-uae
+if [ ! -x "$emulate" ]; then
+    emulate=$(command -v fs-uae || echo /Applications/FS-UAE.app/Contents/MacOS/fs-uae)
+fi
 
 # Every run boots from a copy of dh0 of its own, so that several can go at once.
 work=$(mktemp -d "${TMPDIR:-/tmp}/rocktamed-emu.XXXXXX")
