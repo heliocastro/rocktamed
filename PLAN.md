@@ -436,36 +436,18 @@ result is handed over for testing before step 2 starts.
    virtual port: the bytes arrive as sent. *Since 2026-12-27* MIDI dumps go to every port in use, and
    the song's messages are held until their audio is heard, by the latency the output reports; live
    ones are not. Checked on virtual ports and by the clock, not against a device's sound.
-3b. **FM-1 SLOOP instrument (asked for 2026-11-21, before step 4).** The M-VAVE FM-1 running
-   [SLOOP](https://github.com/isod89/sloop-fm1) (GPL-3.0) is a four-track groovebox whose editor
-   protocol is SysEx over its USB-MIDI port, self-describing (`INFO`, `DESC`, `DUMP`, pushes). The
-   instrument copies SLOOP's web editor's **Sound**, **Tracks** and **LIVE** pages (chosen by the
-   user; the sequencer, FM6 and drum-synth editors are later), plays the song's notes on the SLOOP
-   track's MIDI channel, and records an audio input — the FM-1's own USB audio, or any — as a take
-   in time with the song, mixed into the render. In steps:
-   - **protocol — done:** `rocktamed::sloop`, standard library only: frames, 14-bit values,
-     requests, and the replies and pushes read. Checked against an FM-1 running SLOOP 2.8.5
-     (protocol 12; 12 engines, 71 track parameters, 50 globals): the tests parse replies captured
-     from it. Taken from SLOOP's `web/EDITOR_PROTOCOL.md` (published documentation) where the
-     capture does not cover it; the LIVE state's layout is the capture's, one byte shorter than
-     the document says.
-   - **link and Sound page — done:** one request at a time on a thread of its own, `WATCH` and
-     `PING`, a newer value replacing one still queued; the panel drawn from the device's own
-     descriptions, grouped as its pages. Checked against the FM-1: it learns the device in
-     ~0.27 s, and the panel was drawn from it and looked at (`target/sloop_panel.png`).
-   - **Tracks and LIVE pages — done:** the mixer strips, and the transport, sections, fill,
-     master and meters, from the LIVE state polled eight times a second; drawn from the FM-1 and
-     looked at.
-   - **audio take — done:** an input recorded while the song plays from its start, written as
-     `song.med.take.wav`, mixed into `rocktamed-render` (resampled, at the sidecar's offset; `--no-take`
-     leaves it out). Checked offline with a known tone; not yet recorded through the FM-1 by ear.
-     **Monitoring — done:** the input heard through the output with the song, through a ring of
-     atomics and a rate-converting reader with a 20 ms cushion against clock drift (tests feed it
-     buffer by buffer at 48 → 44.1 kHz). The FM-1's audio input ("Felucca", 2 ch at 48 kHz) opens
-     and streams; not yet heard by ear.
-     The editor plays the take with a song played from its start (2026-12-27).
-     Not done: the offset is set by hand, not measured;
-     the input's thread stops at 128 MiB of samples — a little over five minutes of stereo at 48 kHz — drops the rest and says so when the take ends.
+3b. **Audio take and monitoring — done.** An input recorded while the song plays from its start,
+   written as `song.med.take.wav`, mixed into `rocktamed-render` (resampled, at the sidecar's
+   offset; `--no-take` leaves it out). Checked offline with a known tone; not yet recorded through
+   an input by ear.
+   **Monitoring — done:** the input heard through the output with the song, through a ring of
+   atomics and a rate-converting reader with a 20 ms cushion against clock drift (tests feed it
+   buffer by buffer at 48 → 44.1 kHz); an input opens and streams, and it has not been heard by
+   ear yet.
+   The editor plays the take with a song played from its start (2026-12-27).
+   Not done: the offset is set by hand, not measured; the input's thread stops at 128 MiB of
+   samples — a little over five minutes of stereo at 48 kHz — drops the rest and says so when the
+   take ends.
 4. **VST3 per slot,** last because it is the heaviest: a plugin instance per slot (the "plugin per
    MIDI channel" left over from Phase 6 step 4), the patch picker, and its window. Saving a
    plugin's state with the song comes here. In installments:
@@ -861,8 +843,8 @@ Ranked.
      for the output's latency.
    - *MIDI ports:* the stream has channels and not ports, so instruments sharing a channel on two
      outputs are heard by both.
-   - *FM-1 (Phase 7 step 3b):* the take offset is set by hand, not measured; neither the take nor
-     monitoring has been heard through the FM-1 by ear; the input stops at 128 MiB of samples.
+   - *Takes (Phase 7 step 3b):* the take offset is set by hand, not measured; neither the take nor
+     monitoring has been heard through a real input by ear; the input stops at 128 MiB of samples.
 
 ## Test material
 

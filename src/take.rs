@@ -2,9 +2,8 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A take: audio recorded from an input while the song played — an FM-1's own USB audio, or
-//! whatever is plugged into the interface — kept beside the song and mixed into its render, so
-//! what a device played is in the song's file as well as in the room.
+//! A take: audio recorded from an input while the song played, kept beside the song and mixed
+//! into its render, so what a device played is in the song's file as well as in the room.
 //!
 //! The editor records it in time with playback and writes it as 16-bit stereo WAV,
 //! `song.med.take.wav`. A recording lags the song a little — MIDI out, the device, the input —

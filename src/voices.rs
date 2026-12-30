@@ -218,7 +218,6 @@ pub fn load(extras: &Extras, module: &Module, here: &Path, rate: u32) -> Voices<
             Voice::Plugin { .. } => Err("a plugin: rebuild with --features vst3,clap".into()),
             Voice::Device { name, .. } if name.is_empty() => Ok(()),
             Voice::Device { name, .. } => Err(format!("on the device {name}, not in a render")),
-            Voice::Sloop { port, .. } => Err(format!("on the device {port}, not in a render")),
         };
         if let Err(e) = played {
             out.warnings

@@ -384,7 +384,6 @@ reader MAY have fewer slots, no fewer than 63, and MUST say which it left out.
 | 4 | MIDI, to an output port | §5.6.2 |
 | 5 | SoundFont | §5.6.3 |
 | 6 | Plugin | §5.6.2, §5.6.4 |
-| 7 | One track of an FM-1 running SLOOP | §5.6.2 |
 
 A reader that does not know a kind MUST leave the slot silent and say so, and that saving loses it if
 it does. A writer MAY keep the fields of other kinds than the slot's own, so that switching back
@@ -422,7 +421,6 @@ loses nothing. A reader MUST NOT play them.
 | 36 | `u16` | Bank to select with the program, the MSB in bits 7–13 and the LSB in bits 0–6 | 0–16383 | none is sent |
 | 37 | `bool` | Never send note-off | | false |
 | 38 | `list` | The device, below | | |
-| 39 | `u8` | SLOOP track: 0–2 a synth part, 3 the drums | 0–3 | |
 | 40 | `bool` | Presets of 101 and up are sent in hundreds, as MMD's `instr_flags` bit 1 asks. MIDI 1.0 only | | false |
 
 A device:
@@ -652,7 +650,7 @@ than one song.
 9.3. The importer MUST NOT change the `.med` file.
 
 9.4. From Rocktamed's `song.med.instruments`, `sf2` and `tone` lines become SoundFont instruments, `vst3`
-lines plugin ones without a state, `midi` and `sloop` lines kinds 4 and 7, a `midi` line's bank the MSB
+lines plugin ones without a state, `midi` lines kind 4, a `midi` line's bank the MSB
 of tag 36, `take` the offset of
 `TAKE`, and `color` lines the colour the palette has at that number.
 

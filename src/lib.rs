@@ -25,7 +25,6 @@ pub mod replay;
 pub mod rmed;
 #[cfg(feature = "sf2")]
 pub mod sf2;
-pub mod sloop;
 pub mod take;
 pub mod tone;
 pub mod ump;
