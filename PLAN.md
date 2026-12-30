@@ -599,13 +599,15 @@ cannot change blocks in a performance. Keys cross to the audio thread through a 
 1. **Block names** — *done 2026-12-27.* They were in the MMD and RMED formats and the editor already. Now the
    specification says what a name may be and what an unnamed block is called (§5.5.5), the reader and
    writer hold to it, and blocks of an `MMD0` song can be named once it is saved as `.rmed`.
-2. **Changing block while playing.** The player is told which block comes next (`Player::next_block`)
-   and moves to it when the current block ends, on the exact sample, with the tempo, the echo and the
-   instruments' state left alone. Block mode keeps its order as one entry, replaced in place, and the
-   request is a plain field and one `AtomicU32` in `Transport` (latest wins), so neither the request
-   nor its use allocates: a counting-allocator test holds that, beside the render tests.
-   Checked by rendering: blocks A then B by the player give the samples of a song whose order is A, B,
-   and a switch past the block boundary allocates nothing.
+2. **Changing block while playing** — *done 2026-12-30.* The player is told which block comes next
+   (`Player::next_block`) and moves to it when the current block ends, on the exact sample, with the
+   tempo, the echo and the instruments' state left alone. Block mode keeps its order as one entry,
+   replaced in place, and the request is a plain field and one `AtomicU32` in `Transport` (latest
+   wins), so neither the request nor its use allocates. Checked by rendering:
+   `the_next_block_plays_when_the_current_one_ends` compares A then B with an order of A, B;
+   `the_last_block_pressed_before_the_end_wins`, `a_next_block_is_ignored_while_a_song_order_plays`,
+   `a_block_switch_allocates_nothing` and `the_last_pad_pressed_reaches_the_audio_thread` cover the
+   rest.
 3. **The pads window.** A grid of pads, each with its block's name and number, and marks for the one
    playing and the one waiting. A pad is assigned from the block list. Pressing works with the pointer
    and from the computer keyboard, and calls `Transport::next_block`.
@@ -801,7 +803,7 @@ module under Xvfb and the tests pass, but for two that open a MIDI port and need
 - [x] Phase 6 — external instruments
 - [x] Phase 7 — instrument window
 - [x] Phase 8 — RMED, a song format of our own
-- [ ] Phase 9 — live pads (for the future; block names in)
+- [ ] Phase 9 — live pads (steps 1–2 in)
 - [ ] Phase 10 — bundles: a song with all it needs (for the future, the last phase)
 
 ## Where to pick up
@@ -813,7 +815,7 @@ default (saved in the `.rmed`), and `F12` for a picture of the window
 zero gain rather than skipping them, so they stay in time.
 
 **Phases 1 to 8 are done.** Phase 9, live pads, was put off by the user on 2026-12-27 and taken up
-again on 2026-12-30: step 1, block names, is done. Phase 10, bundles, waits on the questions in its
+again on 2026-12-30: steps 1 and 2, block names and changing block while playing, are done. Phase 10, bundles, waits on the questions in its
 section. The list below is what is open besides them.
 
 Ranked.
