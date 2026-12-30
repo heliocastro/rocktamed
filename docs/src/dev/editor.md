@@ -6,6 +6,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # The editor
 
+This page is the editor's reference: what each control does and how it is built. For a
+step-by-step user guide to making music, start at [Getting started](../guide/start.md).
+
 ```
 cargo run --features gui,audio --bin rocktamed -- song.med
 ```

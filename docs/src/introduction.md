@@ -8,8 +8,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 Rocktamed is a reimplementation of **OctaMED SoundStudio** (Amiga, RBF Software, 1996–1997) in Rust.
 
-This book is in three parts, and the split is deliberate:
+This book is in four parts:
 
+- **The user guide** walks through making music in the editor: entering notes, shaping blocks,
+picking instruments, and playing or rendering a song.
 - **Specifications** describe the formats and behaviours as they are, with no narrative. A reader
   implementing a compatible player should need nothing else. Each specification states, once and up
   front, how much of it is verified.

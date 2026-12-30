@@ -15,13 +15,17 @@ is recorded as it happens in the book under [`docs/`](docs/).
 
 ## Status
 
-Phase 1: reading MMD0/MMD1/MMD2/MMD3 module files. No dependencies.
+Phases 1 to 8 are done; [`PLAN.md`](PLAN.md) is the living status and strategy. The editor reads
+and writes `.rmed` songs and plays MMD modules, SoundFonts, MIDI devices and VST3/CLAP plugins.
 
 ```
 cargo test
 ```
 
 ## Documentation
+
+The book is published at <https://heliocastro.github.io/rocktamed/>. The user guide starts at
+[`docs/src/guide/`](docs/src/guide/start.md): making music, instruments, playing and rendering.
 
 ```
 cargo install mdbook   # MPL-2.0

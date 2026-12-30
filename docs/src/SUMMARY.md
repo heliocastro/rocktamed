@@ -8,6 +8,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 [Introduction](introduction.md)
 
+# User guide
+
+- [Getting started](guide/start.md)
+- [Making music](guide/making-music.md)
+- [Instruments](guide/instruments.md)
+- [Playing and rendering](guide/playing-and-rendering.md)
+
 # Specifications
 
 - [MMD module format](spec/mmd-format.md)
