@@ -174,6 +174,10 @@ changed.
 so an interrupted write cannot leave half a module behind, and the first save of a session copies
 the file it is about to overwrite to `<name>.rmed.bak`.
 
+Closing the window with edits the file does not have stops it and asks: **save and quit**,
+**quit without saving**, or **cancel**. A plugin whose sound changed since the last save counts as
+unsaved, as it does when opening another song. A clean song closes without asking.
+
 ## Undo
 
 One keystroke is one undo. Each cell edit records the block, the line, the track and the note on
