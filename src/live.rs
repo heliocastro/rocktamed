@@ -566,6 +566,16 @@ pub fn read_sample(path: &Path) -> Result<Vec<f32>, String> {
     pcm_to_f32(&imported.sample.data).ok_or_else(|| format!("{}: no PCM samples", path.display()))
 }
 
+/// Clear every main-grid pad except `keep`, a pad left playing on loop. The pads' keys, groups
+/// and gate settings stay; their assignments go.
+pub fn clear_all(pads: &mut [Pad; PADS], keep: Option<usize>) {
+    for (i, pad) in pads.iter_mut().enumerate() {
+        if Some(i) != keep {
+            pad.assign = None;
+        }
+    }
+}
+
 /// A command from the window to the engine: one pad pressed, released or held, or stop-all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -1311,6 +1321,25 @@ mod tests {
         let mut out = vec![0.0f32; 2 * 2000];
         engine.render(&mut out);
         assert_eq!(engine.hits(), 1 << 1, "one-shot plays to its end");
+    }
+
+    #[test]
+    fn clear_all_keeps_only_the_pad_playing_on_loop() {
+        let mut pads: [Pad; PADS] = std::array::from_fn(|_| Pad::empty(0, None));
+        pads[0].key = Some('1');
+        pads[0].assign = Some(Assign::Block { setup: 0, block: 0 });
+        pads[2].assign = Some(Assign::Block { setup: 0, block: 4 });
+        pads[3].assign = Some(Assign::LiveSample {
+            path: "hit.wav".into(),
+            note: 25,
+        });
+        clear_all(&mut pads, Some(2));
+        assert_eq!(pads[0].assign, None);
+        assert!(pads[2].assign.is_some(), "the looping pad stays");
+        assert_eq!(pads[3].assign, None);
+        assert_eq!(pads[0].key, Some('1'), "keys and groups are kept");
+        clear_all(&mut pads, None);
+        assert!(pads.iter().all(|p| p.assign.is_none()));
     }
 
     #[test]

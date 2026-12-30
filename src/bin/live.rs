@@ -81,6 +81,8 @@ struct LiveApp {
     /// window keeps so the audio thread never frees a bank.
     config_gen: u64,
     held: Vec<(u64, Arc<live::Config>)>,
+    /// The starting BPM of the first module loaded, shown when no block plays.
+    bpm: Option<f32>,
 }
 
 impl LiveApp {
@@ -104,6 +106,7 @@ impl LiveApp {
             samples: Vec::new(),
             config_gen: 0,
             held: Vec::new(),
+            bpm: None,
         };
         for i in 0..SETUPS {
             if let Some(path) = app.settings.setups[i].clone() {
@@ -132,6 +135,9 @@ impl LiveApp {
         };
         match rocktamed::load::song(&bytes) {
             Ok(song) => {
+                if self.bpm.is_none() {
+                    self.bpm = Some(rocktamed::replay::bpm(&song.module));
+                }
                 self.sources[setup] = live::source_pads(&song.module, setup as u8);
                 self.modules[setup] = Some(song.module);
                 self.settings.setups[setup] = Some(path.clone());
@@ -326,6 +332,31 @@ impl LiveApp {
         self.live_update_pads();
     }
 
+    /// Clear every pad except one left playing on loop, so the loop goes on while the rest of
+    /// the grid empties.
+    fn clear_all_pads(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (playing, looping) = self
+            .audio
+            .as_ref()
+            .map(|audio| {
+                (
+                    audio.meters.playing.load(Relaxed),
+                    audio.meters.looping.load(Relaxed),
+                )
+            })
+            .unwrap_or((0, false));
+        let keep = (playing > 0 && looping).then(|| playing as usize - 1);
+        live::clear_all(&mut self.settings.pads, keep);
+        if self.selected.is_some_and(|selected| Some(selected) != keep) {
+            self.selected = keep;
+        }
+        self.press = None;
+        self.dragging = None;
+        self.save();
+        self.live_update_pads();
+    }
+
     fn load_setup_dialog(&mut self, setup: usize) {
         let mut dialog = rfd::FileDialog::new().add_filter("Songs", &["rmed", "med", "mod", "mmd"]);
         if let Some(path) = &self.settings.setups[setup] {
@@ -447,8 +478,20 @@ impl LiveApp {
             )
         });
         let (playing, queued, looping, hits) = playing.unwrap_or((0, 0, false, 0));
+        let playing_bpm = playing
+            .checked_sub(1)
+            .and_then(|pad| self.settings.pads[pad as usize].assign.as_ref())
+            .and_then(|assign| match assign {
+                Assign::Block { setup, .. } | Assign::Instrument { setup, .. } => self.modules
+                    [*setup as usize]
+                    .as_ref()
+                    .map(rocktamed::replay::bpm),
+                Assign::LiveSample { .. } => None,
+            });
+        let shown_bpm = playing_bpm.or(self.bpm);
 
         let mut top = Vec::new();
+        let mut clear_all = false;
         egui::Panel::top("live-top")
             .resizable(false)
             .frame(
@@ -460,6 +503,15 @@ impl LiveApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("ROCKTAMED").size(13.0).strong().color(DIM));
                     ui.label(RichText::new("LIVE").size(13.0).strong().color(ACCENT));
+                    if let Some(bpm) = shown_bpm {
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(format!("{bpm:.0} BPM"))
+                                .monospace()
+                                .size(12.0)
+                                .color(ACCENT),
+                        );
+                    }
                     ui.add_space(10.0);
                     let status = if let Some(pad) = playing.checked_sub(1) {
                         let (label, _) = self.pad_text(&self.settings.pads[pad as usize]);
@@ -494,6 +546,21 @@ impl LiveApp {
                         {
                             top.push(Command::StopAll);
                         }
+                        ui.add_space(6.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("CLEAR ALL").size(11.5).color(TEXT),
+                                )
+                                .fill(CARD)
+                                .stroke(Stroke::new(1.0, LINE))
+                                .corner_radius(8.0),
+                            )
+                            .on_hover_text("clear every pad except one left playing on loop")
+                            .clicked()
+                        {
+                            clear_all = true;
+                        }
                         ui.add_space(8.0);
                         ui.label(RichText::new(&self.status).size(11.0).color(DIM));
                     });
@@ -502,6 +569,9 @@ impl LiveApp {
         for cmd in top {
             self.press = None;
             self.push(cmd);
+        }
+        if clear_all {
+            self.clear_all_pads();
         }
 
         // Right: setups A and B, the sample pool and the picked pad.
@@ -1405,6 +1475,7 @@ mod snapshots {
             samples: Vec::new(),
             config_gen: 0,
             held: Vec::new(),
+            bpm: Some(125.0),
         }
     }
 

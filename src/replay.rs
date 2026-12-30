@@ -503,6 +503,28 @@ pub fn song_order(module: &Module) -> Vec<u16> {
         .unwrap_or_default()
 }
 
+/// The song's starting tempo in beats per minute, as [`Player`] plays it: in BPM mode the
+/// header's tempo is the number of beats a minute; in the CIA modes it follows from the ticks a
+/// second and four lines to a beat.
+pub fn bpm(module: &crate::mmd::Module) -> f32 {
+    let song = &module.song;
+    let tempo = song.default_tempo;
+    if song.flags2 & 0x20 != 0 {
+        return tempo as f32;
+    }
+    let ticks_per_line = song.tempo2.max(1) as f64;
+    let ticks_per_second = if tempo == 0 {
+        VBLANK_HZ
+    } else if song.flags2 & 0x80 != 0 && tempo <= 7 {
+        CIA_HZ / MIX_OVERFLOW_LATCH as f64
+    } else if song.flags2 & 0x80 == 0 && tempo <= 10 {
+        CIA_HZ / SPEED_LATCHES[tempo as usize - 1] as f64
+    } else {
+        CIA_HZ * tempo as f64 / CIA_TEMPO_DIVISOR
+    };
+    (ticks_per_second / (ticks_per_line * 4.0) * 60.0) as f32
+}
+
 /// One track's playing state.
 ///
 /// Field names follow the specification's vocabulary, not `Player_std`'s offsets: spec §1.2 keeps
@@ -3318,6 +3340,17 @@ pub(crate) mod tests {
         p.render(&mut out);
         assert!(!p.is_stopped());
         assert_eq!(p.playhead().block, Some(0));
+    }
+
+    /// The starting tempo of a song in beats per minute: the header's number in BPM mode, and
+    /// derived from the CIA latch in the older modes.
+    #[test]
+    fn bpm_reads_the_headers_tempo() {
+        let song = Module::new_song().expect("the new-song template parses");
+        assert_eq!(bpm(&song), 125.0);
+        let old = Module::parse(&synthetic_mmd0()).expect("parse");
+        let old_bpm = bpm(&old);
+        assert!((124.0..=125.0).contains(&old_bpm), "{old_bpm}");
     }
 
     /// A block played from the live trigger keeps its order to that one block: a tap that does

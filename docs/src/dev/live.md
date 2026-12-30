@@ -172,6 +172,8 @@ The initial idea D is built: `rocktamed-live` (binary, `gui,audio`) over `rockta
 - **Pads**: tap starts or queues a block (NEXT), a long press (400 ms) loops it (LOOP); sample,
   note and live-sample pads sound at once, gated while held by default with a per-pad *one-shot*
   toggle in the inspector; hold on a sample does nothing more; Esc/Space stop all.
+- **Clear all** beside Stop all empties every pad except the one left playing on loop; a **BPM**
+  view in the top bar shows the tempo of the module playing (or the first module loaded).
 - **Not yet** (still open above or in the next steps): MIDI pad learn; the group editor (rename,
   recolour, add a group, a pad's own colour) — the six starter groups can be assigned only;
   editing a pad's key; full Amiga-period pitch and MIDI-instrument pads (the sampler plays PCM at
