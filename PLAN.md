@@ -568,8 +568,10 @@ block round and round, and pressing another moves to that one, so a song is arra
 its block's name. Put off on 2026-12-27, taken up again on 2026-12-30 as **Rocktamed Live**, an
 independent pad player — its own binary `rocktamed-live`, for live playing and not editing: its
 own player and module, pads that hold a block or a sample/instrument note, coloured by named
-groups, driven by pointer, touch, the computer keyboard or a MIDI pad grid (a Launchpad X), and
-decks **A and B** for a jam across two modules. The design and four drawn layout ideas are in
+groups, driven by pointer, touch, the computer keyboard or a MIDI pad grid (a Launchpad X), with
+two **setups A and B** open to the right whose pads — and pads of **live-only samples** — are
+dragged into the main grid, so one performance mixes assets from two modules and samples that are
+in no module. The design and four drawn layout ideas are in
 [Rocktamed Live](docs/src/dev/live.md); the RMED format is not touched for now.
 
 What is there already: `Player::play_block` loops one block, and the editor's *▶ block* uses it;
@@ -592,12 +594,14 @@ so it cannot change blocks in a performance. Keys cross to the audio thread thro
   and the line, and leaves the tempo, the echo, the instruments' state and held notes alone.
 - Pads are coloured by **group**, each group with a name and a palette colour from the editor's 64;
   groups can be renamed and recoloured, and a pad may take its own colour.
-- Bindings: pointer/touch, one computer key per pad (Esc and Space reserved), and a MIDI pad grid
-  learned by pressing a pad on the controller. Pads are stored in Live's settings for now.
-- **DJ A/B**: two loaded modules as decks A and B, each with its own pads, groups, keys and MIDI
-  bindings. One deck is active at a time; the inactive one can be loaded, replaced or removed, and
-  the **active one cannot be removed or loaded over** — switch to the other deck first. Switching
-  stops the outgoing deck's sound (to settle).
+- Bindings: pointer/touch, one computer key per main-grid pad (Esc and Space reserved), and a MIDI
+  pad grid learned by pressing a pad on the controller. Pads, setups and live samples are stored in
+  Live's settings for now.
+- **Setups A and B** open to the right, each a loaded module with pads to drag from into the main
+  grid; the main grid pad shows its source (`A`, `B` or `S`) and mixes assets from both and from
+  **live-only samples** (sample files loaded into Live, in no module). A setup can be unloaded or
+  another module loaded into it only when **none of its pads is running**; its pads left in the
+  main grid stay greyed and silent until reloaded (to settle).
 
 **Steps, each shippable and checked on its own:**
 
@@ -616,18 +620,23 @@ so it cannot change blocks in a performance. Keys cross to the audio thread thro
 3. **The audio adapter moves to the library** — the cpal stream, sample-format conversion and
    output pick move out of the editor binary's `transport.rs` behind the `audio` feature, so
    `rocktamed` and `rocktamed-live` share them; the editor behaves as before.
-4. **The pad model and its settings** — decks A and B, pads (block, sample or note, gated or
-   one-shot), groups with name and colour, key and MIDI-pad bindings; parsed and written in Live's
-   settings keyed by module path, unknown lines skipped; a pad naming a block that is not there is
-   reported, not fatal; the active deck refuses to be removed or loaded over.
-5. **The Live player** — an independent `Player` per deck in the callback: block pads use
-   `play_block`/`next_block`, sample and note pads sound at once (gate and one-shot), one deck at a
-   time, stop-all silences everything, and none of it allocates. Checked by rendering.
-6. **The Live screen**, in its own `rocktamed-live` binary — deck tabs, the pad grid (ideas A and
-   B of [live.md](docs/src/dev/live.md)), states (PLAY / NEXT / LOOP / HIT, the hold ring), the
-   pad inspector and the groups/colour editor; snapshot pictures beside the editor's.
-7. **Inputs** — computer keys per deck with Esc and Space reserved, pointer and touch release,
-   MIDI pad learn on a virtual port, and switching decks (idea D).
+4. **The pad and setup model, and Live's settings** — `rocktamed::live`: setups A and B (module
+   and its source pads), the main grid (kind, source, block or slot and note, group, gate/one-shot,
+   colour, key and MIDI-pad bindings), live-only samples with locations and checksums, named
+   groups; parsed and written in Live's settings, unknown lines skipped; a pad naming a missing
+   block or sample is reported, not fatal.
+5. **The Live player** — an independent `Player` per setup in the callback: block pads use
+   `play_block`/`next_block`, with the hand-off when a queued block is from the other setup; sample
+   and note pads sound at once (gate and one-shot, long press ignored); live-only samples mix in;
+   stop-all silences everything; the unload rule is enforced against what is running; none of it
+   allocates. Checked by rendering.
+6. **The Live screen**, in its own `rocktamed-live` binary — the main grid (ideas A and B) with
+   source tags and states (PLAY / NEXT / LOOP / HIT, the hold ring), the setup A/B cards with
+   running counts and unload/load gating, the live-samples card, dragging from the sources into
+   the grid (idea D), the pad inspector and the groups/colour editor; snapshot pictures beside the
+   editor's.
+7. **Inputs** — computer keys per main-grid pad with Esc and Space reserved, pointer and touch
+   release, and MIDI pad learn on a virtual port.
 8. **Later, not yet:** pads saved in an RMED chunk (non-required, copyable); controller light
    feedback; the questions left open in [live.md](docs/src/dev/live.md).
 
