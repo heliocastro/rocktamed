@@ -318,6 +318,10 @@ struct Editor {
     status: String,
     /// Opening another module was asked for once with unsaved edits; the next ask drops them.
     discard: bool,
+    /// The window was asked to close with edits not saved: the warning is up until answered.
+    quit_ask: bool,
+    /// The quit warning was answered with closing: the next close request is let through.
+    quitting: bool,
     /// Keys played on the MIDI keyboard go into the block at the cursor, as typed notes do.
     #[cfg(feature = "midi-input")]
     record: bool,
@@ -411,6 +415,8 @@ impl Editor {
             saved: Some(0),
             status: String::new(),
             discard: false,
+            quit_ask: false,
+            quitting: false,
             #[cfg(feature = "midi-input")]
             record: false,
             #[cfg(feature = "midi-input")]
@@ -2171,17 +2177,85 @@ impl Editor {
 
     /// Unsaved edits are only dropped on the second ask: false the first time.
     fn may_discard(&mut self, what: &str) -> bool {
-        #[cfg(feature = "plugins")]
-        let dirty = self.dirty() || self.plugins_changed();
-        #[cfg(not(feature = "plugins"))]
-        let dirty = self.dirty();
-        if dirty && !self.discard {
+        if self.unsaved() && !self.discard {
             self.discard = true;
             self.status = format!("unsaved edits: {what} again to discard them");
             return false;
         }
         self.discard = false;
         true
+    }
+
+    /// Edits the file does not have: the module's history, or a plugin's sound.
+    fn unsaved(&self) -> bool {
+        #[cfg(feature = "plugins")]
+        {
+            self.dirty() || self.plugins_changed()
+        }
+        #[cfg(not(feature = "plugins"))]
+        {
+            self.dirty()
+        }
+    }
+
+    /// The window was asked to close: with edits not saved, stop it and ask first.
+    fn close_requested(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.quitting {
+            return;
+        }
+        if self.unsaved() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit_ask = true;
+            self.discard = false;
+        }
+    }
+
+    /// The warning before closing with unsaved edits, and its three answers.
+    fn quit_warning(&mut self, ctx: &egui::Context) {
+        if !self.quit_ask {
+            return;
+        }
+        let mut answer = None;
+        egui::Modal::new(egui::Id::new("quit with unsaved edits")).show(ctx, |ui| {
+            ui.heading("Unsaved edits");
+            ui.label("This song has changes that are not saved.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("save and quit").clicked() {
+                    answer = Some(Quit::Save);
+                }
+                if ui.button("quit without saving").clicked() {
+                    answer = Some(Quit::Discard);
+                }
+                if ui.button("cancel").clicked() {
+                    answer = Some(Quit::Cancel);
+                }
+            });
+        });
+        if let Some(answer) = answer {
+            self.answer_quit(ctx, answer);
+        }
+    }
+
+    /// Act on the quit warning: save then close, close without saving, or stay.
+    fn answer_quit(&mut self, ctx: &egui::Context, answer: Quit) {
+        match answer {
+            Quit::Save => {
+                self.save();
+                if !self.unsaved() {
+                    self.close(ctx);
+                }
+            }
+            Quit::Discard => self.close(ctx),
+            Quit::Cancel => self.quit_ask = false,
+        }
+    }
+
+    /// Let the window close, past the quit warning.
+    fn close(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        self.quit_ask = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// Replace the module with the one at `path`, keeping the SoundFont, the MIDI input and the
@@ -2484,6 +2558,14 @@ enum Play {
     Beginning,
     /// The block on screen, looped.
     Block,
+}
+
+/// What the quit warning was answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quit {
+    Save,
+    Discard,
+    Cancel,
 }
 
 /// The tracks that play nothing: the muted ones, and when any track is soloed, every track that
@@ -2982,6 +3064,8 @@ impl Editor {
     /// The whole window, apart from eframe, so a test can draw it into a picture.
     fn draw(&mut self, root: &mut egui::Ui) {
         self.take_picture(root.ctx());
+        self.close_requested(root.ctx());
+        self.quit_warning(root.ctx());
         // Take the keys before any widget claims them: the grid is the focus of this window, and
         // nothing else in it wants a bare keypress.
         let typing = root.ctx().egui_wants_keyboard_input();
@@ -4145,6 +4229,101 @@ mod tests {
         assert!(
             editor.status.starts_with("cannot open"),
             "the second ask goes ahead"
+        );
+    }
+
+    /// Run one egui frame with no input, and return the viewport commands it sent.
+    fn frame(
+        ctx: &egui::Context,
+        mut what: impl FnMut(&egui::Context),
+    ) -> Vec<egui::ViewportCommand> {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| what(ui.ctx()));
+        output.textures_delta.clear();
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.commands.clone())
+            .unwrap_or_default()
+    }
+
+    /// Ask the viewport to close, as the window's close button does, and return what it sent back.
+    fn request_close(editor: &mut Editor) -> Vec<egui::ViewportCommand> {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                events: vec![egui::ViewportEvent::Close],
+                ..Default::default()
+            },
+        );
+        let mut output = ctx.run_ui(raw, |ui| editor.close_requested(ui.ctx()));
+        output.textures_delta.clear();
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.commands.clone())
+            .unwrap_or_default()
+    }
+
+    /// Closing with edits not saved stops the window and puts the warning up; a clean song closes
+    /// straight away.
+    #[test]
+    fn closing_with_unsaved_edits_asks_first() {
+        let mut editor = editor();
+        assert!(!editor.unsaved());
+        let commands = request_close(&mut editor);
+        assert!(
+            !commands.contains(&egui::ViewportCommand::CancelClose),
+            "a clean song closes: {commands:?}"
+        );
+        assert!(!editor.quit_ask);
+
+        editor.key(egui::Key::Z, egui::Modifiers::NONE);
+        assert!(editor.unsaved());
+        let commands = request_close(&mut editor);
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        assert!(editor.quit_ask);
+        assert!(!editor.quitting);
+    }
+
+    /// The quit warning's answers: cancel stays, save writes then closes, quit without saving
+    /// closes, and once closed the next close request is let through.
+    #[test]
+    fn the_quit_warning_answers() {
+        let ctx = egui::Context::default();
+
+        let mut editor = editor();
+        editor.key(egui::Key::Z, egui::Modifiers::NONE);
+        let commands = frame(&ctx, |ctx| editor.answer_quit(ctx, Quit::Cancel));
+        assert!(
+            !commands.contains(&egui::ViewportCommand::Close),
+            "cancel stays: {commands:?}"
+        );
+        assert!(!editor.quit_ask && !editor.quitting);
+
+        let path = std::env::temp_dir()
+            .join(format!("rocktamed-quit-{}.rmed", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        std::fs::remove_file(&path).ok();
+        editor.path = path.clone();
+        let commands = frame(&ctx, |ctx| editor.answer_quit(ctx, Quit::Save));
+        assert!(commands.contains(&egui::ViewportCommand::Close));
+        assert!(Path::new(&path).is_file(), "saved: {}", editor.status);
+        assert!(!editor.unsaved());
+        assert!(editor.quitting && !editor.quit_ask);
+        std::fs::remove_file(&path).ok();
+
+        let mut discarding = self::editor();
+        discarding.key(egui::Key::Z, egui::Modifiers::NONE);
+        let commands = frame(&ctx, |ctx| discarding.answer_quit(ctx, Quit::Discard));
+        assert!(commands.contains(&egui::ViewportCommand::Close));
+        assert!(discarding.quitting && !discarding.quit_ask);
+        let commands = request_close(&mut discarding);
+        assert!(
+            !commands.contains(&egui::ViewportCommand::CancelClose),
+            "let through to close: {commands:?}"
         );
     }
 

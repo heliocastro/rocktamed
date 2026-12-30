@@ -71,7 +71,8 @@ save of an older song asks where its `.rmed` goes, beside the old file unless yo
 
 `Ctrl+S` or the *save* button saves. The file is written through a temporary and renamed over the
 old one, so an interrupted write cannot leave half a song behind; the first save of a session
-copies the file it is about to overwrite to `<name>.rmed.bak`.
+copies the file it is about to overwrite to `<name>.rmed.bak`. Closing the window with edits not
+yet saved asks whether to save them, quit without saving, or stay.
 
 SoundFonts, plugins and a recorded take are never inside the song: it holds their name, place,
 size and checksum, and finds them again when it opens. See
