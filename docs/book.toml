@@ -12,3 +12,4 @@ src = "src"
 [output.html]
 default-theme = "rust"
 git-repository-url = "https://github.com/heliocastro/rocktamed"
+site-url = "/rocktamed/"

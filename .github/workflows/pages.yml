@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 Helio Castro <dev@heliocastro.info>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Build the book with mdbook and deploy it to GitHub Pages on a tag or by
+# hand. See PLAN.md, "Continuous integration". The repository's Pages source
+# must be set to GitHub Actions.
+
+name: pages
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  MDBOOK_VERSION: "0.5.4"
+
+jobs:
+  build:
+    name: build the book
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mdbook-${{ env.MDBOOK_VERSION }}
+
+      - name: Install mdbook
+        run: cargo install mdbook --locked --version "$MDBOOK_VERSION"
+
+      - name: Build the book
+        run: mdbook build docs
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/book
+
+  deploy:
+    name: deploy
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

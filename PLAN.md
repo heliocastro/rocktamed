@@ -235,8 +235,8 @@ have to model every structure in the file to avoid dropping one, and would buy o
 file.
 
 Undo never needed any of it — a cell edit records the note on either side of itself — and it is
-in. Structural edits are not in that history, which is why shortening a block is the one action
-in the editor that loses music irreversibly.
+in. Structural edits joined that history later, so shortening a block is undoable too; an undo
+brings back the cells it dropped.
 
 The viewer comes first deliberately: it puts every part of the parser in front of a human at once,
 which is the one kind of check 679 automated renders cannot give. Nothing in it edits anything, so
@@ -734,8 +734,10 @@ The book lives in `docs/`, built with `mdbook` (MPL-2.0):
 mdbook build docs
 ```
 
-It is split three ways, and the split is load-bearing:
+It is split four ways, and the split is load-bearing:
 
+- **`docs/src/guide/`** — the user guide: how to make music in the editor, pick instruments, and
+  play or render a song.
 - **`docs/src/spec/`** — normative specifications. What the format or behaviour *is*, no narrative,
   no history. Anything not yet pinned down is marked and left unspecified rather than guessed at.
 - **`docs/src/re/`** — the reverse-engineering log. How each fact was established: which binary,
@@ -750,6 +752,10 @@ It is split three ways, and the split is load-bearing:
 feature on macOS, GNU/Linux and Windows on every push and pull request, with the Cargo lock file
 held (`--locked`). A tag matching `v<major>.<minor>.*` additionally publishes the three platform
 builds as a GitHub release, created and uploaded with `gh`; other tags and branches only build.
+
+`.github/workflows/pages.yml` builds the book with `mdbook` and deploys `docs/book` to GitHub
+Pages, on a `v*` tag or when started by hand (`workflow_dispatch`). It pins the `mdbook` version
+the book is checked with. The repository's Pages source has to be set to *GitHub Actions*.
 
 The Linux build was checked in an Ubuntu 24.04 container with the packages the workflow installs.
 `eframe` is taken without its default features, so its `wayland` and `x11` have to be asked for;
