@@ -1285,34 +1285,120 @@ fn draw_ghost(ui: &egui::Ui, pos: Pos2, size: f32, drag: &DragItem) {
 mod snapshots {
     use super::*;
 
+    fn sample_module(names: &[&str]) -> Module {
+        let mut module = Module::new_song().unwrap();
+        let base = module.blocks[0].clone();
+        module.blocks = names
+            .iter()
+            .map(|name| {
+                let mut block = base.clone();
+                block.name = (*name).to_string();
+                block
+            })
+            .collect();
+        if module.samples.is_empty() {
+            module.samples.push(None);
+        }
+        if module.song.instruments.is_empty() {
+            module.song.instruments.push(rocktamed::mmd::Instrument {
+                volume: 64,
+                ..Default::default()
+            });
+        }
+        module.samples[0] = Some(rocktamed::mmd::Sample {
+            raw_type: 0,
+            stereo: false,
+            data: rocktamed::mmd::SampleData::Pcm8(
+                (0..256).map(|i| (i as i8).wrapping_mul(3)).collect(),
+            ),
+            right: None,
+        });
+        module.instrument_names = vec!["Kick".into()];
+        module
+    }
+
     fn sample_app() -> LiveApp {
+        let dir = std::path::Path::new("target/live-samples");
+        std::fs::create_dir_all(dir).unwrap();
         let mut settings = Settings::default();
-        let module = Module::new_song().unwrap();
         settings.setups[0] = Some("Lorelie.rmed".into());
-        settings.pads[0].assign = Some(Assign::Block { setup: 0, block: 0 });
-        settings.pads[3].assign = Some(Assign::Instrument {
-            setup: 0,
-            slot: 0,
-            note: 25,
-        });
-        settings.pads[4].assign = Some(Assign::LiveSample {
-            path: "/samples/Airhorn.wav".into(),
-            note: 25,
-        });
-        settings.pool.push(PoolEntry {
-            path: "/samples/Airhorn.wav".into(),
-            size: 1200,
-        });
+        settings.setups[1] = Some("Abba Forever.rmed".into());
+        let module = sample_module(&["Intro", "Verse", "Chorus A", "Chorus B", "Break", "Drop"]);
+        let second = sample_module(&["Fill", "Bridge", "Outro"]);
+        let assign = |pad: &mut Pad, assign: Assign, group: u8| {
+            pad.assign = Some(assign);
+            pad.group = group;
+        };
+        assign(
+            &mut settings.pads[0],
+            Assign::Block { setup: 0, block: 0 },
+            0,
+        );
+        assign(
+            &mut settings.pads[1],
+            Assign::Block { setup: 0, block: 1 },
+            1,
+        );
+        assign(
+            &mut settings.pads[2],
+            Assign::Block { setup: 0, block: 2 },
+            2,
+        );
+        assign(
+            &mut settings.pads[3],
+            Assign::Block { setup: 0, block: 3 },
+            2,
+        );
+        assign(
+            &mut settings.pads[4],
+            Assign::Block { setup: 0, block: 4 },
+            3,
+        );
+        assign(
+            &mut settings.pads[5],
+            Assign::Block { setup: 0, block: 5 },
+            3,
+        );
+        assign(
+            &mut settings.pads[6],
+            Assign::Instrument {
+                setup: 0,
+                slot: 0,
+                note: 25,
+            },
+            4,
+        );
+        assign(
+            &mut settings.pads[7],
+            Assign::Block { setup: 1, block: 0 },
+            1,
+        );
+        let live = ["Airhorn", "Vox Oh", "Riser", "Hat 909", "Clap 909", "Crash"];
+        for (i, name) in live.iter().enumerate() {
+            let path = dir.join(format!("{name}.wav"));
+            std::fs::write(&path, b"RIFF").unwrap();
+            let path = path.to_string_lossy().into_owned();
+            assign(
+                &mut settings.pads[8 + i],
+                Assign::LiveSample {
+                    path: path.clone(),
+                    note: 25,
+                },
+                4,
+            );
+            settings.pool.push(PoolEntry { path, size: 4096 });
+        }
         let sources0 = live::source_pads(&module, 0);
+        let sources1 = live::source_pads(&second, 1);
         LiveApp {
             settings,
             settings_path: None,
-            modules: [Some(module), None],
-            sources: [sources0, Vec::new()],
+            modules: [Some(module), Some(second)],
+            sources: [sources0, sources1],
             audio: None,
-            status: "sample pool: 1 sample".into(),
+            status: "sample pool: 6 samples".into(),
             search: String::new(),
-            selected: Some(0),
+            selected: Some(2),
             dragging: None,
             press: None,
             pad_rects: [Rect::ZERO; PADS],
