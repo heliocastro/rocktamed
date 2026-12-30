@@ -447,9 +447,8 @@ impl Block {
 
 /// Audio payload of an instrument slot.
 ///
-/// Synthetic and hybrid instruments are kept as raw bytes for now: they need the synth interpreter,
-/// which is Phase 2 work, and decoding them here would be guessing.
-// ponytail: raw passthrough for synth/hybrid/multi-octave; decode once Phase 2 pins the semantics.
+/// Synthetic and hybrid instruments are kept as the bytes the file holds: the replay interprets
+/// their tables (`docs/src/spec/replay-commands.md`), and the bytes are what round-trips.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SampleData {
     /// Signed 8-bit PCM.
@@ -466,7 +465,7 @@ pub enum SampleData {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sample {
-    /// The raw `type` word from the instrument header, kept for Phase 2 cross-checking.
+    /// The raw `type` word from the instrument header, written back as it was read.
     pub raw_type: i16,
     pub stereo: bool,
     /// The left half of a stereo sample, or the whole of a mono one.

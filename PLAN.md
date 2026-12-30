@@ -157,7 +157,9 @@ cap — live in `rocktamed::limits`, so what happens past a limit is audited in 
 
 - [x] the adapter, across sample formats and channel counts
 - [x] played on a real device — a 4-channel interface at 192 kHz, no stream errors, and audible
-- [ ] heard against the original, through a device; its renders are compared under Phase 3
+- [x] its renders compared against the original under Phase 3
+  ([29](docs/src/re/29-original-verification.md)); it has not been compared by ear through a
+      device, and the render comparison is what stands in for that
 
 #### Offline output
 
@@ -548,7 +550,7 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
    editor records them (`src/bin/edit/record.rs`): the velocity always, the rest while the song plays and is followed.
    A song without events plays as before. Tested on made-up messages, not with a keyboard, as
    there is none here. They are edited one by one in a window of their own (`src/bin/edit/events.rs`),
-   *done 2026-12-27*. Left: a VST3 plugin gets their MIDI 1.0 translation, and
+   *done 2026-12-27*. Left: a VST3 plugin gets the MIDI 1.0 translation of the MIDI 2.0 events, and
    recorded times are to the tick and not corrected for the output's latency.
 
 6. **MOD, and the MED formats before OctaMED.** Asked for with step 1: every older format has to be
@@ -565,37 +567,59 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
 **Settled by the user on 2026-12-27:** older formats are opened and never written. Every save is an `.rmed`.
 `Module::save` stays in the library, for the examples that make test songs for the original's player.
 
-### Phase 9 — live pads: playing a song block by block (for the future, put off 2026-12-27)
+### Phase 9 — live pads: playing a song block by block (under way again 2026-12-30)
 
 Asked for on 2026-12-27: a window of virtual pads, each assigned to a block. Pressing a pad plays its
 block round and round, and pressing another moves to that one, so a song is arranged live. A pad shows
-its block's name.
+its block's name. Put off on 2026-12-27 and taken up again on 2026-12-30.
 
 What is there already: `Player::play_block` loops one block, and the editor's *▶ block* uses it. But
 `Transport::play_block` starts the audio stream again, which cuts the echo and every sounding note, so it
-cannot change blocks in a performance. Keys cross to the audio thread through a lock-free ring, which can
-carry a pad as well.
+cannot change blocks in a performance. Keys cross to the audio thread through a lock-free ring.
+
+**How a pad behaves** (settled 2026-12-30, before step 2, so steps 2–5 can be built to it):
+
+- A pad plays one block, round and round from its first line. Pressing another pad does not cut the
+  playing block: the player moves to the requested block when the current block ends, on the exact
+  sample its last line's last tick ends. Until then the playing block is heard to its end unchanged.
+- The block requested is the **last pad pressed** before the current block ends: a later press replaces
+  an earlier request not yet reached. It crosses from the UI to the audio thread through one atomic
+  rather than the note ring, so there is no full ring to drop a press: the callback takes the latest
+  value once per buffer.
+- Pressing the pad of the block already playing changes nothing: the block loops from its first line
+  anyway.
+- Only one block plays at a time. Pads do not layer. A switch changes the block, its position and the
+  line, and leaves the tempo, the echo, the instruments' state and held notes alone, as a switch of
+  order entries in a song does.
+- A pad is taken only while a block is played (`play_block`); one pressed while the song plays its
+  order is ignored. A pad plays a block, not a single sample.
 
 **Steps, each shippable and checked on its own:**
 
 1. **Block names** — *done 2026-12-27.* They were in the MMD and RMED formats and the editor already. Now the
    specification says what a name may be and what an unnamed block is called (§5.5.5), the reader and
    writer hold to it, and blocks of an `MMD0` song can be named once it is saved as `.rmed`.
-2. **Changing block while playing.** The player is told which block comes next and moves to it when the
-   current one ends, on the exact sample, with the tempo, the echo and the instruments' state left
-   alone. Checked by rendering: blocks A then B by pads give the samples of a song whose order is A, B.
+2. **Changing block while playing.** The player is told which block comes next (`Player::next_block`)
+   and moves to it when the current block ends, on the exact sample, with the tempo, the echo and the
+   instruments' state left alone. Block mode keeps its order as one entry, replaced in place, and the
+   request is a plain field and one `AtomicU32` in `Transport` (latest wins), so neither the request
+   nor its use allocates: a counting-allocator test holds that, beside the render tests.
+   Checked by rendering: blocks A then B by the player give the samples of a song whose order is A, B,
+   and a switch past the block boundary allocates nothing.
 3. **The pads window.** A grid of pads, each with its block's name and number, and marks for the one
    playing and the one waiting. A pad is assigned from the block list. Pressing works with the pointer
-   and from the computer keyboard.
-4. **Pads in the song.** Which block each pad has, in a chunk of its own, not *required* and *copyable*,
-   by block number. It is specified with this step, once step 3 has shown what a pad needs.
+   and from the computer keyboard, and calls `Transport::next_block`.
+4. **Pads in the song.** Which block each pad has, in a chunk of its own, not *required* and *copyable*
+   (§3.4, §3.6 of [RMED](docs/src/spec/rmed-format.md)), by block number. It is specified with this
+   step, once step 3 has shown what a pad needs. A pad naming a block the file does not have is skipped
+   and reported on read, and a writer MUST NOT write one. Adding the chunk is a `minor` version under
+   §8.1.
 5. **Pads from a MIDI controller,** with its notes assigned to pads by pressing them.
 
-**Left for later (2026-12-27):** a pad will play a block or a single sample. How each behaves is to be
-described before step 2: whether a press takes effect at the end of the block, at the next beat or at
-once; what pressing the playing pad does; and whether several blocks may sound together, which needs a
-position in the song for each and a rule for the tracks it may take.
-
+**Left for later (2026-12-30):** pads that play a single sample, and several pads sounding together.
+Neither is in steps 2–5. For those, the questions still to answer are: how a sample pad takes its slot
+and starts or stops; and, for layering, where each block keeps its position in the song, which tracks
+it may take, and what a press does to the block already sounding.
 ### Phase 10 — bundles: a song with all it needs (for the future, the last phase)
 
 Asked for on 2026-12-27: a bundle to distribute, holding a set of files: songs, the SoundFonts they refer to, and
@@ -618,9 +642,26 @@ the song format. A take is found the same way.
 **Not in a bundle:** plugins, which are programs with installers and licences of their own. The bundle lists those the songs need, by name
 and vendor.
 
-**To be described before step 1:** whether the container is an existing one, such as ZIP, or RMED's own chunks; whether one bundle
-holds several songs; how the licence of each font is shown to whoever makes the bundle and whoever
-gets it; and which other kinds of file come first.
+**Open, and blocking step 1 — to be decided before it starts:**
+
+- whether the container is an existing one, such as ZIP, or RMED's own chunks;
+- whether one bundle holds several songs;
+- how the licence of each font is shown to whoever makes the bundle and whoever gets it;
+- and which other kinds of file come first.
+
+**Settled by the plan, so that step 1's specification states them:**
+
+- The bundle's reader follows RMED §7: limits on sizes so a bundle from a stranger cannot exhaust
+  memory or disk, no entry written outside the folder the user picks, nothing written over a file
+  already there, and no entry allowed to follow a symbolic link out of the folder. These are rules in
+  the specification from step 1, not only in the editor's step 3.
+- A song inside a bundle is found by its location ([RMED](docs/src/spec/rmed-format.md) §6): a font
+  path relative to the song is kept in the bundle as it is written, except that making a bundle
+  refuses (or rewrites) a path with `..` that would escape the bundle, and opening one rejects the
+  same. Step 1's specification says which, so the relative lookup in §6.1 stays inside the folder.
+- Step 1 is tested as RMED §5.10 and §1 of Phase 8 are: a bundle round trip; a bundle cut short, with
+  bits flipped, and with sizes that lie, refused and never a panic; an entry that tries to escape the
+  folder; and a missing font reported by name.
 
 ## MIDI 2.0 — done (2026-12-27)
 
@@ -674,7 +715,7 @@ controllers. `cargo run --release --example ump_roundtrip -- <folder>` turns eac
 into MIDI instruments and sends 30 s of its stream there and back: over the 41 modules of `mods/`
 that parse, 29,521 messages — note-ons, controllers, program changes, channel pressure, pitch
 bends — came back as sent, except 11,048 velocity-zero note-ons, back as the note-offs they mean.
-Not yet run over `tracks/`, which is not on this machine.
+Not yet run over `tracks/` (which is on this machine now); it is in the backlog below.
 
 **Step 2, input and output — done (2026-12-27), on macOS.** CoreMIDI says which protocol each endpoint
 takes (`kMIDIPropertyProtocolID`). One that takes MIDI 2.0 is opened through `coremidi`, any other
@@ -765,14 +806,15 @@ module under Xvfb and the tests pass, but for two that open a MIDI port and need
 
 ## Where to pick up
 
-**In before step 2:** per-track mute and solo, playing one block, and the play order shown as a
-strip, and a colour per track from a palette of 64, over the panel's background as the default
-([The editor](docs/src/dev/editor.md)), kept in the song's sidecar, and
-`F12` for a picture of the window. The player takes a mask of silenced tracks and
-mixes them at zero gain rather than skipping them, so they stay in time.
+**In since:** per-track mute and solo (heard at once, not saved), playing one block, the play order
+shown as a strip, a colour per track from a palette of 64 and over the panel's background as the
+default (saved in the `.rmed`), and `F12` for a picture of the window
+([The editor](docs/src/dev/editor.md)). The player takes a mask of silenced tracks and mixes them at
+zero gain rather than skipping them, so they stay in time.
 
-**Phases 1 to 8 are done.** 9 and 10, live pads and bundles, were put off by the user on 2026-12-27. The list below is
-what is open besides them.
+**Phases 1 to 8 are done.** Phase 9, live pads, was put off by the user on 2026-12-27 and taken up
+again on 2026-12-30: step 1, block names, is done. Phase 10, bundles, waits on the questions in its
+section. The list below is what is open besides them.
 
 Ranked.
 
@@ -802,6 +844,23 @@ Ranked.
    modules of their own. MIDI input is in: with `midi-input`, a keyboard plays the
    current instrument in the editor, song running or not ([The editor](docs/src/dev/editor.md)).
    With *rec* on it enters them into the block at the cursor.
+6. **Recorded inside phases called done, still open.** Where each lives is in its phase above:
+   - *Older formats (Phase 8 step 6):* `protracker.rs` has only been tried on songs its tests make —
+     no MOD is in `tracks/`; the six libxmp test modules for `MED2`–`MED4` are not in the repository.
+   - *SoundFonts (Phase 7):* `sfz` and `DLS` import; no `.sf3` test file; whether OxiSynth allocates
+     on the audio thread; Polyphone's velocity-to-cutoff and voice count.
+   - *Plugins (Phases 6–7):* out-of-process hosting; a plugin's view embedded on Linux and Windows;
+     CLAP timers and file descriptors; presets outside a plugin's own window; a restart a plugin
+     asks for.
+   - *MIDI 2.0:* never tested against a real MIDI 2.0 device, only virtual ports; the editor does not
+     set the song's group or *MIDI 1.0 only* yet; CoreMIDI's controllers pass-through beside the
+     translation; the UMP round trip has not been run over `tracks/`; VST3 gets MIDI 2.0 events only
+     as their MIDI 1.0 translation; recorded MIDI 2.0 event times are to the tick and not corrected
+     for the output's latency.
+   - *MIDI ports:* the stream has channels and not ports, so instruments sharing a channel on two
+     outputs are heard by both.
+   - *FM-1 (Phase 7 step 3b):* the take offset is set by hand, not measured; neither the take nor
+     monitoring has been heard through the FM-1 by ear; the input stops at 128 MiB of samples.
 
 ## Test material
 

@@ -9,10 +9,11 @@
 //!     cargo run --features gui,audio,sf2,midi-input --bin rocktamed -- song.med
 //!
 //! A tracker screen is a large grid of monospace cells redrawn every frame, which is what
-//! immediate mode is for. The grid, the block list and the instrument list between them exercise
-//! every part of the parser a human can check by looking; the cursor and the keyboard entry on top
-//! of them make it an editor. `Ctrl+S` saves, by patching the edited cells into the file the
-//! module was read from — see [`rocktamed::mmd::Module::save`] for what that can and cannot do.
+//! immediate mode is for. The grid, the block list and the play order between them exercise every
+//! part of the parser a human can check by looking; the cursor and the keyboard entry on top of
+//! them make it an editor. `Ctrl+S` saves the song as an `.rmed` (`edit/songfile.rs`); the `.med`
+//! formats are never written, though `rocktamed::mmd::Module::save` remains for the examples that
+//! make songs for the original's player.
 //!
 //! `F2` shows the instrument window (`edit/instruments.rs`). A MIDI slot's channel is set there,
 //! and what it plays through: a SoundFont of its own with `sf2`, a plugin of its own with `vst3`.
