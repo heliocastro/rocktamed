@@ -1264,10 +1264,13 @@ impl Player {
     /// the tempo, the echo and the channels' settings stay. Allocates nothing.
     pub fn play_block_from(&mut self, source: u8, block: u16, looping: bool) {
         self.select_source(source);
-        let Some(entry) = self.order.first_mut() else {
+        if self.order.is_empty() {
             return;
-        };
-        *entry = block;
+        }
+        // One block only: the song's own order is dropped for the loop, so a tap that does not
+        // loop stops at the block's end instead of running into the next sequence entry.
+        self.order[0] = block;
+        self.order.truncate(1);
         self.position = 0;
         self.line = 0;
         self.tick = 0;
@@ -1326,8 +1329,9 @@ impl Player {
             if let Some(next) = self.pending.take() {
                 if !self.order.is_empty() {
                     self.select_source(next.source);
-                    if let Some(entry) = self.order.first_mut() {
-                        *entry = next.block;
+                    if !self.order.is_empty() {
+                        self.order[0] = next.block;
+                        self.order.truncate(1);
                         self.position = 0;
                         self.line = 0;
                         if let Some(looping) = next.looping {
@@ -3314,6 +3318,23 @@ pub(crate) mod tests {
         p.render(&mut out);
         assert!(!p.is_stopped());
         assert_eq!(p.playhead().block, Some(0));
+    }
+
+    /// A block played from the live trigger keeps its order to that one block: a tap that does
+    /// not loop stops at the end of the block and never runs into the song's sequence.
+    #[test]
+    fn play_block_from_drops_the_song_order_and_stops_at_the_block_end() {
+        let mut p = audible(44_100);
+        p.order = vec![0, 0, 0];
+        p.play_block_from(0, 0, false);
+        assert_eq!(
+            p.order,
+            [0],
+            "the song's order is not kept for a block loop"
+        );
+        let mut out = vec![0.0f32; 2 * 44_100];
+        p.render(&mut out);
+        assert!(p.is_stopped(), "a tap plays its block once and stops");
     }
 
     /// A block queued from the second module is swapped in at the block end, looping when asked,
