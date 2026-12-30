@@ -10,6 +10,7 @@
 mod audio;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Stroke, StrokeKind};
 use rocktamed::live::{
@@ -76,6 +77,10 @@ struct LiveApp {
     pad_rects: [Rect; PADS],
     /// Data of the pool samples the main grid uses, read again when the engine is rebuilt.
     samples: Vec<(String, Vec<f32>)>,
+    /// Generation of the last pad configuration built for the running engine, and the copies the
+    /// window keeps so the audio thread never frees a bank.
+    config_gen: u64,
+    held: Vec<(u64, Arc<live::Config>)>,
 }
 
 impl LiveApp {
@@ -97,6 +102,8 @@ impl LiveApp {
             press: None,
             pad_rects: [Rect::ZERO; PADS],
             samples: Vec::new(),
+            config_gen: 0,
+            held: Vec::new(),
         };
         for i in 0..SETUPS {
             if let Some(path) = app.settings.setups[i].clone() {
@@ -172,26 +179,31 @@ impl LiveApp {
         }
     }
 
-    /// Read the pool samples the main grid uses, and (re)open the audio output with an engine
-    /// built for the current setups, pads and samples.
-    fn rebuild_audio(&mut self) {
-        self.audio = None;
+    /// Read the pool samples the main grid uses that are not read yet.
+    fn ensure_samples(&mut self) {
         let mut needed: Vec<String> = Vec::new();
         for pad in &self.settings.pads {
             if let Some(Assign::LiveSample { path, .. }) = &pad.assign {
-                if !needed.contains(path) {
+                if !self.samples.iter().any(|(p, _)| p == path) && !needed.contains(path) {
                     needed.push(path.clone());
                 }
             }
         }
-        let mut samples = Vec::new();
         for path in needed {
             match live::read_sample(std::path::Path::new(&path)) {
-                Ok(data) => samples.push((path, data)),
+                Ok(data) => self.samples.push((path, data)),
                 Err(e) => self.status = e,
             }
         }
-        self.samples = samples;
+    }
+
+    /// Read the pool samples the main grid uses, and (re)open the audio output with an engine
+    /// built for the current setups, pads and samples.
+    fn rebuild_audio(&mut self) {
+        self.audio = None;
+        self.ensure_samples();
+        self.held.clear();
+        self.config_gen = 0;
         match audio::start(self.modules.clone(), &self.settings.pads, &self.samples) {
             Ok(playing) => {
                 self.audio = Some(playing);
@@ -203,6 +215,24 @@ impl LiveApp {
                 }
             }
         }
+    }
+
+    /// Build a new pad configuration and hand it to the running engine: a dragged pad, a cleared
+    /// one or a gate toggle takes effect on the next buffer without stopping what plays.
+    fn live_update_pads(&mut self) {
+        self.ensure_samples();
+        let Some(audio) = &self.audio else {
+            return;
+        };
+        self.config_gen += 1;
+        let config = live::build_config(
+            &self.modules,
+            &self.settings.pads,
+            &self.samples,
+            self.config_gen,
+        );
+        audio.send_config(Arc::clone(&config));
+        self.held.push((self.config_gen, config));
     }
 
     /// What a main pad says: title and subtitle, from its assignment and loaded modules.
@@ -287,13 +317,13 @@ impl LiveApp {
         self.settings.pads[pad].assign = Some(assign);
         self.selected = Some(pad);
         self.save();
-        self.rebuild_audio();
+        self.live_update_pads();
     }
 
     fn clear_pad(&mut self, pad: usize) {
         self.settings.pads[pad].assign = None;
         self.save();
-        self.rebuild_audio();
+        self.live_update_pads();
     }
 
     fn load_setup_dialog(&mut self, setup: usize) {
@@ -311,6 +341,13 @@ impl LiveApp {
     fn draw(&mut self, root: &mut egui::Ui) {
         let ctx = root.ctx().clone();
         ctx.set_visuals(egui::Visuals::dark());
+        if let Some(audio) = &self.audio {
+            let active = audio
+                .meters
+                .config_gen
+                .load(std::sync::atomic::Ordering::Relaxed);
+            self.held.retain(|(id, _)| *id >= active);
+        }
         let now = ctx.input(|i| i.time);
 
         // Long press: fills the ring for 400 ms, then loops or queues the block.
@@ -784,7 +821,7 @@ impl LiveApp {
                                             {
                                                 self.settings.pads[index].gate = !gated;
                                                 self.save();
-                                                self.rebuild_audio();
+                                                self.live_update_pads();
                                             }
                                             if ui.button("clear").clicked() {
                                                 self.clear_pad(index);
@@ -1280,6 +1317,8 @@ mod snapshots {
             press: None,
             pad_rects: [Rect::ZERO; PADS],
             samples: Vec::new(),
+            config_gen: 0,
+            held: Vec::new(),
         }
     }
 

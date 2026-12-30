@@ -613,7 +613,6 @@ enum Play {
         block: u16,
     },
     Sample {
-        bank: usize,
         note: i16,
         gate: bool,
         source: u8,
@@ -631,7 +630,6 @@ struct BankSample {
 #[derive(Debug, Clone, Copy)]
 struct Voice {
     active: bool,
-    bank: usize,
     pos: f64,
     step: f64,
     releasing: bool,
@@ -645,7 +643,6 @@ struct Voice {
 impl Voice {
     const SILENT: Voice = Voice {
         active: false,
-        bank: 0,
         pos: 0.0,
         step: 1.0,
         releasing: false,
@@ -657,15 +654,100 @@ impl Voice {
     };
 }
 
+/// The runtime pads and the sample bank of one engine configuration, built off the audio
+/// thread. [`Engine::adopt`] takes a new one without stopping what plays.
+pub struct Config {
+    generation: u64,
+    pads: [Option<Play>; PADS],
+    /// One sample per pad slot, so a voice of another pad keeps its sound when a new
+    /// configuration is adopted.
+    bank: [Option<BankSample>; PADS],
+}
+
+/// Resolve `pads` against the loaded setups and pool samples into a configuration: a pad whose
+/// asset is not loaded is silent. Allocates, so never call it on the audio thread.
+pub fn build_config(
+    setups: &[Option<Module>; SETUPS],
+    pads: &[Pad; PADS],
+    pool: &[(String, Vec<f32>)],
+    generation: u64,
+) -> std::sync::Arc<Config> {
+    let mut bank: [Option<BankSample>; PADS] = std::array::from_fn(|_| None);
+    let mut play: [Option<Play>; PADS] = [None; PADS];
+    for (i, pad) in pads.iter().enumerate() {
+        let Some(assign) = &pad.assign else { continue };
+        match assign {
+            Assign::Block { setup, block } => {
+                let loaded = setups
+                    .get(*setup as usize)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|m| (*block as usize) < m.blocks.len());
+                if loaded {
+                    play[i] = Some(Play::Block {
+                        setup: *setup,
+                        block: *block,
+                    });
+                }
+            }
+            Assign::Instrument { setup, slot, note } => {
+                let sample = setups
+                    .get(*setup as usize)
+                    .and_then(Option::as_ref)
+                    .and_then(|module| {
+                        let sample = module.samples.get(*slot as usize)?.as_ref()?;
+                        let data = pcm_to_f32(&sample.data)?;
+                        let volume = module
+                            .song
+                            .instruments
+                            .get(*slot as usize)
+                            .map(|i| i.volume)
+                            .unwrap_or(64);
+                        Some((data, volume as f32 / 64.0))
+                    });
+                if let Some((data, volume)) = sample {
+                    bank[i] = Some(BankSample {
+                        data,
+                        gain: 0.5 * volume,
+                    });
+                    play[i] = Some(Play::Sample {
+                        note: *note,
+                        gate: pad.gate,
+                        source: *setup,
+                        pad: i as u8,
+                    });
+                }
+            }
+            Assign::LiveSample { path, note } => {
+                if let Some((_, data)) = pool.iter().find(|(p, _)| p == path) {
+                    bank[i] = Some(BankSample {
+                        data: data.clone(),
+                        gain: 0.5,
+                    });
+                    play[i] = Some(Play::Sample {
+                        note: *note,
+                        gate: pad.gate,
+                        source: 2,
+                        pad: i as u8,
+                    });
+                }
+            }
+        }
+    }
+    std::sync::Arc::new(Config {
+        generation,
+        pads: play,
+        bank,
+    })
+}
+
 /// The Live player: one [`Player`] for the blocks of setups A and B, and a small sampler for the
-/// sample and note pads (including the live-only samples). Allocating happens in [`Engine::new`];
-/// [`Engine::render`] and [`Engine::apply`] do not allocate and never block.
+/// sample and note pads (including the live-only samples). Allocating happens in [`Engine::new`]
+/// and [`build_config`]; [`Engine::render`] and [`Engine::apply`] do not allocate and never block.
 pub struct Engine {
     player: Player,
     /// Setup index that the player's module 0 is: 0 when A is loaded, 1 when only B is.
     primary: u8,
-    pads: [Option<Play>; PADS],
-    bank: Vec<BankSample>,
+    config: std::sync::Arc<Config>,
     voices: [Voice; VOICES],
     rate: u32,
     age: u64,
@@ -677,77 +759,32 @@ pub struct Engine {
 
 impl Engine {
     /// Build an engine for `rate`, from the loaded setup modules, the main grid and the pool's
-    /// samples (path and mono `f32`). A pad whose asset is missing is simply silent.
+    /// samples (path and mono `f32`).
     pub fn new(
         rate: u32,
         mut setups: [Option<Module>; SETUPS],
         pads: &[Pad; PADS],
         pool: &[(String, Vec<f32>)],
     ) -> Engine {
+        let config = build_config(&setups, pads, pool, 0);
+        Engine::assemble(rate, &mut setups, config)
+    }
+
+    /// Build an engine from modules and a configuration already built by [`build_config`].
+    pub fn with_config(
+        rate: u32,
+        mut setups: [Option<Module>; SETUPS],
+        config: std::sync::Arc<Config>,
+    ) -> Engine {
+        Engine::assemble(rate, &mut setups, config)
+    }
+
+    fn assemble(
+        rate: u32,
+        setups: &mut [Option<Module>; SETUPS],
+        config: std::sync::Arc<Config>,
+    ) -> Engine {
         let primary = if setups[0].is_some() { 0 } else { 1 };
-        let mut bank = Vec::new();
-        let mut play: [Option<Play>; PADS] = [None; PADS];
-        for (i, pad) in pads.iter().enumerate() {
-            let Some(assign) = &pad.assign else { continue };
-            match assign {
-                Assign::Block { setup, block } => {
-                    let loaded = setups
-                        .get(*setup as usize)
-                        .and_then(Option::as_ref)
-                        .is_some_and(|m| (*block as usize) < m.blocks.len());
-                    if loaded {
-                        play[i] = Some(Play::Block {
-                            setup: *setup,
-                            block: *block,
-                        });
-                    }
-                }
-                Assign::Instrument { setup, slot, note } => {
-                    let sample = setups
-                        .get(*setup as usize)
-                        .and_then(Option::as_ref)
-                        .and_then(|module| {
-                            let sample = module.samples.get(*slot as usize)?.as_ref()?;
-                            let data = pcm_to_f32(&sample.data)?;
-                            let volume = module
-                                .song
-                                .instruments
-                                .get(*slot as usize)
-                                .map(|i| i.volume)
-                                .unwrap_or(64);
-                            Some((data, volume as f32 / 64.0))
-                        });
-                    if let Some((data, volume)) = sample {
-                        bank.push(BankSample {
-                            data,
-                            gain: 0.5 * volume,
-                        });
-                        play[i] = Some(Play::Sample {
-                            bank: bank.len() - 1,
-                            note: *note,
-                            gate: pad.gate,
-                            source: *setup,
-                            pad: i as u8,
-                        });
-                    }
-                }
-                Assign::LiveSample { path, note } => {
-                    if let Some((_, data)) = pool.iter().find(|(p, _)| p == path) {
-                        bank.push(BankSample {
-                            data: data.clone(),
-                            gain: 0.5,
-                        });
-                        play[i] = Some(Play::Sample {
-                            bank: bank.len() - 1,
-                            note: *note,
-                            gate: pad.gate,
-                            source: 2,
-                            pad: i as u8,
-                        });
-                    }
-                }
-            }
-        }
         let primary_module = setups[primary]
             .take()
             .unwrap_or_else(|| Module::new_song().expect("the new-song template parses"));
@@ -765,8 +802,7 @@ impl Engine {
         Engine {
             player,
             primary: primary as u8,
-            pads: play,
-            bank,
+            config,
             voices: [Voice::SILENT; VOICES],
             rate,
             age: 0,
@@ -775,6 +811,18 @@ impl Engine {
             queued_target: None,
             looping: false,
         }
+    }
+
+    /// Take a new configuration, built off the audio thread, without stopping what plays: the
+    /// block keeps running and the pads map to their new assets. The window keeps its copy of
+    /// the old one until [`Engine::generation`] comes back, so no bank is freed here.
+    pub fn adopt(&mut self, config: std::sync::Arc<Config>) {
+        self.config = config;
+    }
+
+    /// The configuration generation adopted now, for the window to release old copies.
+    pub fn generation(&self) -> u64 {
+        self.config.generation
     }
 
     /// The player's source number for setup `setup`.
@@ -807,7 +855,8 @@ impl Engine {
     }
 
     fn block_press(&mut self, pad: u8, looping: bool) {
-        let Some(Play::Block { setup, block }) = self.pads.get(pad as usize).copied().flatten()
+        let Some(Play::Block { setup, block }) =
+            self.config.pads.get(pad as usize).copied().flatten()
         else {
             return;
         };
@@ -828,15 +877,22 @@ impl Engine {
 
     fn down(&mut self, pad: u8) {
         let Some(Play::Sample {
-            bank,
             note,
             gate,
             source,
             pad: pad_index,
-        }) = self.pads.get(pad as usize).copied().flatten()
+        }) = self.config.pads.get(pad as usize).copied().flatten()
         else {
             return;
         };
+        if self
+            .config
+            .bank
+            .get(pad_index as usize)
+            .is_none_or(Option::is_none)
+        {
+            return;
+        }
         let slot = self
             .voices
             .iter()
@@ -852,7 +908,6 @@ impl Engine {
         self.age += 1;
         self.voices[slot] = Voice {
             active: true,
-            bank,
             pos: 0.0,
             step: 2f64.powf((note - 25) as f64 / 12.0),
             releasing: false,
@@ -893,7 +948,12 @@ impl Engine {
             if !voice.active {
                 continue;
             }
-            let Some(sample) = self.bank.get(voice.bank) else {
+            let Some(sample) = self
+                .config
+                .bank
+                .get(voice.pad as usize)
+                .and_then(Option::as_ref)
+            else {
                 voice.active = false;
                 continue;
             };
@@ -935,16 +995,17 @@ impl Engine {
                     self.queued_target = None;
                 } else if let Some(pad) = self.playing {
                     let same = matches!(
-                        self.pads.get(pad as usize).copied().flatten(),
+                        self.config.pads.get(pad as usize).copied().flatten(),
                         Some(Play::Block { setup: s, block: b }) if s == setup && b == block
                     );
                     if !same {
-                        self.playing = self.pads.iter().position(|p| {
+                        self.playing = self.config.pads.iter().position(|p| {
                             matches!(p, Some(Play::Block { setup: s, block: b }) if *s == setup && *b == block)
                         }).map(|i| i as u8);
                     }
                 } else {
                     self.playing = self
+                        .config
                         .pads
                         .iter()
                         .position(|p| {
@@ -987,7 +1048,7 @@ impl Engine {
     pub fn running(&self, setup: u8) -> usize {
         let mut count = 0;
         if let Some(pad) = self.playing {
-            if let Some(play) = self.pads.get(pad as usize).copied().flatten() {
+            if let Some(play) = self.config.pads.get(pad as usize).copied().flatten() {
                 let source = match play {
                     Play::Block { setup, .. } => setup,
                     Play::Sample { source, .. } => source,
@@ -1138,6 +1199,42 @@ mod tests {
         assert_eq!(engine.playing(), None, "the tap stopped at the block end");
         let tail = &out[out.len() - 2048..];
         assert!(tail.iter().all(|s| *s == 0.0), "silence after the block");
+    }
+
+    /// A new configuration adopted while a block loops does not stop it, and its new pads work.
+    #[test]
+    fn adopting_a_config_while_playing_keeps_the_block_going() {
+        let setups = [Some(sounding_module()), None];
+        let mut pads: [Pad; PADS] = std::array::from_fn(|_| Pad::empty(0, None));
+        pads[0].assign = Some(Assign::Block { setup: 0, block: 0 });
+        let mut engine = Engine::new(44_100, setups.clone(), &pads, &[]);
+        engine.apply(Command::Loop(0));
+        let mut out = vec![0.0f32; 2 * 4096];
+        engine.render(&mut out);
+        assert_eq!(engine.playing(), Some(0));
+        assert!(out.iter().any(|s| *s != 0.0));
+
+        let mut pads = pads.clone();
+        pads[1].assign = Some(Assign::LiveSample {
+            path: "hit.wav".into(),
+            note: 25,
+        });
+        let config = build_config(
+            &setups,
+            &pads,
+            &[("hit.wav".to_string(), vec![0.5f32; 512])],
+            1,
+        );
+        engine.adopt(config);
+        assert_eq!(engine.generation(), 1);
+        let mut out = vec![0.0f32; 2 * 4096];
+        engine.render(&mut out);
+        assert_eq!(engine.playing(), Some(0), "the loop kept playing");
+        assert!(out.iter().any(|s| *s != 0.0));
+        engine.apply(Command::Down(1));
+        let mut out = vec![0.0f32; 2 * 64];
+        engine.render(&mut out);
+        assert_eq!(engine.hits(), 1 << 1, "the newly dragged sample pad works");
     }
 
     #[test]

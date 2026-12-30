@@ -5,11 +5,11 @@
 //! The audio output of Rocktamed Live: one cpal stream to the default device, the engine on its
 //! callback, and a lock-free ring for the window's pad presses.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use rocktamed::live::{Command, Engine, Pad, PADS, SETUPS};
+use rocktamed::live::{self, Command, Config, Engine, Pad, PADS, SETUPS};
 use rocktamed::mmd::Module;
 
 /// Commands the window may queue before the audio thread takes them: more than enough for fingers.
@@ -64,13 +64,27 @@ pub struct Meters {
     pub hits: AtomicU32,
     pub running_a: AtomicU32,
     pub running_b: AtomicU32,
+    /// The configuration generation the engine has taken, for the window to drop old copies.
+    pub config_gen: AtomicU64,
 }
 
 /// A running stream: the ring to send presses through and the meters to read.
 pub struct Playing {
     pub ring: Arc<Ring>,
     pub meters: Arc<Meters>,
+    /// A new pad configuration, built by the window, for the callback to take when it gets the
+    /// lock without waiting.
+    inbox: Arc<std::sync::Mutex<Option<Arc<Config>>>>,
     _stream: cpal::Stream,
+}
+
+impl Playing {
+    /// Hand the running engine a new pad configuration: takes effect on the next buffer without
+    /// stopping what plays.
+    pub fn send_config(&self, config: Arc<Config>) {
+        let mut slot = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(config);
+    }
 }
 
 /// Open the default output and set the engine playing on it.
@@ -87,17 +101,25 @@ pub fn start(
         .map_err(|e| format!("no output configuration: {e}"))?;
     let rate = config.sample_rate();
     let channels = config.channels() as usize;
-    let mut engine = Engine::new(rate, modules, pads, samples);
+    let pads_config = live::build_config(&modules, pads, samples, 0);
+    let mut engine = Engine::with_config(rate, modules, pads_config);
     let ring = Ring::new();
     let callback_ring = Arc::clone(&ring);
     let meters = Arc::new(Meters::default());
     let callback_meters = Arc::clone(&meters);
+    let inbox: Arc<std::sync::Mutex<Option<Arc<Config>>>> = Arc::new(std::sync::Mutex::new(None));
+    let callback_inbox = Arc::clone(&inbox);
     let mut scratch = vec![0.0f32; 8192 * 2];
 
     let stream = device
         .build_output_stream(
             config.into(),
             move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                if let Ok(mut slot) = callback_inbox.try_lock() {
+                    if let Some(config) = slot.take() {
+                        engine.adopt(config);
+                    }
+                }
                 while let Some(cmd) = callback_ring.pop() {
                     engine.apply(cmd);
                 }
@@ -142,6 +164,9 @@ pub fn start(
                     &callback_meters.running_b,
                     engine.running(1).min(u32::MAX as usize) as u32,
                 );
+                callback_meters
+                    .config_gen
+                    .store(engine.generation(), Ordering::Relaxed);
             },
             |e| eprintln!("live stream error: {e}"),
             None,
@@ -153,6 +178,7 @@ pub fn start(
     Ok(Playing {
         ring,
         meters,
+        inbox,
         _stream: stream,
     })
 }
