@@ -1123,6 +1123,23 @@ mod tests {
         assert!(out.iter().any(|s| *s != 0.0), "the pressed block sounds");
     }
 
+    /// With a module whose order runs several blocks, a tapped pad plays its block once and
+    /// stops: the sequence never runs.
+    #[test]
+    fn a_tapped_block_does_not_run_the_song_sequence() {
+        let mut module = sounding_module();
+        module.song.sequences[0].blocks = vec![0, 0, 0];
+        let mut pads: [Pad; PADS] = std::array::from_fn(|_| Pad::empty(0, None));
+        pads[0].assign = Some(Assign::Block { setup: 0, block: 0 });
+        let mut engine = Engine::new(44_100, [Some(module), None], &pads, &[]);
+        engine.apply(Command::Tap(0));
+        let mut out = vec![0.0f32; 2 * 30_000];
+        engine.render(&mut out);
+        assert_eq!(engine.playing(), None, "the tap stopped at the block end");
+        let tail = &out[out.len() - 2048..];
+        assert!(tail.iter().all(|s| *s == 0.0), "silence after the block");
+    }
+
     #[test]
     fn a_block_pad_taps_and_queues_and_loops() {
         let mut engine = Engine::new(44_100, [Some(module()), None], &block_pads(), &[]);
