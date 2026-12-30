@@ -50,11 +50,12 @@ goes on: pads from a setup that is no longer needed are unloaded to make room fo
 Pads in the main grid that came from an unloaded setup stay where they are, greyed and silent, until
 a setup is loaded into that slot again (to settle: or they are dropped instead).
 
-**Live samples** are the second addition: *+ sample…* loads a sample file (WAV, AIFF, IFF 8SVX/16SV
-or raw, read by `rocktamed::import` as the editor reads them) into Live alone, never into a module.
-The list shows them as pads to drag into the main grid; they are remembered in Live's settings by
-name, path, size and checksum, so a missing file is reported and its pad stays silent with the
-location kept.
+**Live samples** are the second addition: a **sample pool** scanned from folders the user picks,
+kept locally between runs like a collection library. *+ folder…* adds a folder to scan (recursively,
+for WAV, AIFF/AIFC, IFF 8SVX/16SV by extension), *rescan* looks again, and a search field filters
+the list by name or path. Each entry is a row to drag into a main pad; a missing file is shown as
+such and its pad stays silent. A single sample file can also be added this way; either way samples
+live in Live's settings, never in a module.
 
 ## Live samples and the two setups together
 
@@ -155,6 +156,29 @@ and live-only samples (**Hat 909**, **Airhorn**, **Riser**). On the right:
 
 A pad is being dragged from setup B (outlined pad `Clap`, the ghost over slot P11, *drop here* in
 orange). The main grid is 16 pads; the larger 8×8 form of idea B is the other layout.
+
+## Implemented so far — first approach (2026-12-30)
+
+The initial idea D is built: `rocktamed-live` (binary, `gui,audio`) over `rocktamed::live`
+(model, settings, pool, engine).
+
+- **Main grid** 4×4 with source tags (`A`/`B`/`S`), default 16-key map (Esc/Space stop all),
+  group colours, PLAY / NEXT / LOOP / HIT marks and the hold ring.
+- **Setups A and B** open on the right: *load…* opens any song Rocktamed reads, source pads (blocks
+  and sample instruments) drag into the grid, *unload* and *load…* refuse while any pad of that
+  setup is running or queued.
+- **Sample pool** card with *+ folder…*, *rescan*, search and drag; folders and entries kept in
+  Live's settings (`rocktamed/live` beside the editor's settings file).
+- **Pads**: tap starts or queues a block (NEXT), a long press (400 ms) loops it (LOOP); sample,
+  note and live-sample pads sound at once, gated while held by default with a per-pad *one-shot*
+  toggle in the inspector; hold on a sample does nothing more; Esc/Space stop all.
+- **Not yet** (still open above or in the next steps): MIDI pad learn; the group editor (rename,
+  recolour, add a group, a pad's own colour) — the six starter groups can be assigned only;
+  editing a pad's key; full Amiga-period pitch and MIDI-instrument pads (the sampler plays PCM at
+  `2^((note-25)/12)` around C-3 and leaves MIDI slots silent); pads left in the grid by an
+  unloaded setup stay greyed and silent; changing any pad assignment or loading a setup reopens
+  the audio stream; the audio output adapter lives in the Live binary and is not yet shared with
+  the editor.
 
 ## Settled on 2026-12-30
 

@@ -17,9 +17,10 @@ per-track mute, solo and colour, a sample editor, and offline rendering to WAV, 
 Standard MIDI Files. Songs made in OctaMED open here; what Rocktamed saves is `.rmed`, a format
 of its own — the OctaMED formats are read and never written.
 
-Rocktamed has three programs:
+Rocktamed has four programs:
 
 - **`rocktamed`** — the editor: a tracker with a sample, SoundFont and plugin instrument window.
+- **`rocktamed-live`** — Rocktamed Live, the pad player for playing blocks and samples live ([the design](../dev/live.md)).
 - **`rocktamed-play`** — plays a song through the system's default audio device.
 - **`rocktamed-render`** — writes a song to WAV, FLAC or a Standard MIDI File, with no audio device.
 

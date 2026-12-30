@@ -85,6 +85,11 @@ name = "rocktamed"
 path = "src/bin/edit.rs"
 required-features = ["gui"]
 
+[[bin]]
+name = "rocktamed-live"
+path = "src/bin/live.rs"
+required-features = ["gui", "audio"]
+
 [[example]]
 name = "statetest"
 required-features = ["vst3", "rmed"]

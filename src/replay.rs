@@ -454,6 +454,15 @@ fn period_at(index: usize, finetune: i8) -> u16 {
         .unwrap_or(0)
 }
 
+/// A block asked for to come next, and the module it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pending {
+    source: u8,
+    block: u16,
+    /// Whether the new block loops; `None` keeps the current setting.
+    looping: Option<bool>,
+}
+
 /// Where playback has reached. Cheap to copy, so a UI can read it every frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Playhead {
@@ -703,8 +712,14 @@ pub struct Player {
     jam_next: usize,
     /// Block numbers in playing order.
     order: Vec<u16>,
-    /// The block asked for with [`Player::next_block`], taken when the current one ends.
-    pending_block: Option<u16>,
+    /// A second module, played by blocks whose source is 1: swapped in place at a block end so
+    /// the audio thread never allocates. See [`Player::set_second_module`].
+    alternate: Option<Module>,
+    /// Which module is playing: 0 the one given to [`Player::new`], 1 the second module.
+    source: u8,
+    /// The block asked for to come next, and the module it comes from; taken when the current
+    /// block ends.
+    pending: Option<Pending>,
     /// Playing one block looped ([`Player::play_block`]): the order is one entry that a block
     /// change replaces in place, so nothing on the audio thread allocates.
     block_mode: bool,
@@ -1025,7 +1040,9 @@ impl Player {
             jam_keys: [None; JAM_VOICES],
             jam_next: 0,
             order,
-            pending_block: None,
+            alternate: None,
+            source: 0,
+            pending: None,
             block_mode: false,
             position: 0,
             line: 0,
@@ -1149,7 +1166,7 @@ impl Player {
         };
         self.line = 0;
         self.block_mode = false;
-        self.pending_block = None;
+        self.pending = None;
     }
 
     /// Play `slots` (one bit each, slot 0 is bit 0) through SoundFonts of their own rather than
@@ -1204,7 +1221,7 @@ impl Player {
         self.line = 0;
         self.looping = true;
         self.block_mode = true;
-        self.pending_block = None;
+        self.pending = None;
     }
 
     /// Ask for `block` to play next: when the block now playing ends, on the sample its last
@@ -1216,19 +1233,108 @@ impl Player {
     /// may be called from the audio thread.
     pub fn next_block(&mut self, block: u16) {
         if self.block_mode {
-            self.pending_block = Some(block);
+            self.pending = Some(Pending {
+                source: self.source,
+                block,
+                looping: None,
+            });
         }
+    }
+
+    /// Give the player a second module, played by blocks from source 1. It is kept beside the
+    /// first and swapped in place when a queued block names it; called before playback, where
+    /// allocating is fine.
+    pub fn set_second_module(&mut self, module: Module) {
+        self.alternate = Some(module);
+    }
+
+    /// Which module is loaded now: 0 the one given to [`Player::new`], 1 the second module.
+    pub fn source(&self) -> u8 {
+        self.source
+    }
+
+    /// Whether the block now playing loops at its end.
+    pub fn block_looping(&self) -> bool {
+        self.looping
+    }
+
+    /// Play `block` from module `source` at once, from its first line: `looping` true for a pad
+    /// held to loop, false for a tap that plays it once. Swaps the second module in when `source`
+    /// names it; the song's voices stop there, since their samples belong to the old module, and
+    /// the tempo, the echo and the channels' settings stay. Allocates nothing.
+    pub fn play_block_from(&mut self, source: u8, block: u16, looping: bool) {
+        self.select_source(source);
+        let Some(entry) = self.order.first_mut() else {
+            return;
+        };
+        *entry = block;
+        self.position = 0;
+        self.line = 0;
+        self.tick = 0;
+        self.advance = Advance::Continue;
+        self.line_delay = 0;
+        self.loop_line = 0;
+        self.loop_count = 0;
+        self.frames_left = 0.0;
+        self.stopped = false;
+        self.looping = looping;
+        self.block_mode = true;
+        self.pending = None;
+        self.line_events = (0, 0..0, 0);
+    }
+
+    /// Ask for `block` from module `source` to play when the block now playing ends, on the
+    /// exact sample, with `looping` as its loop setting. A later request replaces one not yet
+    /// taken. Ignored unless a block is being played; allocates nothing.
+    pub fn queue_block_from(&mut self, source: u8, block: u16, looping: bool) {
+        if self.block_mode {
+            self.pending = Some(Pending {
+                source,
+                block,
+                looping: Some(looping),
+            });
+        }
+    }
+
+    /// Make `source` the loaded module, swapping the second module in place when needed. The
+    /// song's voices stop, as their samples belong to the module that went; tempo, echo and the
+    /// channels' settings stay.
+    fn select_source(&mut self, source: u8) {
+        if source == self.source || source > 1 || self.alternate.is_none() {
+            return;
+        }
+        let mut other = self.alternate.take().expect("checked above");
+        std::mem::swap(&mut self.module, &mut other);
+        self.alternate = Some(other);
+        self.source = source;
+        let tracks = (self.module.song.num_tracks.max(4) as usize).min(self.channels.len());
+        self.song_tracks = tracks;
+        self.mix_volume = MixVolume::of(&self.module.song);
+        self.mix_pan = MixPan::of(&self.module.song);
+        for channel in &mut self.channels {
+            channel.playing = false;
+            channel.hold_left = None;
+            channel.midi_held = 0;
+            channel.font_held = None;
+        }
+        self.jam_keys = [None; JAM_VOICES];
     }
 
     /// Past the last entry of the order: the block asked for next, or round again, or stop.
     fn off_the_end(&mut self) {
         if self.block_mode {
-            if let Some(next) = self.pending_block.take() {
-                if let Some(entry) = self.order.first_mut() {
-                    *entry = next;
-                    self.position = 0;
-                    self.line = 0;
-                    return;
+            if let Some(next) = self.pending.take() {
+                if !self.order.is_empty() {
+                    self.select_source(next.source);
+                    if let Some(entry) = self.order.first_mut() {
+                        *entry = next.block;
+                        self.position = 0;
+                        self.line = 0;
+                        if let Some(looping) = next.looping {
+                            self.looping = looping;
+                        }
+                        return;
+                    }
                 }
             }
         }
@@ -1247,6 +1353,7 @@ impl Player {
     /// MIDI keyboard with no song running.
     pub fn stop(&mut self) {
         self.stopped = true;
+        self.pending = None;
         self.line_events = (0, 0..0, 0);
         self.midi_out.append(&mut self.midi_queue);
         for track in 0..self.channels.len() {
@@ -3207,6 +3314,33 @@ pub(crate) mod tests {
         p.render(&mut out);
         assert!(!p.is_stopped());
         assert_eq!(p.playhead().block, Some(0));
+    }
+
+    /// A block queued from the second module is swapped in at the block end, looping when asked,
+    /// and nothing on the way allocates.
+    #[test]
+    fn a_second_module_plays_a_queued_block() {
+        let a = two_blocks();
+        let b = two_blocks();
+        let mut p = Player::new(a, 44_100);
+        p.set_second_module(b);
+        p.play_block_from(0, 0, false);
+        assert_eq!(p.source(), 0);
+        let mut out = vec![0.0f32; 2];
+        let (_, allocations) = alloc_probe::count(|| {
+            p.queue_block_from(1, 0, true);
+            let mut frames = 0;
+            while p.source() == 0 {
+                assert!(frames < 200_000, "never switched to the second module");
+                p.render(&mut out);
+                frames += 1;
+            }
+        });
+        assert_eq!(allocations, 0, "the switch allocated {allocations} times");
+        assert_eq!(p.source(), 1);
+        assert_eq!(p.playhead().block, Some(0));
+        assert!(p.block_looping());
+        assert!(!p.is_stopped());
     }
 
     /// Asking for a block and moving to it allocate nothing: the request is one field and the

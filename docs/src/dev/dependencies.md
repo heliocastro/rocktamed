@@ -14,7 +14,7 @@ tools of the build itself, and the licence of each, are in the table of the
 
 | Crate | Feature | Licence | What it is for |
 |---|---|---|---|
-| `cpal` | `audio` | Apache-2.0 | Audio output: the editor's playback and `rocktamed-play`. |
+| `cpal` | `audio` | Apache-2.0 | Audio output: the editor's playback, `rocktamed-play` and Rocktamed Live (`rocktamed-live`). |
 | `flacenc` | `flac` | Apache-2.0 | FLAC output from `rocktamed-render`; WAV needs no crate. |
 | `eframe` / `egui` on `wgpu` | `gui` | MIT/Apache-2.0 | The editor's window and widgets, on Wayland and X11 under Linux. |
 | `rfd` | `gui` | MIT | The native file dialogs: open, save, load a sample or a font. |
