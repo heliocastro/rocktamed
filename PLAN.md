@@ -561,32 +561,38 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
 **Settled by the user on 2026-12-27:** older formats are opened and never written. Every save is an `.rmed`.
 `Module::save` stays in the library, for the examples that make test songs for the original's player.
 
-### Phase 9 — live pads: playing a song block by block (under way again 2026-12-30)
+### Phase 9 — Rocktamed Live: the pad player (under way again 2026-12-30)
 
 Asked for on 2026-12-27: a window of virtual pads, each assigned to a block. Pressing a pad plays its
 block round and round, and pressing another moves to that one, so a song is arranged live. A pad shows
-its block's name. Put off on 2026-12-27 and taken up again on 2026-12-30.
+its block's name. Put off on 2026-12-27, taken up again on 2026-12-30 as **Rocktamed Live**, an
+independent pad player: its own player and module, pads that hold a block or a sample/instrument
+note, coloured by named groups, driven by pointer, touch, the computer keyboard or a MIDI pad grid
+(a Launchpad X). The design and three drawn layout ideas are in
+[Rocktamed Live](docs/src/dev/live.md); the RMED format is not touched for now.
 
-What is there already: `Player::play_block` loops one block, and the editor's *▶ block* uses it. But
-`Transport::play_block` starts the audio stream again, which cuts the echo and every sounding note, so it
-cannot change blocks in a performance. Keys cross to the audio thread through a lock-free ring.
+What is there already: `Player::play_block` loops one block, and the editor's *▶ block* uses it;
+`Player::next_block` moves to a requested block when that one ends (step 2 below).
+`Transport::play_block` starts the audio stream again, which cuts the echo and every sounding note,
+so it cannot change blocks in a performance. Keys cross to the audio thread through a lock-free ring.
 
-**How a pad behaves** (settled 2026-12-30, before step 2, so steps 2–5 can be built to it):
+**How a pad behaves** (settled 2026-12-30, before the steps, so they can be built to it):
 
-- A pad plays one block, round and round from its first line. Pressing another pad does not cut the
-  playing block: the player moves to the requested block when the current block ends, on the exact
-  sample its last line's last tick ends. Until then the playing block is heard to its end unchanged.
-- The block requested is the **last pad pressed** before the current block ends: a later press replaces
-  an earlier request not yet reached. It crosses from the UI to the audio thread through one atomic
-  rather than the note ring, so there is no full ring to drop a press: the callback takes the latest
-  value once per buffer.
-- Pressing the pad of the block already playing changes nothing: the block loops from its first line
-  anyway.
-- Only one block plays at a time. Pads do not layer. A switch changes the block, its position and the
-  line, and leaves the tempo, the echo, the instruments' state and held notes alone, as a switch of
-  order entries in a song does.
-- A pad is taken only while a block is played (`play_block`); one pressed while the song plays its
-  order is ignored. A pad plays a block, not a single sample.
+- A tap on a block pad starts that block if nothing plays, or queues it as **NEXT** when a block is
+  playing: the player moves to it when the current block ends, on the exact sample its last line's
+  last tick ends. The latest pad pressed before the end is the one that plays next.
+- A **long press** on a block pad fills a ring on the pad, then plays the block in a loop; the pad
+  keeps a loop mark while it loops. Pressing the pad of the block already playing changes nothing.
+- Sample and note pads play **at once and mixed**, any time, not waiting for a block boundary; they
+  are one-shot or gated by the press (to settle before the player step).
+- **Esc** and **Space** always stop all audio — Live and the tracker's song — wherever the focus
+  is; neither can be bound to a pad.
+- Only one block plays at a time. Pads do not layer blocks. A switch changes the block, its position
+  and the line, and leaves the tempo, the echo, the instruments' state and held notes alone.
+- Pads are coloured by **group**, each group with a name and a palette colour from the editor's 64;
+  groups can be renamed and recoloured, and a pad may take its own colour.
+- Bindings: pointer/touch, one computer key per pad (Esc and Space reserved), and a MIDI pad grid
+  learned by pressing a pad on the controller. Pads are stored in the editor's settings for now.
 
 **Steps, each shippable and checked on its own:**
 
@@ -602,20 +608,20 @@ cannot change blocks in a performance. Keys cross to the audio thread through a 
    `the_last_block_pressed_before_the_end_wins`, `a_next_block_is_ignored_while_a_song_order_plays`,
    `a_block_switch_allocates_nothing` and `the_last_pad_pressed_reaches_the_audio_thread` cover the
    rest.
-3. **The pads window.** A grid of pads, each with its block's name and number, and marks for the one
-   playing and the one waiting. A pad is assigned from the block list. Pressing works with the pointer
-   and from the computer keyboard, and calls `Transport::next_block`.
-4. **Pads in the song.** Which block each pad has, in a chunk of its own, not *required* and *copyable*
-   (§3.4, §3.6 of [RMED](docs/src/spec/rmed-format.md)), by block number. It is specified with this
-   step, once step 3 has shown what a pad needs. A pad naming a block the file does not have is skipped
-   and reported on read, and a writer MUST NOT write one. Adding the chunk is a `minor` version under
-   §8.1.
-5. **Pads from a MIDI controller,** with its notes assigned to pads by pressing them.
-
-**Left for later (2026-12-30):** pads that play a single sample, and several pads sounding together.
-Neither is in steps 2–5. For those, the questions still to answer are: how a sample pad takes its slot
-and starts or stops; and, for layering, where each block keeps its position in the song, which tracks
-it may take, and what a press does to the block already sounding.
+3. **The pad model and its settings** — pads (block, sample or note), groups with name and colour,
+   bindings; parsed and written in the editor's settings, unknown lines skipped; a pad naming a
+   block that is not there is reported, not fatal.
+4. **The Live player** — an independent `Player` in the audio callback: block pads use
+   `play_block`/`next_block`, sample and note pads sound at once, stop-all silences Live and the
+   tracker, and none of it allocates. Checked by rendering.
+5. **The Live screen** — the pad grid (ideas A and B of [live.md](docs/src/dev/live.md)), states
+   (PLAY / NEXT / LOOP / HIT, the hold ring), the pad inspector and the groups/colour editor;
+   snapshot pictures beside the existing ones.
+6. **Inputs** — computer keys with Esc and Space reserved, pointer and touch release, and MIDI pad
+   learn on a virtual port.
+7. **Later, not yet:** pads saved in an RMED chunk (non-required, copyable), controller light
+   feedback, and whether Live is its own binary rather than a screen of the editor — the questions
+   at the end of [live.md](docs/src/dev/live.md).
 ### Phase 10 — bundles: a song with all it needs (for the future, the last phase)
 
 Asked for on 2026-12-27: a bundle to distribute, holding a set of files: songs, the SoundFonts they refer to, and
@@ -803,7 +809,7 @@ module under Xvfb and the tests pass, but for two that open a MIDI port and need
 - [x] Phase 6 — external instruments
 - [x] Phase 7 — instrument window
 - [x] Phase 8 — RMED, a song format of our own
-- [ ] Phase 9 — live pads (steps 1–2 in)
+- [ ] Phase 9 — Rocktamed Live, the pad player (steps 1–2 in; design and mockups ready)
 - [ ] Phase 10 — bundles: a song with all it needs (for the future, the last phase)
 
 ## Where to pick up
@@ -815,7 +821,9 @@ default (saved in the `.rmed`), and `F12` for a picture of the window
 zero gain rather than skipping them, so they stay in time.
 
 **Phases 1 to 8 are done.** Phase 9, live pads, was put off by the user on 2026-12-27 and taken up
-again on 2026-12-30: steps 1 and 2, block names and changing block while playing, are done. Phase 10, bundles, waits on the questions in its
+again on 2026-12-30 as Rocktamed Live: steps 1 and 2, block names and changing block while playing,
+are done, and its design and three drawn layout ideas are in
+[Rocktamed Live](docs/src/dev/live.md); the next step is the pad model. Phase 10, bundles, waits on the questions in its
 section. The list below is what is open besides them.
 
 Ranked.

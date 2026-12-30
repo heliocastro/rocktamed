@@ -96,3 +96,7 @@ required-features = ["rmed"]
 [[example]]
 name = "fonts"
 required-features = ["sf2"]
+
+[[example]]
+name = "padmock"
+required-features = ["snapshot"]
