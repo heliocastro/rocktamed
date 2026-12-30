@@ -640,7 +640,9 @@ so it cannot change blocks in a performance. Keys cross to the audio thread thro
    main grid (kept greyed until reloaded for now); cross-setup hand-off keeping tempo and echo as
    the player does it today; full Amiga-period pitch and MIDI-instrument pads (the first engine
    sampler plays PCM at 2^((note-25)/12) around C-3 and leaves MIDI slots silent); sharing one
-   audio adapter with the editor; and the questions left open in
+   audio adapter with the editor (pad assignment, clearing and gate changes already reach the
+   running engine as a new configuration on the next buffer, without stopping playback); and the
+   questions left open in
    [live.md](docs/src/dev/live.md).
 6. **Later, not yet:** pads saved in an RMED chunk (non-required, copyable); controller light
    feedback; fullscreen touchscreen; loading a module by drag and drop.
