@@ -6,7 +6,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Introduction
 
-Rocktamed is a reimplementation of **OctaMED SoundStudio** (Amiga, RBF Software, 1996–1997) in Rust.
+Rocktamed started as a port of **OctaMED SoundStudio** (Amiga, RBF Software, 1996–1997) and evolved
+into software of its own that still speaks OctaMED: the replay follows the original's semantics and the
+OctaMED module formats are read, so an old song sounds as it did, while the editor and everything
+around it are new.
 
 This book is in four parts:
 
