@@ -755,11 +755,13 @@ impl Engine {
         if let Some(second) = setups[1 - primary].take() {
             player.set_second_module(second);
         }
-        // Keep a block entry to replace in place: a module always has one, but make sure.
+        // A loaded module stays silent until a pad is pressed: keep an order entry for
+        // `play_block_from` to replace in place, then stop the player so its own sequence never
+        // runs by itself.
         if player.playhead().block.is_none() {
             player.play_block(0);
-            player.stop();
         }
+        player.stop();
         Engine {
             player,
             primary: primary as u8,
@@ -1087,6 +1089,38 @@ mod tests {
         pads[0].assign = Some(Assign::Block { setup: 0, block: 0 });
         pads[1].assign = Some(Assign::Block { setup: 0, block: 0 });
         pads
+    }
+
+    fn sounding_module() -> Module {
+        let mut module = module();
+        module.blocks[0].notes[0] = crate::mmd::Note {
+            note: 25,
+            instrument: 1,
+            command: 0,
+            data: 0,
+        };
+        if let Some(Some(sample)) = module.samples.get_mut(0) {
+            if let crate::mmd::SampleData::Pcm8(ref mut data) = sample.data {
+                *data = (0..256).map(|i| (i as i8).wrapping_mul(3)).collect();
+            }
+        }
+        module
+    }
+
+    /// Loading a module must not start its song or any track by itself; only a pad press does.
+    #[test]
+    fn a_loaded_module_is_silent_until_a_pad_is_pressed() {
+        let mut pads: [Pad; PADS] = std::array::from_fn(|_| Pad::empty(0, None));
+        pads[0].assign = Some(Assign::Block { setup: 0, block: 0 });
+        let mut engine = Engine::new(44_100, [Some(sounding_module()), None], &pads, &[]);
+        let mut out = vec![0.0f32; 2 * 4096];
+        engine.render(&mut out);
+        assert_eq!(engine.playing(), None, "the loaded module played by itself");
+        assert!(out.iter().all(|s| *s == 0.0), "silent before any press");
+        engine.apply(Command::Tap(0));
+        engine.render(&mut out);
+        assert_eq!(engine.playing(), Some(0));
+        assert!(out.iter().any(|s| *s != 0.0), "the pressed block sounds");
     }
 
     #[test]

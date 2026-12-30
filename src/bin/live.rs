@@ -1059,10 +1059,23 @@ fn draw_pad(
         (0.14, 0.5, 1.2)
     };
     if active || looping {
+        // A breathing glow around the pad that is playing, so it reads at a glance.
+        let t = ui.ctx().input(|i| i.time) as f32;
+        let breath = 0.72 + 0.28 * (t * 3.2).sin();
+        let c = rgb(color);
+        let alpha = |v: f32| (v * breath).clamp(0.0, 255.0) as u8;
+        p.rect_filled(
+            rect.expand(8.0),
+            r + 8.0,
+            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha(46.0)),
+        );
         p.rect_stroke(
-            rect.expand(3.0),
-            r + 3.0,
-            Stroke::new(2.5, tint(BG, color, 0.35)),
+            rect.expand(4.0),
+            r + 4.0,
+            Stroke::new(
+                2.5,
+                Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha(175.0)),
+            ),
             StrokeKind::Outside,
         );
     }
