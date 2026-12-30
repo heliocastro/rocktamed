@@ -75,6 +75,8 @@ pub struct Playing {
     /// A new pad configuration, built by the window, for the callback to take when it gets the
     /// lock without waiting.
     inbox: Arc<std::sync::Mutex<Option<Arc<Config>>>>,
+    /// The master tempo in BPM, read by the callback each buffer; 0 leaves the module's own.
+    tempo: Arc<AtomicU32>,
     _stream: cpal::Stream,
 }
 
@@ -85,6 +87,11 @@ impl Playing {
         let mut slot = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
         *slot = Some(config);
     }
+
+    /// Set the master tempo in BPM: takes effect on the next buffer, without stopping what plays.
+    pub fn set_bpm(&self, bpm: u16) {
+        self.tempo.store(u32::from(bpm), Ordering::Relaxed);
+    }
 }
 
 /// Open the default output and set the engine playing on it.
@@ -92,6 +99,7 @@ pub fn start(
     modules: [Option<Module>; SETUPS],
     pads: &[Pad; PADS],
     samples: &[(String, Vec<f32>)],
+    bpm: Option<u16>,
 ) -> Result<Playing, String> {
     let device = cpal::default_host()
         .default_output_device()
@@ -103,6 +111,12 @@ pub fn start(
     let channels = config.channels() as usize;
     let pads_config = live::build_config(&modules, pads, samples, 0);
     let mut engine = Engine::with_config(rate, modules, pads_config);
+    if let Some(bpm) = bpm {
+        engine.set_bpm(bpm);
+    }
+    let tempo = Arc::new(AtomicU32::new(bpm.map(u32::from).unwrap_or(0)));
+    let callback_tempo = Arc::clone(&tempo);
+    let mut applied_bpm = bpm.map(u32::from).unwrap_or(0);
     let ring = Ring::new();
     let callback_ring = Arc::clone(&ring);
     let meters = Arc::new(Meters::default());
@@ -115,6 +129,13 @@ pub fn start(
         .build_output_stream(
             config.into(),
             move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                let wanted = callback_tempo.load(Ordering::Relaxed);
+                if wanted != applied_bpm {
+                    if wanted != 0 {
+                        engine.set_bpm(wanted.min(u16::MAX as u32) as u16);
+                    }
+                    applied_bpm = wanted;
+                }
                 if let Ok(mut slot) = callback_inbox.try_lock() {
                     if let Some(config) = slot.take() {
                         engine.adopt(config);
@@ -179,6 +200,7 @@ pub fn start(
         ring,
         meters,
         inbox,
+        tempo,
         _stream: stream,
     })
 }

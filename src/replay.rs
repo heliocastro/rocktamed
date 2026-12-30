@@ -1236,6 +1236,43 @@ impl Player {
         (track_volume * song.master_volume as u32) >> 4
     }
 
+    /// Set the tempo to `bpm` beats a minute, converted to the value the module's mode uses:
+    /// the BPM itself when the song is in BPM mode, the CIA tempo with four lines to a beat
+    /// otherwise, or the nearest fixed tempo in the speed-table and mixing-overflow ranges.
+    pub fn set_bpm(&mut self, bpm: u16) {
+        let bpm = bpm.max(1) as f64;
+        let flags2 = self.module.song.flags2;
+        let tempo = if flags2 & 0x20 != 0 {
+            bpm.round().clamp(1.0, u16::MAX as f64) as u16
+        } else {
+            let ticks_per_line = self.module.song.tempo2.max(1) as f64;
+            let ticks_per_second = bpm / 60.0 * ticks_per_line * 4.0;
+            let raw = ticks_per_second * CIA_TEMPO_DIVISOR / CIA_HZ;
+            if flags2 & 0x80 != 0 {
+                if raw <= 7.5 {
+                    7
+                } else {
+                    raw.round().clamp(8.0, u16::MAX as f64) as u16
+                }
+            } else if raw <= 10.5 {
+                let mut best = 1u16;
+                let mut closest = f64::INFINITY;
+                for t in 1..=10u16 {
+                    let rate = CIA_HZ / SPEED_LATCHES[t as usize - 1] as f64;
+                    let diff = (rate - ticks_per_second).abs();
+                    if diff < closest {
+                        closest = diff;
+                        best = t;
+                    }
+                }
+                best
+            } else {
+                raw.round().clamp(1.0, u16::MAX as f64) as u16
+            }
+        };
+        self.set_tempo(tempo);
+    }
+
     /// Play one block over and over instead of the song's order, from its first line.
     pub fn play_block(&mut self, block: u16) {
         self.order = vec![block];
@@ -3340,6 +3377,28 @@ pub(crate) mod tests {
         p.render(&mut out);
         assert!(!p.is_stopped());
         assert_eq!(p.playhead().block, Some(0));
+    }
+
+    /// Adjusting the BPM changes the tick rate: in BPM mode directly, and in the older CIA mode
+    /// through the divisor, so doubling the BPM halves the frames a tick takes.
+    #[test]
+    fn set_bpm_changes_the_tick_rate() {
+        let mut p = Player::new(
+            Module::new_song().expect("the new-song template parses"),
+            44_100,
+        );
+        let slow = p.frames_per_tick;
+        p.set_bpm(250);
+        assert!((p.frames_per_tick - slow / 2.0).abs() < 1e-6, "BPM mode");
+        let mut old = Player::new(Module::parse(&synthetic_mmd0()).expect("parse"), 44_100);
+        let before = old.frames_per_tick;
+        old.set_bpm(250);
+        let ratio = before / old.frames_per_tick;
+        assert!(
+            (ratio - 250.0 / f64::from(bpm(&Module::parse(&synthetic_mmd0()).unwrap()))).abs()
+                < 0.05,
+            "{ratio}"
+        );
     }
 
     /// The starting tempo of a song in beats per minute: the header's number in BPM mode, and

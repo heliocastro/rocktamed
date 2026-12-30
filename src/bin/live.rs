@@ -136,7 +136,7 @@ impl LiveApp {
         match rocktamed::load::song(&bytes) {
             Ok(song) => {
                 if self.bpm.is_none() {
-                    self.bpm = Some(rocktamed::replay::bpm(&song.module));
+                    self.bpm = Some(rocktamed::replay::bpm(&song.module).round());
                 }
                 self.sources[setup] = live::source_pads(&song.module, setup as u8);
                 self.modules[setup] = Some(song.module);
@@ -210,7 +210,13 @@ impl LiveApp {
         self.ensure_samples();
         self.held.clear();
         self.config_gen = 0;
-        match audio::start(self.modules.clone(), &self.settings.pads, &self.samples) {
+        let bpm = self.bpm.map(|b| b.round().clamp(20.0, 400.0) as u16);
+        match audio::start(
+            self.modules.clone(),
+            &self.settings.pads,
+            &self.samples,
+            bpm,
+        ) {
             Ok(playing) => {
                 self.audio = Some(playing);
             }
@@ -332,6 +338,19 @@ impl LiveApp {
         self.live_update_pads();
     }
 
+    /// Change the master tempo, which the running engine takes on its next buffer without
+    /// stopping what plays.
+    fn adjust_bpm(&mut self, delta: f32) {
+        let Some(current) = self.bpm else {
+            return;
+        };
+        let next = (current + delta).clamp(20.0, 400.0);
+        self.bpm = Some(next);
+        if let Some(audio) = &self.audio {
+            audio.set_bpm(next.round() as u16);
+        }
+    }
+
     /// Clear every pad except one left playing on loop, so the loop goes on while the rest of
     /// the grid empties.
     fn clear_all_pads(&mut self) {
@@ -415,6 +434,19 @@ impl LiveApp {
                     }
                     continue;
                 }
+                let step = match key {
+                    egui::Key::ArrowUp => Some(1.0),
+                    egui::Key::ArrowDown => Some(-1.0),
+                    egui::Key::ArrowRight => Some(5.0),
+                    egui::Key::ArrowLeft => Some(-5.0),
+                    _ => None,
+                };
+                if let Some(step) = step {
+                    if pressed {
+                        self.adjust_bpm(step);
+                    }
+                    continue;
+                }
                 let name = key.name();
                 let mut chars = name.chars();
                 let (Some(ch), None) = (chars.next(), chars.next()) else {
@@ -478,17 +510,8 @@ impl LiveApp {
             )
         });
         let (playing, queued, looping, hits) = playing.unwrap_or((0, 0, false, 0));
-        let playing_bpm = playing
-            .checked_sub(1)
-            .and_then(|pad| self.settings.pads[pad as usize].assign.as_ref())
-            .and_then(|assign| match assign {
-                Assign::Block { setup, .. } | Assign::Instrument { setup, .. } => self.modules
-                    [*setup as usize]
-                    .as_ref()
-                    .map(rocktamed::replay::bpm),
-                Assign::LiveSample { .. } => None,
-            });
-        let shown_bpm = playing_bpm.or(self.bpm);
+        let shown_bpm = self.bpm;
+        let mut bpm_drag = 0.0f32;
 
         let mut top = Vec::new();
         let mut clear_all = false;
@@ -505,12 +528,31 @@ impl LiveApp {
                     ui.label(RichText::new("LIVE").size(13.0).strong().color(ACCENT));
                     if let Some(bpm) = shown_bpm {
                         ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(format!("{bpm:.0} BPM"))
-                                .monospace()
-                                .size(12.0)
-                                .color(ACCENT),
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(78.0, 24.0),
+                            egui::Sense::click_and_drag(),
                         );
+                        let p = ui.painter();
+                        p.rect_filled(rect, 6.0, tint(CARD, [232, 117, 48], 0.25));
+                        p.rect_stroke(
+                            rect,
+                            6.0,
+                            Stroke::new(1.0, tint(LINE, [232, 117, 48], 0.9)),
+                            StrokeKind::Inside,
+                        );
+                        p.text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            format!("{bpm:.0} BPM"),
+                            FontId::monospace(12.0),
+                            TEXT,
+                        );
+                        let resp = resp
+                            .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+                            .on_hover_text("drag up or down, or use ↑ ↓ (±1) and ← → (±5)");
+                        if resp.dragged() {
+                            bpm_drag -= resp.drag_delta().y * 0.5;
+                        }
                     }
                     ui.add_space(10.0);
                     let status = if let Some(pad) = playing.checked_sub(1) {
@@ -569,6 +611,9 @@ impl LiveApp {
         for cmd in top {
             self.press = None;
             self.push(cmd);
+        }
+        if bpm_drag != 0.0 {
+            self.adjust_bpm(bpm_drag);
         }
         if clear_all {
             self.clear_all_pads();

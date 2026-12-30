@@ -823,6 +823,11 @@ impl Engine {
         }
     }
 
+    /// Set the tempo of the block playing, and of the blocks to come, in beats a minute.
+    pub fn set_bpm(&mut self, bpm: u16) {
+        self.player.set_bpm(bpm);
+    }
+
     /// Take a new configuration, built off the audio thread, without stopping what plays: the
     /// block keeps running and the pads map to their new assets. The window keeps its copy of
     /// the old one until [`Engine::generation`] comes back, so no bank is freed here.
