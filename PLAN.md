@@ -185,10 +185,22 @@ large grid of monospace cells redrawn every frame, which is exactly immediate mo
 tables and file dialogs come for free and it is portable without per-platform work.
 
 Rejected: `blade` (Zed's graphics layer) — it is a GPU abstraction, not a widget toolkit, so it
-leaves the entire UI to be written by hand for no benefit at this scale. Rejected: `gpui` — not a
-general-purpose library. Bare `wgpu` stays open as an option only if a pixel-exact reproduction of
-the original 640×256 planar screen is wanted, in which case the UI is software-rendered into one
-texture.
+leaves the entire UI to be written by hand for no benefit at this scale. Bare `wgpu` stays open as
+an option only if a pixel-exact reproduction of the original 640×256 planar screen is wanted, in
+which case the UI is software-rendered into one texture.
+
+**Re-checked 2026-12-30: keep `egui`, do not move to `gpui`.** GPUI left the Zed repository for
+[its own](https://github.com/zed-industries/gpui) on 2026-12-09, Apache-2.0, released 0.3 on
+crates.io, and targets macOS, Linux, Windows, the web and (experimentally) iOS. It is a real
+general-purpose option now, so the earlier "not a general-purpose library" no longer holds. The
+decision stands because what it would buy is not what this editor needs: the grid already draws
+only the visible rows (`show_rows`) and holds its frame budget, and the heavy work is audio on
+another thread. Moving would rewrite the tracker, the instrument window and the events window with
+about 340 `egui` call sites — custom painting (grid, waveform), keyboard handling taken ahead of
+widgets, the `egui_kittest` snapshot tests, the screenshot and the close request handling — weeks
+of work with high regression risk, for a toolkit at 0.3 without a snapshot harness, whose
+strengths are Zed-scale text shaping and web targets, neither of which a tracker needs. Revisit if
+the editor comes to need web/WASM, text at Zed's scale, or `egui` stops being maintained.
 
 ```
 cargo run --features gui --bin rocktamed -- song.med
