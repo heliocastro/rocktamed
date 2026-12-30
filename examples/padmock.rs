@@ -1293,6 +1293,294 @@ fn idea_c(ui: &mut egui::Ui) {
         });
 }
 
+/// A deck tab for the DJ A/B top bar.
+fn deck_tab(ui: &mut egui::Ui, deck: &str, module: &str, active: bool) {
+    let color = if active {
+        [166, 140, 82]
+    } else {
+        [92, 112, 150]
+    };
+    let fill = if active {
+        tint(CARD, color, 0.32)
+    } else {
+        PANEL
+    };
+    let stroke = if active {
+        Stroke::new(1.6, rgb(color))
+    } else {
+        Stroke::new(1.0, LINE)
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(deck)
+                        .monospace()
+                        .strong()
+                        .size(13.0)
+                        .color(if active { TEXT } else { DIM }),
+                );
+                ui.label(
+                    RichText::new(module)
+                        .size(12.0)
+                        .color(if active { TEXT } else { DIM }),
+                );
+                if active {
+                    ui.label(RichText::new("ACTIVE").size(9.5).strong().color(rgb(color)));
+                }
+            });
+        });
+}
+
+/// Idea D: DJ A/B — two loaded modules, each with its own pads and keys, one active at a time.
+fn idea_d(ui: &mut egui::Ui) {
+    egui::Panel::top("d-top")
+        .resizable(false)
+        .frame(
+            egui::Frame::new()
+                .fill(PANEL)
+                .inner_margin(egui::Margin::symmetric(18, 12)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("ROCKTAMED").size(13.0).strong().color(DIM));
+                ui.label(RichText::new("LIVE").size(13.0).strong().color(ACCENT));
+                ui.add_space(10.0);
+                deck_tab(ui, "A", "Lorelie.rmed", true);
+                deck_tab(ui, "B", "Abba Forever.rmed", false);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Button::new(
+                            RichText::new("STOP ALL   Esc / Space")
+                                .size(11.5)
+                                .strong()
+                                .color(TEXT),
+                        )
+                        .fill(Color32::from_rgb(112, 44, 42))
+                        .stroke(Stroke::new(1.0, Color32::from_rgb(214, 108, 98)))
+                        .corner_radius(8.0),
+                    );
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::Button::new(RichText::new("learn pad…").size(11.5).color(TEXT))
+                            .fill(CARD)
+                            .stroke(Stroke::new(1.0, LINE))
+                            .corner_radius(8.0),
+                    );
+                    ui.add_space(6.0);
+                    chip(ui, "Launchpad X", [92, 112, 150]);
+                });
+            });
+        });
+
+    egui::Panel::right("d-side")
+        .resizable(false)
+        .exact_size(344.0)
+        .frame(
+            egui::Frame::new()
+                .fill(PANEL)
+                .inner_margin(egui::Margin::same(16)),
+        )
+        .show(ui, |ui| {
+            ui.label(RichText::new("Deck B — inactive").size(14.0).strong().color(TEXT));
+            ui.label(RichText::new("Abba Forever.rmed · 31 blocks").size(11.0).color(DIM));
+            ui.add_space(6.0);
+            let (area, _) = ui.allocate_exact_size(vec2(296.0, 296.0), egui::Sense::hover());
+            let gap = 6.0;
+            let cell = (area.width() - gap * 3.0) / 4.0;
+            let ghost = [
+                ("Intro", 0),
+                ("Verse", 1),
+                ("Chorus", 2),
+                ("Break", 3),
+                ("Kick", 4),
+                ("Snare", 4),
+                ("Hat", 4),
+                ("Clap", 4),
+                ("Bass", 5),
+                ("Lead", 5),
+                ("Pluck", 5),
+                ("Pad", 5),
+                ("", 0),
+                ("", 0),
+                ("", 0),
+                ("", 0),
+            ];
+            for (i, (label, group)) in ghost.iter().enumerate() {
+                let col = (i % 4) as f32;
+                let row = (i / 4) as f32;
+                let rect = Rect::from_min_size(
+                    pos2(area.left() + col * (cell + gap), area.top() + row * (cell + gap)),
+                    vec2(cell, cell),
+                );
+                let pad = if label.is_empty() {
+                    Pad::empty("")
+                } else {
+                    Pad::block("", label, "", *group, State::Idle, None)
+                };
+                draw_pad(ui, rect, &pad, false, false);
+            }
+            ui.painter().rect_filled(
+                area.expand(6.0),
+                8.0,
+                Color32::from_rgba_unmultiplied(15, 17, 21, 150),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Button::new(RichText::new("activate deck B").size(11.5).color(TEXT))
+                        .fill(tint(CARD, [166, 140, 82], 0.25))
+                        .stroke(Stroke::new(1.0, tint(LINE, [166, 140, 82], 0.95)))
+                        .corner_radius(7.0),
+                );
+                ui.add(
+                    egui::Button::new(RichText::new("remove").size(11.5).color(TEXT))
+                        .fill(CARD)
+                        .stroke(Stroke::new(1.0, LINE))
+                        .corner_radius(7.0),
+                );
+                ui.add(
+                    egui::Button::new(RichText::new("load…").size(11.5).color(TEXT))
+                        .fill(CARD)
+                        .stroke(Stroke::new(1.0, LINE))
+                        .corner_radius(7.0),
+                );
+            });
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Deck B has its own pads and key bindings. Switch to it and its pads are live.\n\nDeck A is active: it cannot be removed or loaded over — switch to the other deck first.",
+                    )
+                    .size(11.0)
+                    .color(DIM),
+                )
+                .wrap(),
+            );
+        });
+
+    egui::CentralPanel::no_frame()
+        .frame(
+            egui::Frame::new()
+                .fill(BG)
+                .inner_margin(egui::Margin::same(22)),
+        )
+        .show(ui, |ui| {
+            let pads = [
+                Pad::block("P01", "Intro", "#00 · 32 lines", 0, State::Idle, Some("1")),
+                Pad::block(
+                    "P02",
+                    "Intro B",
+                    "#01 · 32 lines",
+                    0,
+                    State::Idle,
+                    Some("2"),
+                ),
+                Pad::block(
+                    "P03",
+                    "Verse",
+                    "#02 · 32 lines",
+                    1,
+                    State::Playing,
+                    Some("3"),
+                ),
+                Pad::block(
+                    "P04",
+                    "Verse Fill",
+                    "#03 · 32 lines",
+                    1,
+                    State::Idle,
+                    Some("4"),
+                ),
+                Pad::block(
+                    "P05",
+                    "Chorus A",
+                    "#04 · 32 lines",
+                    2,
+                    State::Looping,
+                    Some("Q"),
+                ),
+                Pad::block(
+                    "P06",
+                    "Chorus B",
+                    "#05 · 32 lines",
+                    2,
+                    State::Queued,
+                    Some("W"),
+                ),
+                Pad::block("P07", "Break", "#06 · 32 lines", 3, State::Idle, Some("E")),
+                Pad::block("P08", "Drop", "#07 · 32 lines", 3, State::Idle, Some("R")),
+                Pad::sample(
+                    "P09",
+                    "Kick",
+                    "C-3 · instr 01",
+                    State::Idle,
+                    Some("A"),
+                    Some(36),
+                ),
+                Pad::sample(
+                    "P10",
+                    "Snare",
+                    "D-3 · instr 02",
+                    State::Idle,
+                    Some("S"),
+                    Some(37),
+                ),
+                Pad::sample(
+                    "P11",
+                    "Clap",
+                    "D#3 · instr 03",
+                    State::Idle,
+                    Some("D"),
+                    Some(38),
+                ),
+                Pad::sample(
+                    "P12",
+                    "Hat",
+                    "F#3 · instr 04",
+                    State::Idle,
+                    Some("F"),
+                    Some(39),
+                ),
+                Pad::note("P13", "Bass", "C-2 · MIDI ch 2", "Z"),
+                Pad::note("P14", "Lead", "Piano · sf2", "X"),
+                Pad::sample(
+                    "P15",
+                    "Riser",
+                    "sample · 8 bars",
+                    State::Idle,
+                    Some("C"),
+                    None,
+                ),
+                Pad::block("P16", "Outro", "#08 · 32 lines", 0, State::Idle, Some("V")),
+            ];
+            let area = ui.max_rect();
+            let columns = 4;
+            let rows = 4;
+            let gap = 16.0;
+            let w = (area.width() - gap * (columns as f32 - 1.0)) / columns as f32;
+            let h = (area.height() - gap * (rows as f32 - 1.0)) / rows as f32;
+            let size = w.min(h);
+            let grid_w = size * columns as f32 + gap * (columns as f32 - 1.0);
+            let grid_h = size * rows as f32 + gap * (rows as f32 - 1.0);
+            let left = area.left() + (area.width() - grid_w) / 2.0;
+            let top = area.top() + (area.height() - grid_h) / 2.0;
+            for (i, pad) in pads.iter().enumerate() {
+                let col = (i % columns) as f32;
+                let row = (i / columns) as f32;
+                let rect = Rect::from_min_size(
+                    pos2(left + col * (size + gap), top + row * (size + gap)),
+                    vec2(size, size),
+                );
+                draw_pad(ui, rect, pad, i == 4, true);
+            }
+        });
+}
+
 fn save(name: &str, size: [f32; 2], mut draw: impl FnMut(&mut egui::Ui) + 'static) {
     let mut harness = egui_kittest::Harness::builder()
         .with_size(vec2(size[0], size[1]))
@@ -1312,4 +1600,5 @@ fn main() {
     save("idea-a-touch-4x4", [1160.0, 780.0], idea_a);
     save("idea-b-launchpad-8x8", [1200.0, 820.0], idea_b);
     save("idea-c-press-states", [1160.0, 640.0], idea_c);
+    save("idea-d-decks-ab", [1200.0, 780.0], idea_d);
 }

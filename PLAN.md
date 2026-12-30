@@ -566,9 +566,10 @@ The format is in [RMED song format](docs/src/spec/rmed-format.md) and the reason
 Asked for on 2026-12-27: a window of virtual pads, each assigned to a block. Pressing a pad plays its
 block round and round, and pressing another moves to that one, so a song is arranged live. A pad shows
 its block's name. Put off on 2026-12-27, taken up again on 2026-12-30 as **Rocktamed Live**, an
-independent pad player: its own player and module, pads that hold a block or a sample/instrument
-note, coloured by named groups, driven by pointer, touch, the computer keyboard or a MIDI pad grid
-(a Launchpad X). The design and three drawn layout ideas are in
+independent pad player — its own binary `rocktamed-live`, for live playing and not editing: its
+own player and module, pads that hold a block or a sample/instrument note, coloured by named
+groups, driven by pointer, touch, the computer keyboard or a MIDI pad grid (a Launchpad X), and
+decks **A and B** for a jam across two modules. The design and four drawn layout ideas are in
 [Rocktamed Live](docs/src/dev/live.md); the RMED format is not touched for now.
 
 What is there already: `Player::play_block` loops one block, and the editor's *▶ block* uses it;
@@ -583,16 +584,20 @@ so it cannot change blocks in a performance. Keys cross to the audio thread thro
   last tick ends. The latest pad pressed before the end is the one that plays next.
 - A **long press** on a block pad fills a ring on the pad, then plays the block in a loop; the pad
   keeps a loop mark while it loops. Pressing the pad of the block already playing changes nothing.
-- Sample and note pads play **at once and mixed**, any time, not waiting for a block boundary; they
-  are one-shot or gated by the press (to settle before the player step).
-- **Esc** and **Space** always stop all audio — Live and the tracker's song — wherever the focus
-  is; neither can be bound to a pad.
+- Sample and note pads play **at once and mixed**, any time, not waiting for a block boundary. A
+  sample pad is **gated by default** (sounds while held, stops on release) with a per-pad option
+  for **one-shot** (plays to its end); a long press on a sample pad does nothing more.
+- **Esc** and **Space** always stop all audio, wherever the focus is; neither can be bound to a pad.
 - Only one block plays at a time. Pads do not layer blocks. A switch changes the block, its position
   and the line, and leaves the tempo, the echo, the instruments' state and held notes alone.
 - Pads are coloured by **group**, each group with a name and a palette colour from the editor's 64;
   groups can be renamed and recoloured, and a pad may take its own colour.
 - Bindings: pointer/touch, one computer key per pad (Esc and Space reserved), and a MIDI pad grid
-  learned by pressing a pad on the controller. Pads are stored in the editor's settings for now.
+  learned by pressing a pad on the controller. Pads are stored in Live's settings for now.
+- **DJ A/B**: two loaded modules as decks A and B, each with its own pads, groups, keys and MIDI
+  bindings. One deck is active at a time; the inactive one can be loaded, replaced or removed, and
+  the **active one cannot be removed or loaded over** — switch to the other deck first. Switching
+  stops the outgoing deck's sound (to settle).
 
 **Steps, each shippable and checked on its own:**
 
@@ -608,20 +613,24 @@ so it cannot change blocks in a performance. Keys cross to the audio thread thro
    `the_last_block_pressed_before_the_end_wins`, `a_next_block_is_ignored_while_a_song_order_plays`,
    `a_block_switch_allocates_nothing` and `the_last_pad_pressed_reaches_the_audio_thread` cover the
    rest.
-3. **The pad model and its settings** — pads (block, sample or note), groups with name and colour,
-   bindings; parsed and written in the editor's settings, unknown lines skipped; a pad naming a
-   block that is not there is reported, not fatal.
-4. **The Live player** — an independent `Player` in the audio callback: block pads use
-   `play_block`/`next_block`, sample and note pads sound at once, stop-all silences Live and the
-   tracker, and none of it allocates. Checked by rendering.
-5. **The Live screen** — the pad grid (ideas A and B of [live.md](docs/src/dev/live.md)), states
-   (PLAY / NEXT / LOOP / HIT, the hold ring), the pad inspector and the groups/colour editor;
-   snapshot pictures beside the existing ones.
-6. **Inputs** — computer keys with Esc and Space reserved, pointer and touch release, and MIDI pad
-   learn on a virtual port.
-7. **Later, not yet:** pads saved in an RMED chunk (non-required, copyable), controller light
-   feedback, and whether Live is its own binary rather than a screen of the editor — the questions
-   at the end of [live.md](docs/src/dev/live.md).
+3. **The audio adapter moves to the library** — the cpal stream, sample-format conversion and
+   output pick move out of the editor binary's `transport.rs` behind the `audio` feature, so
+   `rocktamed` and `rocktamed-live` share them; the editor behaves as before.
+4. **The pad model and its settings** — decks A and B, pads (block, sample or note, gated or
+   one-shot), groups with name and colour, key and MIDI-pad bindings; parsed and written in Live's
+   settings keyed by module path, unknown lines skipped; a pad naming a block that is not there is
+   reported, not fatal; the active deck refuses to be removed or loaded over.
+5. **The Live player** — an independent `Player` per deck in the callback: block pads use
+   `play_block`/`next_block`, sample and note pads sound at once (gate and one-shot), one deck at a
+   time, stop-all silences everything, and none of it allocates. Checked by rendering.
+6. **The Live screen**, in its own `rocktamed-live` binary — deck tabs, the pad grid (ideas A and
+   B of [live.md](docs/src/dev/live.md)), states (PLAY / NEXT / LOOP / HIT, the hold ring), the
+   pad inspector and the groups/colour editor; snapshot pictures beside the editor's.
+7. **Inputs** — computer keys per deck with Esc and Space reserved, pointer and touch release,
+   MIDI pad learn on a virtual port, and switching decks (idea D).
+8. **Later, not yet:** pads saved in an RMED chunk (non-required, copyable); controller light
+   feedback; the questions left open in [live.md](docs/src/dev/live.md).
+
 ### Phase 10 — bundles: a song with all it needs (for the future, the last phase)
 
 Asked for on 2026-12-27: a bundle to distribute, holding a set of files: songs, the SoundFonts they refer to, and
