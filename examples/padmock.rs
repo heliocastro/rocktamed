@@ -97,9 +97,15 @@ struct Pad {
     key: Option<&'static str>,
     midi: Option<u8>,
     assigned: bool,
+    tag: Option<&'static str>,
 }
 
 impl Pad {
+    fn tagged(mut self, tag: &'static str) -> Self {
+        self.tag = Some(tag);
+        self
+    }
+
     fn empty(num: &'static str) -> Self {
         Pad {
             num,
@@ -111,6 +117,7 @@ impl Pad {
             key: None,
             midi: None,
             assigned: false,
+            tag: None,
         }
     }
 
@@ -132,6 +139,7 @@ impl Pad {
             key,
             midi: None,
             assigned: true,
+            tag: None,
         }
     }
 
@@ -154,6 +162,7 @@ impl Pad {
             key,
             midi,
             assigned: true,
+            tag: None,
         }
     }
 
@@ -168,7 +177,16 @@ impl Pad {
             key: Some(key),
             midi: None,
             assigned: true,
+            tag: None,
         }
+    }
+}
+
+fn tag_color(tag: &str) -> [u8; 3] {
+    match tag {
+        "A" => [82, 136, 142],
+        "B" => [134, 104, 146],
+        _ => [104, 140, 110],
     }
 }
 
@@ -402,6 +420,27 @@ fn draw_pad(ui: &egui::Ui, rect: Rect, pad: &Pad, selected: bool, big: bool) {
         FontId::monospace(number_size),
         DIM,
     );
+    if big {
+        if let Some(tag) = pad.tag {
+            let tc = tag_color(tag);
+            let at = pos2(rect.left() + 42.0, rect.top() + 7.0);
+            let r = Rect::from_min_size(at, vec2(18.0, 15.0));
+            p.rect_filled(r, 4.0, tint(CARD, tc, 0.45));
+            p.rect_stroke(
+                r,
+                4.0,
+                Stroke::new(1.0, tint(LINE, tc, 0.9)),
+                StrokeKind::Inside,
+            );
+            p.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                tag,
+                FontId::monospace(9.5),
+                TEXT,
+            );
+        }
+    }
 
     let key_top = pos2(
         rect.right() - if big { 12.0 } else { 6.0 },
@@ -1293,50 +1332,96 @@ fn idea_c(ui: &mut egui::Ui) {
         });
 }
 
-/// A deck tab for the DJ A/B top bar.
-fn deck_tab(ui: &mut egui::Ui, deck: &str, module: &str, active: bool) {
-    let color = if active {
-        [166, 140, 82]
-    } else {
-        [92, 112, 150]
-    };
-    let fill = if active {
-        tint(CARD, color, 0.32)
-    } else {
-        PANEL
-    };
-    let stroke = if active {
-        Stroke::new(1.6, rgb(color))
-    } else {
-        Stroke::new(1.0, LINE)
-    };
+/// A source setup panel on the right: its module, its pads to drag from, and its unload button.
+#[allow(clippy::too_many_arguments)]
+fn setup_card(
+    ui: &mut egui::Ui,
+    title: &str,
+    module: &str,
+    running: usize,
+    pads: &[Pad],
+    dragging: bool,
+) {
     egui::Frame::new()
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(10, 6))
+        .fill(CARD)
+        .stroke(Stroke::new(
+            1.0,
+            if dragging {
+                tint(LINE, [232, 117, 48], 0.95)
+            } else {
+                LINE
+            },
+        ))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(deck)
-                        .monospace()
-                        .strong()
-                        .size(13.0)
-                        .color(if active { TEXT } else { DIM }),
+                ui.label(RichText::new(title).size(12.5).strong().color(TEXT));
+                ui.label(RichText::new(module).size(11.0).color(DIM));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if running > 0 {
+                        ui.label(
+                            RichText::new(format!("{running} running"))
+                                .size(10.5)
+                                .color(tint(TEXT, [232, 117, 48], 0.6)),
+                        );
+                    } else {
+                        ui.label(RichText::new("idle").size(10.5).color(DIM));
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            let (area, _) = ui.allocate_exact_size(vec2(296.0, 132.0), egui::Sense::hover());
+            // 8 source pads in 4 x 2.
+            let gap = 5.0;
+            let cell = (area.width() - gap * 3.0) / 4.0;
+            let cell = cell.min((area.height() - gap) / 2.0);
+            for (i, pad) in pads.iter().take(8).enumerate() {
+                let col = (i % 4) as f32;
+                let row = (i / 4) as f32;
+                let rect = Rect::from_min_size(
+                    pos2(
+                        area.left() + col * (cell + gap),
+                        area.top() + row * (cell + gap),
+                    ),
+                    vec2(cell, cell),
                 );
-                ui.label(
-                    RichText::new(module)
-                        .size(12.0)
-                        .color(if active { TEXT } else { DIM }),
+                draw_pad(ui, rect, pad, dragging && i == 1, false);
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let unload = ui.add_enabled(
+                    running == 0,
+                    egui::Button::new(RichText::new("unload").size(11.0).color(TEXT))
+                        .fill(PANEL)
+                        .stroke(Stroke::new(1.0, LINE))
+                        .corner_radius(6.0),
                 );
-                if active {
-                    ui.label(RichText::new("ACTIVE").size(9.5).strong().color(rgb(color)));
+                if running > 0 {
+                    unload.on_hover_text("its pads are running: stop them first");
                 }
+                ui.add_enabled(
+                    running == 0,
+                    egui::Button::new(RichText::new("load…").size(11.0).color(TEXT))
+                        .fill(PANEL)
+                        .stroke(Stroke::new(1.0, LINE))
+                        .corner_radius(6.0),
+                );
+                ui.label(
+                    RichText::new(if running > 0 {
+                        "drag out, then unload"
+                    } else {
+                        "drag a pad into the main grid"
+                    })
+                    .size(10.0)
+                    .color(DIM),
+                );
             });
         });
 }
 
-/// Idea D: DJ A/B — two loaded modules, each with its own pads and keys, one active at a time.
+/// Idea D: two setups open on the right, their pads dragged into the main grid; live-only
+/// samples beside them; a setup can be unloaded only when none of its pads is running.
 fn idea_d(ui: &mut egui::Ui) {
     egui::Panel::top("d-top")
         .resizable(false)
@@ -1346,217 +1431,174 @@ fn idea_d(ui: &mut egui::Ui) {
                 .inner_margin(egui::Margin::symmetric(18, 12)),
         )
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("ROCKTAMED").size(13.0).strong().color(DIM));
-                ui.label(RichText::new("LIVE").size(13.0).strong().color(ACCENT));
-                ui.add_space(10.0);
-                deck_tab(ui, "A", "Lorelie.rmed", true);
-                deck_tab(ui, "B", "Abba Forever.rmed", false);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::Button::new(
-                            RichText::new("STOP ALL   Esc / Space")
-                                .size(11.5)
-                                .strong()
-                                .color(TEXT),
-                        )
-                        .fill(Color32::from_rgb(112, 44, 42))
-                        .stroke(Stroke::new(1.0, Color32::from_rgb(214, 108, 98)))
-                        .corner_radius(8.0),
-                    );
-                    ui.add_space(8.0);
-                    ui.add(
-                        egui::Button::new(RichText::new("learn pad…").size(11.5).color(TEXT))
-                            .fill(CARD)
-                            .stroke(Stroke::new(1.0, LINE))
-                            .corner_radius(8.0),
-                    );
-                    ui.add_space(6.0);
-                    chip(ui, "Launchpad X", [92, 112, 150]);
-                });
-            });
+            header(
+                ui,
+                "Lorelie.rmed",
+                "playing  Chorus A (A)  ·  loop  ·  Clap (B) hit",
+            )
         });
 
     egui::Panel::right("d-side")
         .resizable(false)
-        .exact_size(344.0)
+        .exact_size(392.0)
         .frame(
             egui::Frame::new()
                 .fill(PANEL)
-                .inner_margin(egui::Margin::same(16)),
+                .inner_margin(egui::Margin::same(14)),
         )
         .show(ui, |ui| {
-            ui.label(RichText::new("Deck B — inactive").size(14.0).strong().color(TEXT));
-            ui.label(RichText::new("Abba Forever.rmed · 31 blocks").size(11.0).color(DIM));
-            ui.add_space(6.0);
-            let (area, _) = ui.allocate_exact_size(vec2(296.0, 296.0), egui::Sense::hover());
-            let gap = 6.0;
-            let cell = (area.width() - gap * 3.0) / 4.0;
-            let ghost = [
-                ("Intro", 0),
-                ("Verse", 1),
-                ("Chorus", 2),
-                ("Break", 3),
-                ("Kick", 4),
-                ("Snare", 4),
-                ("Hat", 4),
-                ("Clap", 4),
-                ("Bass", 5),
-                ("Lead", 5),
-                ("Pluck", 5),
-                ("Pad", 5),
-                ("", 0),
-                ("", 0),
-                ("", 0),
-                ("", 0),
-            ];
-            for (i, (label, group)) in ghost.iter().enumerate() {
-                let col = (i % 4) as f32;
-                let row = (i / 4) as f32;
-                let rect = Rect::from_min_size(
-                    pos2(area.left() + col * (cell + gap), area.top() + row * (cell + gap)),
-                    vec2(cell, cell),
-                );
-                let pad = if label.is_empty() {
-                    Pad::empty("")
-                } else {
-                    Pad::block("", label, "", *group, State::Idle, None)
-                };
-                draw_pad(ui, rect, &pad, false, false);
-            }
-            ui.painter().rect_filled(
-                area.expand(6.0),
-                8.0,
-                Color32::from_rgba_unmultiplied(15, 17, 21, 150),
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::Button::new(RichText::new("activate deck B").size(11.5).color(TEXT))
-                        .fill(tint(CARD, [166, 140, 82], 0.25))
-                        .stroke(Stroke::new(1.0, tint(LINE, [166, 140, 82], 0.95)))
-                        .corner_radius(7.0),
-                );
-                ui.add(
-                    egui::Button::new(RichText::new("remove").size(11.5).color(TEXT))
+            let width = ui.available_width();
+            egui::ScrollArea::vertical()
+                .max_width(width)
+                .show(ui, |ui| {
+                    ui.set_max_width(width);
+                    let setup_a = [
+                        Pad::block("", "Intro", "#00", 0, State::Idle, None),
+                        Pad::block("", "Verse", "#02", 1, State::Idle, None),
+                        Pad::block("", "Chorus A", "#04", 2, State::Idle, None),
+                        Pad::block("", "Break", "#06", 3, State::Idle, None),
+                        Pad::sample("", "Kick", "C-3", State::Idle, None, None),
+                        Pad::sample("", "Snare", "D-3", State::Idle, None, None),
+                        Pad::sample("", "Hat", "F#3", State::Idle, None, None),
+                        Pad::note("", "Bass", "C-2", ""),
+                    ];
+                    let setup_b = [
+                        Pad::block("", "Fill", "#11", 1, State::Idle, None),
+                        Pad::sample("", "Clap", "D#3", State::Looping, None, None),
+                        Pad::sample("", "Rim", "E-3", State::Idle, None, None),
+                        Pad::sample("", "Vox Oh", "slot 04", State::Idle, None, None),
+                        Pad::block("", "Drop 2", "#13", 3, State::Idle, None),
+                        Pad::note("", "Lead", "sf2", ""),
+                        Pad::note("", "Pluck", "sf2", ""),
+                        Pad::block("", "Outro", "#14", 0, State::Idle, None),
+                    ];
+                    let live_samples = [
+                        Pad::sample("", "Airhorn", "wav", State::Idle, None, None),
+                        Pad::sample("", "Vox Ah", "wav", State::Idle, None, None),
+                        Pad::sample("", "Riser", "wav", State::Idle, None, None),
+                        Pad::sample("", "Hat 909", "wav", State::Idle, None, None),
+                        Pad::sample("", "Clap 909", "wav", State::Idle, None, None),
+                        Pad::sample("", "Crash", "wav", State::Idle, None, None),
+                        Pad::sample("", "Sub drop", "wav", State::Idle, None, None),
+                        Pad::sample("", "Scratch", "wav", State::Idle, None, None),
+                    ];
+                    setup_card(ui, "Setup A", "Lorelie.rmed", 0, &setup_a, false);
+                    ui.add_space(8.0);
+                    setup_card(ui, "Setup B", "Abba Forever.rmed", 1, &setup_b, true);
+                    ui.add_space(8.0);
+                    egui::Frame::new()
                         .fill(CARD)
                         .stroke(Stroke::new(1.0, LINE))
-                        .corner_radius(7.0),
-                );
-                ui.add(
-                    egui::Button::new(RichText::new("load…").size(11.5).color(TEXT))
-                        .fill(CARD)
-                        .stroke(Stroke::new(1.0, LINE))
-                        .corner_radius(7.0),
-                );
-            });
-            ui.add_space(8.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "Deck B has its own pads and key bindings. Switch to it and its pads are live.\n\nDeck A is active: it cannot be removed or loaded over — switch to the other deck first.",
-                    )
-                    .size(11.0)
-                    .color(DIM),
-                )
-                .wrap(),
-            );
+                        .corner_radius(10.0)
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Live samples")
+                                        .size(12.5)
+                                        .strong()
+                                        .color(TEXT),
+                                );
+                                ui.label(RichText::new("not in any module").size(11.0).color(DIM));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Button::new(
+                                                RichText::new("+ sample…").size(11.0).color(TEXT),
+                                            )
+                                            .fill(PANEL)
+                                            .stroke(Stroke::new(1.0, LINE))
+                                            .corner_radius(6.0),
+                                        );
+                                    },
+                                );
+                            });
+                            ui.add_space(6.0);
+                            let (area, _) =
+                                ui.allocate_exact_size(vec2(296.0, 132.0), egui::Sense::hover());
+                            let gap = 5.0;
+                            let cell = (area.width() - gap * 3.0) / 4.0;
+                            let cell = cell.min((area.height() - gap) / 2.0);
+                            for (i, pad) in live_samples.iter().enumerate() {
+                                let col = (i % 4) as f32;
+                                let row = (i / 4) as f32;
+                                let rect = Rect::from_min_size(
+                                    pos2(
+                                        area.left() + col * (cell + gap),
+                                        area.top() + row * (cell + gap),
+                                    ),
+                                    vec2(cell, cell),
+                                );
+                                draw_pad(ui, rect, pad, false, false);
+                            }
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("kept in Live's settings, not in the song")
+                                    .size(10.0)
+                                    .color(DIM),
+                            );
+                        });
+                });
         });
 
     egui::CentralPanel::no_frame()
         .frame(
             egui::Frame::new()
                 .fill(BG)
-                .inner_margin(egui::Margin::same(22)),
+                .inner_margin(egui::Margin::same(20)),
         )
         .show(ui, |ui| {
             let pads = [
-                Pad::block("P01", "Intro", "#00 · 32 lines", 0, State::Idle, Some("1")),
-                Pad::block(
-                    "P02",
-                    "Intro B",
-                    "#01 · 32 lines",
-                    0,
-                    State::Idle,
-                    Some("2"),
-                ),
+                Pad::block("P01", "Intro", "#00 · 32 lines", 0, State::Idle, Some("1")).tagged("A"),
+                Pad::block("P02", "Verse", "#02 · 32 lines", 1, State::Idle, Some("2")).tagged("A"),
                 Pad::block(
                     "P03",
-                    "Verse",
-                    "#02 · 32 lines",
-                    1,
-                    State::Playing,
-                    Some("3"),
-                ),
-                Pad::block(
-                    "P04",
-                    "Verse Fill",
-                    "#03 · 32 lines",
-                    1,
-                    State::Idle,
-                    Some("4"),
-                ),
-                Pad::block(
-                    "P05",
                     "Chorus A",
                     "#04 · 32 lines",
                     2,
                     State::Looping,
-                    Some("Q"),
-                ),
+                    Some("3"),
+                )
+                .tagged("A"),
                 Pad::block(
-                    "P06",
+                    "P04",
                     "Chorus B",
                     "#05 · 32 lines",
                     2,
                     State::Queued,
-                    Some("W"),
-                ),
-                Pad::block("P07", "Break", "#06 · 32 lines", 3, State::Idle, Some("E")),
-                Pad::block("P08", "Drop", "#07 · 32 lines", 3, State::Idle, Some("R")),
-                Pad::sample(
-                    "P09",
-                    "Kick",
-                    "C-3 · instr 01",
-                    State::Idle,
-                    Some("A"),
-                    Some(36),
-                ),
-                Pad::sample(
-                    "P10",
-                    "Snare",
-                    "D-3 · instr 02",
-                    State::Idle,
-                    Some("S"),
-                    Some(37),
-                ),
-                Pad::sample(
-                    "P11",
-                    "Clap",
-                    "D#3 · instr 03",
-                    State::Idle,
-                    Some("D"),
-                    Some(38),
-                ),
+                    Some("4"),
+                )
+                .tagged("A"),
+                Pad::block("P05", "Break", "#06 · 32 lines", 3, State::Idle, Some("5")).tagged("A"),
+                Pad::sample("P06", "Kick", "C-3 · A", State::Idle, Some("6"), None).tagged("A"),
+                Pad::sample("P07", "Snare", "D-3 · A", State::Idle, Some("7"), None).tagged("A"),
+                Pad::sample("P08", "Clap", "D#3 · B", State::Playing, Some("8"), None).tagged("B"),
+                Pad::note("P09", "Bass", "C-2 · A", "9").tagged("A"),
+                Pad::note("P10", "Lead", "Piano · A", "0").tagged("A"),
+                Pad::empty("P11"),
                 Pad::sample(
                     "P12",
-                    "Hat",
-                    "F#3 · instr 04",
+                    "Hat 909",
+                    "live sample",
                     State::Idle,
-                    Some("F"),
-                    Some(39),
-                ),
-                Pad::note("P13", "Bass", "C-2 · MIDI ch 2", "Z"),
-                Pad::note("P14", "Lead", "Piano · sf2", "X"),
-                Pad::sample(
-                    "P15",
-                    "Riser",
-                    "sample · 8 bars",
-                    State::Idle,
-                    Some("C"),
+                    Some("Q"),
                     None,
-                ),
-                Pad::block("P16", "Outro", "#08 · 32 lines", 0, State::Idle, Some("V")),
+                )
+                .tagged("S"),
+                Pad::sample(
+                    "P13",
+                    "Airhorn",
+                    "live sample",
+                    State::Idle,
+                    Some("W"),
+                    None,
+                )
+                .tagged("S"),
+                Pad::sample("P14", "Vox Oh", "from B", State::Idle, Some("E"), None).tagged("B"),
+                Pad::sample("P15", "Riser", "live sample", State::Idle, Some("R"), None)
+                    .tagged("S"),
+                Pad::block("P16", "Outro", "#08 · 32 lines", 0, State::Idle, Some("V")).tagged("A"),
             ];
             let area = ui.max_rect();
             let columns = 4;
@@ -1576,8 +1618,73 @@ fn idea_d(ui: &mut egui::Ui) {
                     pos2(left + col * (size + gap), top + row * (size + gap)),
                     vec2(size, size),
                 );
-                draw_pad(ui, rect, pad, i == 4, true);
+                draw_pad(ui, rect, pad, i == 2, true);
             }
+            // The drop target P11 and the ghost pad being dragged from Setup B.
+            let target = Rect::from_min_size(
+                pos2(left + 2.0 * (size + gap), top + 2.0 * (size + gap)),
+                vec2(size, size),
+            );
+            let p = ui.painter();
+            p.rect_filled(target, 14.0, tint(BG, [232, 117, 48], 0.10));
+            p.rect_stroke(
+                target,
+                14.0,
+                Stroke::new(2.0, tint(LINE, [232, 117, 48], 0.95)),
+                StrokeKind::Inside,
+            );
+            p.text(
+                target.center(),
+                Align2::CENTER_CENTER,
+                "drop here",
+                FontId::proportional(13.0),
+                tint(DIM, [232, 117, 48], 0.5),
+            );
+            let ghost = Rect::from_center_size(
+                target.center() + vec2(-size * 0.06, -size * 0.08),
+                vec2(size * 0.80, size * 0.80),
+            );
+            let g = [134, 104, 146];
+            p.rect_filled(
+                ghost,
+                12.0,
+                Color32::from_rgba_unmultiplied(g[0] / 2 + 30, g[1] / 2 + 28, g[2] / 2 + 34, 214),
+            );
+            p.rect_stroke(ghost, 12.0, Stroke::new(2.2, rgb(g)), StrokeKind::Inside);
+            p.text(
+                pos2(ghost.center().x, ghost.center().y - 16.0),
+                Align2::CENTER_CENTER,
+                "Clap",
+                FontId::proportional(19.0),
+                TEXT,
+            );
+            p.text(
+                pos2(ghost.center().x, ghost.center().y + 10.0),
+                Align2::CENTER_CENTER,
+                "D#3 · from Setup B",
+                FontId::proportional(11.0),
+                DIM,
+            );
+            p.text(
+                pos2(ghost.center().x, ghost.center().y + 32.0),
+                Align2::CENTER_CENTER,
+                "drag",
+                FontId::monospace(10.0),
+                tint(TEXT, g, 0.4),
+            );
+            // The arrow from where the pad was dragged from, into the ghost.
+            let to = pos2(ghost.left() - 10.0, ghost.center().y);
+            let from = to + vec2(-size * 0.42, size * 0.18);
+            p.line_segment([from, to], Stroke::new(2.0, rgb(g)));
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    to + vec2(12.0, 0.0),
+                    to + vec2(-2.0, -8.0),
+                    to + vec2(-2.0, 8.0),
+                ],
+                rgb(g),
+                Stroke::NONE,
+            ));
         });
 }
 
@@ -1600,5 +1707,5 @@ fn main() {
     save("idea-a-touch-4x4", [1160.0, 780.0], idea_a);
     save("idea-b-launchpad-8x8", [1200.0, 820.0], idea_b);
     save("idea-c-press-states", [1160.0, 640.0], idea_c);
-    save("idea-d-decks-ab", [1200.0, 780.0], idea_d);
+    save("idea-d-setups-mix", [1280.0, 840.0], idea_d);
 }

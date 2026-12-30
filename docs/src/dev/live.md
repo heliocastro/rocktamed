@@ -7,31 +7,62 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # Rocktamed Live — the pad player
 
 **Rocktamed Live** (`rocktamed-live`) is the pad player of [Phase 9 of the plan](../../../PLAN.md):
-an independent player that opens a module of its own and plays it from a grid of pads, for
+an independent player that opens modules of its own and plays them from a grid of pads, for
 arranging a song live on a touchscreen, with the mouse, from the computer keyboard, or from a grid
 controller such as a Novation Launchpad X.
 
-It is its own player, not the tracker's transport: it has its own `Player` and its own module, so
-pads work whatever the tracker is doing, and it is to be **its own binary `rocktamed-live`** — for
-live playing, not editing. **Esc** and **Space** always stop all audio.
+It is its own binary, for live playing and not editing: its own `Player` and modules, its own
+settings. **Esc** and **Space** always stop all audio.
 
-This page is the design before any of it is built: the interaction as settled on 2026-12-30, three
+This page is the design before any of it is built: the interaction settled on 2026-12-30, four
 layout ideas drawn for choosing, and the implementation steps. The RMED format is **not** touched:
-pads and their groups live in the editor's settings for now.
+pads, setups and samples live in Live's settings for now.
 
-## What a pad is
+## The main grid and its sources
 
-Every pad in the grid holds one of three things:
+The **main pad grid** is the performance layout, the pads that are played. Each pad holds one of
+three things, and comes from one of three **sources**:
 
 | Pad kind | What it holds | What a press does |
 |---|---|---|
-| **Block** | a block of the module, by number | plays that block, now or after the one playing |
+| **Block** | a block of a module, by number | plays that block, now or after the one playing |
 | **Sample** | an instrument slot and a note (a kick, a stab, a vocal) | plays and mixes at once, any time; gated while held, or one-shot when the pad says so |
 | **Note** | an instrument slot and a note as a MIDI note | sends the note at once (a sample, SoundFont or MIDI device) |
 
-A pad shows its number (`P05`), its assignment (block name and number, or sample/note name),
-its group colour, and its key or MIDI pad binding (`Q`, `note 40`). An empty pad shows only its
-number.
+| Source | Where it comes from |
+|---|---|
+| **Setup A** | a module loaded in setup slot A, open on the right of the window |
+| **Setup B** | a module loaded in setup slot B, open on the right beside A |
+| **Live samples** | individual sample files loaded into Live only — they are in no module |
+
+The two **setups A and B** open to the right, each with its own module (an `.rmed` or any song
+Rocktamed reads) and its blocks, samples and instruments laid out as pads to drag from. Dragging a
+pad from setup A, setup B or the live-samples list into a slot of the main grid **assigns it
+there**: the main grid keeps a reference to its source (shown as a small `A`, `B` or `S` tag) and
+what the pad plays, so one performance grid mixes assets from two modules and from the samples
+loaded into Live. A pad dragged out keeps its colour and takes the binding of the slot it lands in.
+
+A setup can be **unloaded**, and another module loaded into its slot, only when **none of its pads
+is running** — no block or sample/note from it is sounding. While one is running, *unload* and
+*load…* are greyed with the reason and the card says how many pads of it are running; stop them (or
+let them end) and it can be unloaded. This is what lets the two slots be turned over while a jam
+goes on: pads from a setup that is no longer needed are unloaded to make room for the next module.
+Pads in the main grid that came from an unloaded setup stay where they are, greyed and silent, until
+a setup is loaded into that slot again (to settle: or they are dropped instead).
+
+**Live samples** are the second addition: *+ sample…* loads a sample file (WAV, AIFF, IFF 8SVX/16SV
+or raw, read by `rocktamed::import` as the editor reads them) into Live alone, never into a module.
+The list shows them as pads to drag into the main grid; they are remembered in Live's settings by
+name, path, size and checksum, so a missing file is reported and its pad stays silent with the
+location kept.
+
+## Live samples and the two setups together
+
+A performance can therefore hold: block pads from module A looping and queueing each other, a
+sample pad from module B hit over them, and live-only sample pads (an airhorn, a vocal, a riser)
+anywhere in the grid, all in one main grid. Blocks from two different modules still obey the
+one-block-at-a-time rule: when a block pad from the other setup is queued, the block playing ends
+and the other setup's takes over on the exact sample (two players, one per setup).
 
 ## How a press behaves
 
@@ -55,12 +86,6 @@ number.
 - Defaults kept for now: a **long press** fills its ring for 400 ms; up to eight sample/note
   voices sound together (`limits::JAM_VOICES`), a new hit stealing the oldest.
 
-The block half is what `Player::play_block` and `Player::next_block` already do (Phase 9 steps 1
-and 2); a block switch is the same no-allocation of an order entry with length one, requested
-through a latest-wins atomic. Sample and note pads are voices started at once: a one-shot or
-gate across the pad's press and release, mixed by a small sampler in the callback, with no
-allocation either.
-
 ## Groups and colours
 
 Pads are coloured by **group**. A group has a **name** and a **colour** from the editor's track
@@ -72,29 +97,13 @@ and a colour strip edits the picked group's colour. *+ new group* adds one.
 ## Inputs
 
 - **Pointer and touch**: pads are large enough for a finger in the 4×4 idea, and respond on press
-  and release so hold and release are known.
-- **Computer keyboard**: each pad can be bound to a key; Esc and Space are reserved (stop all).
+  and release so hold and release are known. Pads are dragged from a setup or the live-samples
+  list into the main grid.
+- **Computer keyboard**: each main-grid pad can be bound to a key; Esc and Space are reserved
+  (stop all).
 - **MIDI pad grids**: a Launchpad X (or anything sending MIDI notes) is bound in a *learn* step —
   press *learn pad…*, then press a pad on the controller. The grid can mirror the controller's
-  8×8 layout (idea B) so the two agree. On a controller whose pads are lights, the grid sends each
-  pad's colour and state back out when that is built (out of scope for the first steps).
-
-## DJ A/B — two decks
-
-For a real live jam across two modules, Rocktamed Live loads two at once:
-
-- Each **deck** (A and B) holds its own module, its own pads, its own groups and its own key and
-  MIDI-pad bindings, so the same keys mean different pads on A and on B.
-- **One deck is active at a time**: only the active deck's pads and keys respond, and only it
-  sounds. Activating a deck is one click on its tab (or a reserved key to be chosen) and it takes
-  over the pads on screen.
-- An **inactive** deck can be loaded, replaced by another module or removed. The **active** deck
-  cannot: loading over it or removing it is refused until the other deck is made active — a module
-  cannot disappear under a performance that is playing it.
-- A deck holds the module only; what plays (the looping block, the samples sounding) belongs to
-  the active deck's player. Switching decks stops the outgoing deck's sound — it is the one safe
-  moment, since two decks never mix (to settle before building).
-- Esc and Space stop all audio, whichever deck is active.
+  8×8 layout (idea B) so the two agree. Controller lights are later.
 
 ## The four ideas
 
@@ -130,35 +139,48 @@ a sample pad plays and mixes at once. On the right, the groups and colours edito
 rows, the selected group's colour strip, its hex value, and a note that it is saved with the
 editor for now and `.rmed` is not touched yet.
 
-### Idea D — DJ A/B, two decks
+### Idea D — setups A and B dragged into the main grid, with live samples
 
-![Idea D: deck A active and deck B inactive with its own pads](pads/idea-d-decks-ab.png)
+![Idea D: main grid mixing sources, setup cards A and B, and live samples on the right](pads/idea-d-setups-mix.png)
 
-Two modules loaded at once as **deck A** and **deck B**, each with its own pads and its own key
-and MIDI-pad assignments. One deck is **active** at a time (A, framed in the top bar); the other
-is inactive and its pads are not live. The inactive deck can be loaded, removed or replaced;
-the **active deck cannot be removed or loaded over** — switch to the other deck first. Switching
-deck makes the other's pads and keys live. See *DJ A/B — two decks* above.
+The main grid mixes assets: a pad's `A`, `B` or `S` tag says which source it came from — blocks
+and samples of module A (**Chorus A** looping, **Chorus B** NEXT), a `Clap` from setup B being hit,
+and live-only samples (**Hat 909**, **Airhorn**, **Riser**). On the right:
+
+- **Setup A — Lorelie.rmed**, idle: its pads to drag from, *unload* and *load…* enabled;
+- **Setup B — Abba Forever.rmed**, 1 running: its `Clap` looping, *unload* and *load…* greyed
+  with *drag out, then unload*;
+- **Live samples — not in any module**: `+ sample…`, eight live-only samples as pads to drag, kept
+  in Live's settings and not in the song.
+
+A pad is being dragged from setup B (outlined pad `Clap`, the ghost over slot P11, *drop here* in
+orange). The main grid is 16 pads; the larger 8×8 form of idea B is the other layout.
 
 ## Settled on 2026-12-30
 
 1. **Own binary `rocktamed-live`**, for live playing, not editing. (The tracker's transport is not
-   part of it, so there is no mixing with the tracker to decide; the shared audio output adapter
-   moves into the library.)
+   part of it; the shared audio output adapter moves into the library.)
 2. **Sample pads gated by default**, with a per-pad option for **one-shot** (plays to its end on
    release).
 3. **Long press on a sample pad does nothing** — only block pads loop, and sample pads do not
    respond to a hold beyond their gate.
 4. **Defaults kept**: 400 ms long press for now, and the existing eight live voices
    (`limits::JAM_VOICES`), a new hit stealing the oldest.
+5. **Setups A and B open to the right**, their pads and pads of live-only samples dragged into the
+   main grid; a setup can be unloaded or replaced only when none of its pads is running.
+6. **Live-only samples** are loaded into Live's settings, never into a module.
 
 Still open, to settle before the step that needs them:
 
-- **Switching decks**: whether it stops the outgoing deck's sound (proposed above) or lets held
-  notes ring out.
-- **Where pads are remembered**: per module path in Live's settings file (proposed), so a deck
-  opened again gets its pads and keys back.
-- Whether a pad can be dragged from one deck to the other.
+- **What an unloaded setup leaves** in the main grid: greyed pads that wake when a setup is loaded
+  into that slot again (proposed), or dropped pads, or unloading refused while any of its pads is
+  assigned.
+- **Cross-setup blocks**: what carries when a queued block from the other setup takes over at the
+  end of the playing one — tempo, echo, instrument channel state.
+- **Drag semantics**: a drag copies the source pad (proposed) or moves it; whether the source keeps
+  its own key/binding and colour; whether a main-grid pad can be dragged to move it.
+- **Where settings live**: one Live settings file keyed by module path for setups, plus the live
+  samples library with each sample's path, size and checksum.
 
 ## Implementation steps
 
@@ -167,27 +189,29 @@ Each shippable and tested on its own:
 1. **Move the audio output adapter to the library** so both `rocktamed` and `rocktamed-live`
    share it: the cpal stream, sample-format conversion and device pick out of the editor binary's
    `transport.rs`, behind the `audio` feature; the editor's own behaviour unchanged.
-2. **The pad model and its settings.** `rocktamed::live`: decks (A and B), pad grid, pad kind
-   (block, sample, note), per-pad gate/one-shot, block number or slot and note, group reference,
-   key and MIDI-pad bindings; groups with name and palette index; parse and format for Live's
-   settings file, keyed by module path, unknown lines skipped; a pad naming a missing block is
-   reported, not fatal; the active deck refuses to load over or remove. No audio yet.
-3. **The Live player.** An independent `Player` per deck in the callback: block pads use
-   `play_block`/`next_block`, sample and note pads sound at once (gate and one-shot), long press
-   does nothing on samples, stop-all silences everything, one deck sounds at a time, none of it
-   allocates. Tested by rendering: tap A then B gives the samples of the order A, B; a sample pad
-   hit lands on its frame and its gate releases; one-shot outlives its release; stop-all
-   silences; the callback allocates nothing.
-4. **The Live screen**, in its own `rocktamed-live` binary: deck tabs, the pad grid (ideas A and
-   B), states (PLAY / NEXT / LOOP / HIT, the hold ring), the pad inspector and the groups/colour
-   editor, the active deck's rule on load/remove. Snapshot pictures beside the editor's.
-5. **Inputs.** Computer keys per deck with Esc and Space reserved, pointer and touch release,
-   MIDI pad learn on a virtual port, and switching decks.
+2. **The pad and setup model, and Live's settings** — `rocktamed::live`: setups A and B (module
+   path and its source pads), the main grid (kind, source tag, block number or slot and note, group,
+   gate/one-shot, colour, key and MIDI-pad bindings), live samples with location and checksum,
+   named groups with palette colours; parse and format for Live's settings file, unknown lines
+   skipped; pads naming a missing block are reported, not fatal. No audio yet.
+3. **The Live player** — an independent `Player` per setup in the callback: a block pad from a
+   setup uses `play_block`/`next_block`, with the hand-off when a queued block comes from the
+   other setup; sample and note pads sound at once (gate and one-shot, long press ignored); stop-all
+   silences everything; the unload rule is enforced against what is running; none of it allocates.
+   Checked by rendering: A then B equals order A, B; a sample pad hit lands on its frame and its
+   gate releases; one-shot outlives release; a live-only sample mixes in; stop-all silences;
+   callback allocates nothing.
+4. **The Live screen**, in its own `rocktamed-live` binary — main grid (ideas A and B) with source
+   tags and states (PLAY / NEXT / LOOP / HIT, the hold ring), the setup A/B cards with running
+   counts and unload/load gating, the live-samples card, drag from sources into the grid (idea D),
+   the pad inspector and groups/colour editor; snapshot pictures beside the editor's.
+5. **Inputs** — computer keys per main-grid pad with Esc and Space reserved, pointer and touch
+   release, MIDI pad learn on a virtual port.
 6. **Later, not yet:** pads saved in an RMED chunk (non-required, copyable), controller light
-   feedback, and loading a module by drag and drop or a full-screen touchscreen mode.
+   feedback, full-screen touchscreen mode, loading a module by drag and drop.
 
 ## Why not now
 
 Nothing here touches the RMED format or the replay core's semantics. The pad painting and the
-three ideas are a mockup only: `examples/padmock.rs`, behind the `snapshot` feature, draws them
-and is not built into the editor.
+four ideas are a mockup only: `examples/padmock.rs`, behind the `snapshot` feature, draws them
+and is not built into any program.
