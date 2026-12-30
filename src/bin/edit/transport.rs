@@ -42,6 +42,34 @@ fn extend_capped(samples: &mut Vec<f32>, data: &[f32], cap: usize) -> bool {
     take < data.len()
 }
 
+/// A block the editor asks a running stream to move to when the block it plays ends. One atomic,
+/// written by the UI and taken by the audio callback once per buffer: the latest press wins, so a
+/// second pad pressed before the block ends replaces the first and nothing is dropped for want of
+/// room.
+pub struct NextBlock(AtomicU32);
+
+impl Default for NextBlock {
+    fn default() -> Self {
+        NextBlock(AtomicU32::new(Self::NONE))
+    }
+}
+
+impl NextBlock {
+    const NONE: u32 = u32::MAX;
+
+    /// A pad was pressed: `block` plays next.
+    #[allow(dead_code)] // the pads window (PLAN.md Phase 9 step 3) is its first caller
+    pub fn request(&self, block: u16) {
+        self.0.store(block.into(), Ordering::Relaxed);
+    }
+
+    /// Take the block asked for, if any, emptying the slot. The audio callback's only call.
+    pub fn take(&self) -> Option<u16> {
+        let at = self.0.swap(Self::NONE, Ordering::Relaxed);
+        (at != Self::NONE).then_some(at as u16)
+    }
+}
+
 /// Notes on their way from the MIDI thread to the audio thread, and what the UI says they play.
 pub struct Live {
     ring: [[AtomicU64; 2]; LIVE],
@@ -246,6 +274,8 @@ pub struct Transport {
     pub silenced: Arc<AtomicU64>,
     /// The song's echo left out, read by every callback like `silenced`.
     pub dry: Arc<AtomicBool>,
+    /// The block a pad pressed, for the running stream to take at its next buffer.
+    next: Arc<NextBlock>,
     /// The output level, as the bits of an `f32` gain: read by every callback, so turning it is
     /// heard at once. See [`Transport::set_level`].
     level: Arc<AtomicU32>,
@@ -484,6 +514,14 @@ impl Transport {
             voice.store(u64::MAX, Ordering::Relaxed);
         }
         self.head.store(IDLE, Ordering::Relaxed);
+        self.next.take();
+    }
+
+    /// The block a pad pressed: the running stream moves to it when the block playing ends. The
+    /// latest press wins; the player ignores it unless a block is being played.
+    #[allow(dead_code)] // the pads window (PLAN.md Phase 9 step 3) is its first caller
+    pub fn next_block(&self, block: u16) {
+        self.next.request(block);
     }
 
     /// Play the song from `from`, a position in its order.
@@ -596,6 +634,7 @@ impl Transport {
         #[cfg(feature = "sf2")]
         let mut font_pending: Vec<Pending> = (0..fonts.len()).map(|_| Pending::new()).collect();
         let head = Arc::clone(&self.head);
+        let next = Arc::clone(&self.next);
         let mut scratch = vec![0.0f32; 8192 * 2];
 
         let stream = device.build_output_stream(
@@ -614,6 +653,9 @@ impl Transport {
                 };
                 player.set_silenced(silenced.load(Ordering::Relaxed));
                 player.set_echo(!dry.load(Ordering::Relaxed));
+                if let Some(block) = next.take() {
+                    player.next_block(block);
+                }
                 while let Some(key) = live.pop().or_else(|| screen.pop()) {
                     if let Some(message) = key.message {
                         player.jam_message(key.slot, message);
@@ -1126,6 +1168,18 @@ mod tests {
         // Smooth at the knee: no step in slope.
         let slope = (limit(KNEE + 1e-3) - limit(KNEE)) / 1e-3;
         assert!((slope - 1.0).abs() < 0.01, "{slope}");
+    }
+
+    /// A pad press crosses to the audio callback through one atomic: the latest press wins and
+    /// taking it empties the slot.
+    #[test]
+    fn the_last_pad_pressed_reaches_the_audio_thread() {
+        let next = NextBlock::default();
+        assert_eq!(next.take(), None);
+        next.request(2);
+        next.request(7);
+        assert_eq!(next.take(), Some(7), "the later press replaces the earlier");
+        assert_eq!(next.take(), None, "and is taken once");
     }
 
     #[test]

@@ -703,6 +703,11 @@ pub struct Player {
     jam_next: usize,
     /// Block numbers in playing order.
     order: Vec<u16>,
+    /// The block asked for with [`Player::next_block`], taken when the current one ends.
+    pending_block: Option<u16>,
+    /// Playing one block looped ([`Player::play_block`]): the order is one entry that a block
+    /// change replaces in place, so nothing on the audio thread allocates.
+    block_mode: bool,
 
     position: usize,
     line: usize,
@@ -1020,6 +1025,8 @@ impl Player {
             jam_keys: [None; JAM_VOICES],
             jam_next: 0,
             order,
+            pending_block: None,
+            block_mode: false,
             position: 0,
             line: 0,
             tick: 0,
@@ -1141,6 +1148,8 @@ impl Player {
             0
         };
         self.line = 0;
+        self.block_mode = false;
+        self.pending_block = None;
     }
 
     /// Play `slots` (one bit each, slot 0 is bit 0) through SoundFonts of their own rather than
@@ -1194,10 +1203,35 @@ impl Player {
         self.position = 0;
         self.line = 0;
         self.looping = true;
+        self.block_mode = true;
+        self.pending_block = None;
     }
 
-    /// Past the last entry of the order: round again, or stop.
+    /// Ask for `block` to play next: when the block now playing ends, on the sample its last
+    /// tick ends on, the player moves to it from its first line. A later request replaces one
+    /// not yet taken. Ignored unless a block is being played ([`Player::play_block`]).
+    ///
+    /// Only the block, its position and the line change: the tempo, the echo, the channels and
+    /// their held notes go on, as an order moving on leaves them. Nothing is allocated, so this
+    /// may be called from the audio thread.
+    pub fn next_block(&mut self, block: u16) {
+        if self.block_mode {
+            self.pending_block = Some(block);
+        }
+    }
+
+    /// Past the last entry of the order: the block asked for next, or round again, or stop.
     fn off_the_end(&mut self) {
+        if self.block_mode {
+            if let Some(next) = self.pending_block.take() {
+                if let Some(entry) = self.order.first_mut() {
+                    *entry = next;
+                    self.position = 0;
+                    self.line = 0;
+                    return;
+                }
+            }
+        }
         if self.looping && !self.order.is_empty() {
             self.position = 0;
         } else {
@@ -3081,6 +3115,115 @@ pub(crate) mod tests {
         }
         assert!(!p.is_stopped());
         assert_eq!(p.playhead().block, Some(0));
+    }
+
+    /// A module whose two blocks sound differently: block 0 has its note on line 0 and sets the
+    /// tempo on its last line; block 1 the note a fourth higher and no tempo command.
+    fn two_blocks() -> Module {
+        let mut module = Module::parse(&synthetic_mmd0()).expect("parse");
+        module.blocks[0].notes[0] = Note {
+            note: 25,
+            instrument: 1,
+            command: 0,
+            data: 0,
+        };
+        if let Some(Some(sample)) = module.samples.get_mut(0) {
+            if let crate::mmd::SampleData::Pcm8(ref mut data) = sample.data {
+                *data = (0..256).map(|i| (i as i8).wrapping_mul(3)).collect();
+            }
+        }
+        let mut second = module.blocks[0].clone();
+        second.name = "second".into();
+        second.notes[0].note = 37;
+        second.notes[3] = Note::default();
+        module.blocks.push(second);
+        module
+    }
+
+    /// Render `p` one frame at a time until its playhead is on `block`, and a little past it.
+    fn render_until_block(p: &mut Player, block: u16) -> Vec<f32> {
+        let mut out = Vec::new();
+        let mut frames = 0;
+        while p.playhead().block != Some(block) {
+            assert!(frames < 1_000_000, "never reached block {block}");
+            let at = out.len();
+            out.resize(at + 2, 0.0);
+            p.render(&mut out[at..]);
+            frames += 1;
+        }
+        let at = out.len();
+        out.resize(at + 2 * 4096, 0.0);
+        p.render(&mut out[at..]);
+        out
+    }
+
+    /// A block asked for next plays when the one before it ends, on the exact sample, with the
+    /// tempo the first one set carried over: the samples are a song whose order is those blocks.
+    #[test]
+    fn the_next_block_plays_when_the_current_one_ends() {
+        let mut pads = Player::new(two_blocks(), 44_100);
+        pads.play_block(0);
+        pads.next_block(1);
+        let heard = render_until_block(&mut pads, 1);
+        assert_eq!(pads.playhead().block, Some(1));
+
+        let mut song = Player::new(two_blocks(), 44_100);
+        song.order = vec![0, 1];
+        let mut expected = vec![0.0f32; heard.len()];
+        song.render(&mut expected);
+        assert_eq!(heard, expected, "A then B must sound as the order A, B");
+
+        let mut looped = Player::new(two_blocks(), 44_100);
+        looped.play_block(0);
+        let mut without = vec![0.0f32; heard.len()];
+        looped.render(&mut without);
+        assert_ne!(
+            heard, without,
+            "the switch must be heard, or the test is blind"
+        );
+    }
+
+    /// The last pad pressed before the block ends is the one that plays; pressing the pad of the
+    /// block already playing and then another moves to the other.
+    #[test]
+    fn the_last_block_pressed_before_the_end_wins() {
+        let mut p = Player::new(two_blocks(), 44_100);
+        p.play_block(0);
+        p.next_block(0);
+        p.next_block(1);
+        let mut out = vec![0.0f32; 2 * 65_536];
+        p.render(&mut out);
+        assert_eq!(p.playhead().block, Some(1));
+    }
+
+    /// A block asked for is ignored while the song plays its own order.
+    #[test]
+    fn a_next_block_is_ignored_while_a_song_order_plays() {
+        let mut p = Player::new(two_blocks(), 44_100);
+        p.order = vec![0];
+        p.set_looping(true);
+        p.next_block(1);
+        let mut out = vec![0.0f32; 2 * 65_536];
+        p.render(&mut out);
+        assert!(!p.is_stopped());
+        assert_eq!(p.playhead().block, Some(0));
+    }
+
+    /// Asking for a block and moving to it allocate nothing: the request is one field and the
+    /// move replaces the single order entry in place.
+    #[test]
+    fn a_block_switch_allocates_nothing() {
+        let mut p = Player::new(two_blocks(), 44_100);
+        p.play_block(0);
+        let mut warm = vec![0.0f32; 2 * 64];
+        p.render(&mut warm);
+        let mut out = vec![0.0f32; 2 * 88_200];
+        let (_, allocations) = alloc_probe::count(|| {
+            p.next_block(1);
+            p.render(&mut out);
+        });
+        assert_eq!(allocations, 0, "the switch allocated {allocations} times");
+        assert_eq!(p.playhead().block, Some(1));
     }
 
     #[test]
