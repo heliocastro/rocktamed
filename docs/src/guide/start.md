@@ -6,7 +6,18 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Getting started
 
-Rocktamed reads, plays and edits OctaMED songs. It has three programs:
+Rocktamed started as a port of **OctaMED SoundStudio** (Amiga, RBF Software, 1996–1997) and
+evolved into software of its own that still speaks OctaMED: the replay follows the original's
+semantics and the OctaMED module formats are read, so an old song sounds as it did, but the
+editor and everything around it are new. It is not a reproduction of the Amiga screen. It adds
+what OctaMED never had: its own song format (`.rmed`), SoundFonts, VST3 and CLAP plugins, MIDI
+2.0 input, output and events inside patterns, MIDI instruments playing through a device on a
+port, an audio input recorded as a take and mixed into the song, undo and redo for every edit,
+per-track mute, solo and colour, a sample editor, and offline rendering to WAV, FLAC and
+Standard MIDI Files. Songs made in OctaMED open here; what Rocktamed saves is `.rmed`, a format
+of its own — the OctaMED formats are read and never written.
+
+Rocktamed has three programs:
 
 - **`rocktamed`** — the editor: a tracker with a sample, SoundFont and plugin instrument window.
 - **`rocktamed-play`** — plays a song through the system's default audio device.
