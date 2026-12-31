@@ -114,6 +114,9 @@ impl Pad {
 pub struct PoolEntry {
     pub path: String,
     pub size: u64,
+    /// The key (MED note) the sample plays at; 25 is C-3, its own speed. Kept with the sample so
+    /// the next load knows it.
+    pub key: i16,
 }
 
 impl PoolEntry {
@@ -316,16 +319,29 @@ impl Settings {
                     }
                 }
                 "pool-entry" => {
-                    let Some((size, path)) = rest.split_once(' ') else {
+                    // pool-entry <size> <key> <path...>, or the old form without a key.
+                    let mut words = rest.splitn(3, ' ');
+                    let (Some(Ok(size)), Some(second)) =
+                        (words.next().map(str::parse::<u64>), words.next())
+                    else {
                         continue;
                     };
-                    let Ok(size) = size.parse::<u64>() else {
-                        continue;
+                    let third = words.next();
+                    let (key, path) = match (second.parse::<i16>(), third) {
+                        (Ok(key), Some(path)) if !path.is_empty() => (key, path.to_string()),
+                        _ => (
+                            25,
+                            match third {
+                                Some(tail) => format!("{second} {tail}"),
+                                None => second.to_string(),
+                            },
+                        ),
                     };
                     if !path.is_empty() {
                         out.pool.push(PoolEntry {
-                            path: path.to_string(),
+                            path,
                             size,
+                            key: key.clamp(1, 63),
                         });
                     }
                 }
@@ -382,7 +398,10 @@ impl Settings {
             out.push_str(&format!("pool-folder {folder}\n"));
         }
         for entry in &self.pool {
-            out.push_str(&format!("pool-entry {} {}\n", entry.size, entry.path));
+            out.push_str(&format!(
+                "pool-entry {} {} {}\n",
+                entry.size, entry.key, entry.path
+            ));
         }
         out
     }
@@ -410,10 +429,16 @@ impl Settings {
 
     /// Scan the folders for sample files, replacing the pool. Returns problems to show.
     pub fn scan_pool(&mut self) -> Vec<String> {
+        let old: Vec<(String, i16)> = self.pool.iter().map(|e| (e.path.clone(), e.key)).collect();
         let mut found = Vec::new();
         let mut warnings = Vec::new();
         for folder in &self.pool_folders {
             scan_dir(Path::new(folder), &mut found, 0, &mut warnings);
+        }
+        for entry in &mut found {
+            if let Some((_, key)) = old.iter().find(|(path, _)| path == &entry.path) {
+                entry.key = *key;
+            }
         }
         found.sort_by(|a, b| {
             a.name()
@@ -492,6 +517,7 @@ fn scan_dir(dir: &Path, out: &mut Vec<PoolEntry>, depth: usize, warnings: &mut V
                 out.push(PoolEntry {
                     path: path.to_string_lossy().into_owned(),
                     size,
+                    key: 25,
                 });
             }
         }
@@ -1125,6 +1151,7 @@ mod tests {
         settings.pool.push(PoolEntry {
             path: "/samples/air horn.wav".into(),
             size: 42,
+            key: 37,
         });
         let again = Settings::parse(&settings.format());
         assert_eq!(again, settings);
@@ -1134,6 +1161,25 @@ mod tests {
     fn unknown_lines_are_skipped() {
         let settings = Settings::parse("what is this\npad 99 block A 0 0 -\nsetup A\n");
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn a_pool_samples_key_is_kept_across_scans_and_old_lines_still_read() {
+        let dir = temp_dir("keys");
+        let file = dir.join("kick.wav");
+        std::fs::write(&file, b"x").unwrap();
+        let mut settings = Settings::default();
+        settings
+            .pool_folders
+            .push(dir.to_string_lossy().into_owned());
+        settings.scan_pool();
+        assert_eq!(settings.pool[0].key, 25, "C-3 by default");
+        settings.pool[0].key = 31;
+        settings.scan_pool();
+        assert_eq!(settings.pool[0].key, 31, "the key stays with the sample");
+        let old = Settings::parse(&format!("pool-entry 42 {}\n", file.display()));
+        assert_eq!((old.pool[0].key, old.pool[0].size), (25, 42));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -83,6 +83,8 @@ struct LiveApp {
     held: Vec<(u64, Arc<live::Config>)>,
     /// The starting BPM of the first module loaded, shown when no block plays.
     bpm: Option<f32>,
+    /// The pool sample picked in the browser, for its key editor.
+    selected_sample: Option<String>,
 }
 
 impl LiveApp {
@@ -107,6 +109,7 @@ impl LiveApp {
             config_gen: 0,
             held: Vec::new(),
             bpm: None,
+            selected_sample: None,
         };
         for i in 0..SETUPS {
             if let Some(path) = app.settings.setups[i].clone() {
@@ -283,7 +286,7 @@ impl LiveApp {
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.clone());
-                (name, format!("live sample · note {note}"))
+                (name, format!("live sample · key {note}"))
             }
         }
     }
@@ -334,6 +337,26 @@ impl LiveApp {
 
     fn clear_pad(&mut self, pad: usize) {
         self.settings.pads[pad].assign = None;
+        self.save();
+        self.live_update_pads();
+    }
+
+    /// Set the key a sample plays at, kept in the pool for the next load and in every pad that
+    /// uses the sample.
+    fn set_sample_key(&mut self, path: &str, key: i16) {
+        let key = key.clamp(1, 63);
+        for entry in &mut self.settings.pool {
+            if entry.path == path {
+                entry.key = key;
+            }
+        }
+        for pad in &mut self.settings.pads {
+            if let Some(Assign::LiveSample { path: p, note }) = &mut pad.assign {
+                if p == path {
+                    *note = key;
+                }
+            }
+        }
         self.save();
         self.live_update_pads();
     }
@@ -624,6 +647,8 @@ impl LiveApp {
         let mut to_load: Option<usize> = None;
         let mut to_unload: Option<usize> = None;
         let mut pool_action: Option<PoolAction> = None;
+        let mut pick_sample: Option<String> = None;
+        let mut sample_key_edit: Option<(String, i16)> = None;
         egui::Panel::right("live-side")
             .resizable(false)
             .exact_size(392.0)
@@ -869,38 +894,101 @@ impl LiveApp {
                                             egui::Sense::click_and_drag(),
                                         );
                                         let missing = !entry.exists();
+                                        let selected = self.selected_sample.as_deref()
+                                            == Some(entry.path.as_str());
                                         let p = ui.painter();
                                         p.rect_filled(
                                             rect,
                                             4.0,
-                                            if resp.hovered() { PANEL } else { CARD },
+                                            if selected {
+                                                tint(CARD, [232, 117, 48], 0.22)
+                                            } else if resp.hovered() {
+                                                PANEL
+                                            } else {
+                                                CARD
+                                            },
                                         );
+                                        if selected {
+                                            p.rect_stroke(
+                                                rect,
+                                                4.0,
+                                                Stroke::new(
+                                                    1.0,
+                                                    tint(LINE, [232, 117, 48], 0.9),
+                                                ),
+                                                StrokeKind::Inside,
+                                            );
+                                        }
                                         p.text(
                                             egui::pos2(rect.left() + 8.0, rect.center().y),
                                             Align2::LEFT_CENTER,
-                                            ellipsis(&entry.name(), 30),
+                                            ellipsis(&entry.name(), 20),
                                             FontId::proportional(11.5),
                                             if missing { tint(DIM, [168, 104, 92], 0.6) } else { TEXT },
                                         );
                                         p.text(
                                             egui::pos2(rect.right() - 8.0, rect.center().y),
                                             Align2::RIGHT_CENTER,
-                                            if missing { "missing" } else { "drag" },
+                                            if missing {
+                                                "missing".to_string()
+                                            } else {
+                                                format!("key {} · drag", entry.key)
+                                            },
                                             FontId::monospace(9.0),
                                             DIM,
                                         );
+                                        if resp.clicked() {
+                                            pick_sample = Some(entry.path.clone());
+                                        }
                                         if resp.drag_started() {
                                             drag_started = Some(DragItem {
                                                 assign: Assign::LiveSample {
                                                     path: entry.path.clone(),
-                                                    note: 25,
+                                                    note: entry.key,
                                                 },
                                                 label: entry.name(),
-                                                sub: "live sample".into(),
+                                                sub: format!("key {}", entry.key),
                                             });
                                         }
                                     }
                                 });
+                            if let Some(selected) = self.selected_sample.as_deref() {
+                                if let Some(entry) = self
+                                    .settings
+                                    .pool
+                                    .iter()
+                                    .find(|e| e.path == selected)
+                                    .cloned()
+                                {
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} · key",
+                                                ellipsis(&entry.name(), 16)
+                                            ))
+                                            .size(10.5)
+                                            .color(DIM),
+                                        );
+                                        let mut key = entry.key;
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut key)
+                                                    .range(1..=63)
+                                                    .speed(0.2),
+                                            )
+                                            .changed()
+                                        {
+                                            sample_key_edit = Some((entry.path.clone(), key));
+                                        }
+                                        ui.label(
+                                            RichText::new("25 = C-3 · natural")
+                                                .size(10.0)
+                                                .color(DIM),
+                                        );
+                                    });
+                                }
+                            }
                         });
 
                     // The picked pad.
@@ -949,6 +1037,34 @@ impl LiveApp {
                                                 );
                                             }
                                         });
+                                        if let Some(Assign::LiveSample { path, note }) =
+                                            self.settings.pads[index].assign.clone()
+                                        {
+                                            ui.add_space(4.0);
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new("sample key")
+                                                        .size(10.5)
+                                                        .color(DIM),
+                                                );
+                                                let mut key = note;
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(&mut key)
+                                                            .range(1..=63)
+                                                            .speed(0.2),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    sample_key_edit = Some((path.clone(), key));
+                                                }
+                                                ui.label(
+                                                    RichText::new("25 = C-3 · natural")
+                                                        .size(10.0)
+                                                        .color(DIM),
+                                                );
+                                            });
+                                        }
                                         ui.add_space(4.0);
                                         let mut picked = None;
                                         let entries: Vec<(usize, Group)> = self
@@ -988,6 +1104,12 @@ impl LiveApp {
         }
         if let Some(setup) = to_unload {
             self.unload_module(setup);
+        }
+        if let Some(path) = pick_sample {
+            self.selected_sample = Some(path);
+        }
+        if let Some((path, key)) = sample_key_edit {
+            self.set_sample_key(&path, key);
         }
         match pool_action {
             Some(PoolAction::AddFolder) => {
@@ -1501,7 +1623,11 @@ mod snapshots {
                 },
                 4,
             );
-            settings.pool.push(PoolEntry { path, size: 4096 });
+            settings.pool.push(PoolEntry {
+                path,
+                size: 4096,
+                key: 25,
+            });
         }
         let sources0 = live::source_pads(&module, 0);
         let sources1 = live::source_pads(&second, 1);
@@ -1521,6 +1647,7 @@ mod snapshots {
             config_gen: 0,
             held: Vec::new(),
             bpm: Some(125.0),
+            selected_sample: None,
         }
     }
 
