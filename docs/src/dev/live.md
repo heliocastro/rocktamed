@@ -167,8 +167,10 @@ The initial idea D is built: `rocktamed-live` (binary, `gui,audio`) over `rockta
 - **Setups A and B** open on the right: *load…* opens any song Rocktamed reads, source pads (blocks
   and sample instruments) drag into the grid, *unload* and *load…* refuse while any pad of that
   setup is running or queued.
-- **Sample pool** card with *+ folder…*, *rescan*, search and drag; folders and entries kept in
-  Live's settings (`rocktamed/live` beside the editor's settings file).
+- **Sample pool** card with *+ folder…*, *rescan*, search, selection and drag; folders and entries
+  kept in Live's settings (`rocktamed/live` beside the editor's settings file). Each sample remembers
+  the **key** it plays at (25 = C-3, natural), adjustable in the pool or the pad inspector and kept
+  with the sample for the next load.
 - **Pads**: tap starts or queues a block (NEXT), a long press (400 ms) loops it (LOOP); sample,
   note and live-sample pads sound at once, gated while held by default with a per-pad *one-shot*
   toggle in the inspector; hold on a sample does nothing more; Esc/Space stop all.
